@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–03 implement math, a shared-contour WebGL/SVG feasibility page, and safe SVG-to-scene import. No editor, authored timeline, or general-purpose exporter exists.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–04 implement math, a deformation proof, safe SVG import, and the desktop inspection workspace. Artwork edits/history, rig authoring, timeline, save/load, and production exports are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -11,6 +11,8 @@ Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exi
 Current flow: `affine.ts` → `skeleton.ts` rest hierarchy/inverse binds and pose evaluation → `skinning.ts` palette → `geometry/contours.ts` evaluated contours → WebGL tessellation or SVG serialization. `proof/scene.ts` supplies explicit fixture data, not a parser or automatic binder.
 
 Import flow: inert browser XML parsing → allowlist/security diagnostics → inherited paint and primitive/path normalization → `src/scene/types.ts` hierarchy. `importSvg` preserves raw `originalSource` separately. Unsupported/unsafe/invalid content returns a blocked result with `scene: null`; never mount original SVG or publish a partial scene.
+
+Editor flow: file input → existing `importSvg` → in-memory active scene → safe native SVG stage and ordered hierarchy → synchronized single selection/read-only inspector. `src/editor/main.ts` owns selection/tree state; `stage.ts` owns camera, rendering, and hit feedback; `panels.ts` owns layout. Blocked imports retain the previous scene/view and display reports as text. Never mount raw SVG or put camera/panel/selection state in artwork.
 
 - Matrices follow SVG `[a,b,c,d,e,f]`; column vectors, parent × local, radians, y-down.
 - Bones are parent-first, with an earlier parent index or `null`, and extend along local +x. Poses are absolute local matrices, not deltas; omitted pose evaluates rest. Rest skeleton data is frozen.
@@ -36,6 +38,8 @@ Planned boundaries remain separate: sanitizing importer, normalized scene, rig, 
 - `src/proof/`, `proof/`: fixture evaluation, fidelity measurements, and browser proof controls.
 - `scripts/`: loopback esbuild proof server.
 - `fixtures/`: SVG sources for math/proof and actual importer fidelity checks.
+- `src/editor/`: plain TypeScript workspace coordination, artwork view/navigation, and panel resizing.
+- `editor/`: real workspace HTML and centralized theme/layout CSS.
 
 Do not treat future modules or package layouts as already established.
 
@@ -45,18 +49,22 @@ Do not treat future modules or package layouts as already established.
 npm ci
 npx playwright install chromium
 npm run typecheck
+npm run dev
 npm test
 npm run test:browser
 npm run test:import
+npm run test:editor
 npm run proof
 npm run check
 ```
 
-`test:import` is the focused step-03 check: types plus import geometry and Chromium import tests. `check` runs typechecking, all four numerical/serialization test files, and both browser tests. `proof` serves `http://127.0.0.1:4173/proof/`. No editor build, lint, formatting, coverage, or CI command exists. Generated bundles, screenshots, and measurements are ignored under `.proof/`.
+`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` is the focused step-04 check (types + real Chromium editor workflow); `test:import` is the focused step-03 check. `check` runs types, four numerical/serialization test files, and three browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
 
 ## Code Conventions & Common Patterns
 
 Strict TypeScript with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, and erasable syntax. Use ESM, explicit `.ts` import extensions, and `import type` for types. Functions/types use camelCase/PascalCase; modules have named exports. No async/state-management/dependency-injection framework is selected.
+
+The workspace is plain DOM TypeScript, not React. Keep normalized scene data read-only at this step. Build DOM with `createElement`/`createElementNS`, safe property assignments, and `textContent`; do not interpolate source metadata into markup. Keep selection synchronized through `selectNode`; stage callbacks request selection, never create a second selection owner. Theme values and panel bounds belong in `editor/theme.css`.
 
 Pure numerical functions return results without mutating caller data. Skeleton construction copies/freezes rest data; invalid hierarchy, singular binds, mismatched poses, and invalid influences throw actionable `Error`s. Avoid per-influence matrix/point allocations.
 
@@ -75,16 +83,18 @@ The importer rejects unimplemented features rather than silently dropping them; 
 - `src/import/svg.ts`, `src/scene/types.ts`: public browser import boundary and normalized scene/result contract.
 - `src/import/path.ts`, `shapes.ts`, `transforms.ts`, `paint.ts`: canonical geometry and effective presentation.
 - `tests/import-geometry.test.ts`, `tests/import.browser.test.ts`, `fixtures/import-primitives.svg`: parser, fidelity, and security acceptance.
+- `editor/index.html`, `editor/theme.css`, `editor/workspace.css`, `src/editor/main.ts`: actual workspace surface and theme.
+- `src/editor/stage.ts`, `src/editor/panels.ts`, `scripts/editor.ts`, `tests/editor.browser.test.ts`: view/navigation, resizers, server, and UI acceptance.
 - `docs.md`: product requirements; its player API is proposed, not implemented.
 - `roadmap.md`: dependency-ordered incremental steps.
 
 ## Runtime/Tooling Preferences
 
-Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separately checks types. Earcut (ISC) is the tessellation dependency and includes its own types. esbuild (MIT), Playwright (Apache-2.0), TypeScript, and Node typings are development-only. React remains a proposed editor choice; keep it out of the engine/player.
+Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separately checks types. Earcut (ISC) is the tessellation dependency and includes its own types. esbuild (MIT), Playwright (Apache-2.0), TypeScript, and Node typings are development-only. The workspace uses plain DOM modules; no React dependency has been added. Keep future UI dependencies out of the engine/player.
 
 ## Testing & QA
 
-Use `node:test` and `node:assert/strict`. `npm test` covers numerical math, fixed geometry, SVG serialization, and import geometry. `npm run test:browser` checks the proof (software WebGL/native SVG) and actual browser import (in-memory module harness; no editor UI). Install Chromium before browser checks. `npm run test:import` covers only step-03 changes and their consumers.
+Use `node:test` and `node:assert/strict`. `npm test` covers numerical math, fixed geometry, SVG serialization, and import geometry. `test:browser` covers the separate proof, importer, and actual workspace. Install Chromium before browser checks. `test:editor` exercises real file imports and browser interactions, not test-only app hooks; use it for step-04 changes and verify the actual UI visually.
 
 Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `README.md` for the method. No percentage code-coverage threshold is defined.
 

@@ -8,10 +8,12 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "dev": "node scripts/editor.ts",
     "test": "node --test tests/math.test.ts tests/geometry.test.ts tests/svg.test.ts tests/import-geometry.test.ts",
     "proof": "node scripts/proof.ts",
-    "test:browser": "node --test tests/proof.browser.test.ts tests/import.browser.test.ts",
+    "test:browser": "node --test tests/proof.browser.test.ts tests/import.browser.test.ts tests/editor.browser.test.ts",
     "test:import": "npm run typecheck && node --test tests/import-geometry.test.ts tests/import.browser.test.ts",
+    "test:editor": "npm run typecheck && node --test tests/editor.browser.test.ts",
     "check": "npm run typecheck && npm test && npm run test:browser"
   },
   "devDependencies": {

@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–03 are implemented:** numerical rigging math, a shared-contour WebGL/SVG feasibility page, and a safe SVG-to-scene importer. No editor, authored timeline, or general-purpose exporter exists.
+SVG animation editor project. **Roadmap steps 01–04 are implemented:** numerical rigging math, a shared-contour WebGL/SVG feasibility page, safe SVG import, and a desktop workspace for inspection and navigation. Artwork editing, rig authoring, timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,28 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, and import-geometry tests using Node's built-in runner. `npm run test:browser` runs the proof and importer Chromium checks. `npm run test:import` checks types and runs only the step-03 geometry/import checks. `npm run check` runs all checks. No editor build, lint command, or production packaging is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, and import-geometry tests using Node's built-in runner. `npm run test:browser` runs the proof, importer, and editor Chromium checks. `npm run test:import` checks only types/import behavior; `npm run test:editor` checks types and the actual editor workflow. `npm run check` runs all checks. No production packaging or lint command is configured.
+
+## Desktop workspace (step 04)
+
+```sh
+npm run dev
+```
+
+Open `http://127.0.0.1:4174/editor/`, click **Import SVG**, and choose a supported file such as `fixtures/import-primitives.svg`. The page starts empty; there is no hardcoded imported artwork. One local SVG/artboard is active at a time; a successful import replaces it, while blocked imports show actionable diagnostics and preserve the previous artwork, selection, and view.
+
+- Select a layer or painted path to synchronize the hierarchy, stage outline, and **read-only** inspector. Group disclosure buttons and tree arrow keys navigate the hierarchy; stage selection opens collapsed ancestors. The artboard card selects the root and displays its dimensions.
+- Wheel zoom anchors at the pointer; +/− zoom at the viewport center. **F** or **Fit** fits the artboard. **H** selects Hand and **V** selects Select; Hand drag, middle-drag, or Space-drag pans. **Escape** clears selection. Tree arrows/Home/End/Enter/Space navigate and select; these are single-selection controls, not artwork edits.
+- Drag either panel separator, or focus it and use Left/Right (Shift for a larger step), Home, or End. Resize limits retain a useful canvas. Zoom ranges from 1% to 1600%.
+- Imported data stays in memory. Reloading discards this session; no save or autosave is implied. Hidden SVG items remain inspectable in the hierarchy but cannot be hit on the stage.
+
+The editor uses plain TypeScript DOM modules with no framework dependency. `src/editor/main.ts` owns document/selection/tree state; `stage.ts` safely creates SVG elements from normalized paths and paint, with camera/selection separate from artwork; `panels.ts` owns editor-only layout. Imported source is never inserted as markup. SVG is used here to inspect imported curves/strokes; the separate weighted-deformation proof still defines the future shared runtime/baking representation.
+
+`editor/theme.css` centralizes the provisional dark palette, typography, spacing, radii, icon size, and panel dimensions/limits. `editor/workspace.css` lays out the shell. Desktop authoring starts at 900px wide; no mobile-authoring support is claimed. No nonfunctional edit, rig, timeline, or export controls are shown.
+
+Focused acceptance: `npm run test:editor` imports real fixtures through the file input, selects from both surfaces, exercises tree keys, anchored zoom, pan, fit, both panel resizers, blocked-import retention/recovery, and visible selection of a horizontal stroked path.
+
+## Separate deformation proof
 
 ```sh
 npm run proof
@@ -123,6 +144,6 @@ This importer preserves a broader **editable path/stroke model** than the step-0
 npm run test:import
 ```
 
-The browser harness recreates a preview only from normalized fields and compares it with known safe source fixtures at 1×/2×: primitives, both fill rules/holes, nested transforms, viewport alignment/scaling, strokes, styles, and overlapping group opacity. Coverage-normalized alpha error must be ≤1%; at most 0.5% of common opaque pixels may differ by more than 3 RGB levels. Security cases check blocked reports, zero execution, and zero resource requests. No import UI is added until step 04.
+The browser harness recreates a preview only from normalized fields and compares it with known safe source fixtures at 1×/2×: primitives, both fill rules/holes, nested transforms, viewport alignment/scaling, strokes, styles, and overlapping group opacity. Coverage-normalized alpha error must be ≤1%; at most 0.5% of common opaque pixels may differ by more than 3 RGB levels. Security cases check blocked reports, zero execution, and zero resource requests. The step-04 workspace now uses this same importer through its file input.
 
 See [docs.md](docs.md) for requirements and [roadmap.md](roadmap.md) for individually requested steps.
