@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riglf · Shared geometry proof</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="/.proof/main.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="eyebrow">RIGLF / FEASIBILITY 02</span><h1>One contour. Two renderers.</h1>
+      <p>Identical evaluated points feed WebGL triangles and standalone SVG paths. This is a geometry experiment, not the editor.</p></header>
+    <section class="controls" aria-label="Proof controls">
+      <label>Bend <output id="angle-value">0°</output><input id="bend" type="range" min="0" max="100" value="0" step="1"></label>
+      <label>Geometry quality<select id="quality"><option value="fine">Fine · 2-unit spacing / 32 cap segments</option><option value="draft">Draft · 8-unit spacing / 8 cap segments</option></select></label>
+      <label>Raster scale<select id="scale"><option value="1">1× · 520 × 280</option><option value="2">2× · 1040 × 560</option><option value="3">3× · 1560 × 840</option></select></label>
+      <button id="play" type="button">Play motion</button>
+      <button id="verify" type="button">Run fidelity checks</button>
+    </section>
+    <p id="status" role="status">Preparing geometry…</p>
+    <section class="views" aria-label="Renderer comparison">
+      <figure><figcaption><strong>01 / WebGL</strong><span>Retessellated contours + holes</span></figcaption><div class="viewport"><canvas id="webgl" aria-label="WebGL deformation preview"></canvas></div></figure>
+      <figure><figcaption><strong>02 / SVG frame</strong><span>Same points, serialized M / L / Z</span></figcaption><div class="viewport"><img id="svg-frame" alt="Standalone SVG of the same deformed geometry"></div></figure>
+    </section>
+    <section class="exports" aria-label="SVG proof outputs"><h2>Independent vector playback</h2>
+      <p>Round-capped stroke expanded in rest space; its outline bends with the rig. The hole uses an even-odd contour under nested transforms.</p>
+      <a id="download-frame" download="riglf-frame.svg">Download current SVG frame</a>
+      <a id="download-motion" download="riglf-motion.svg">Download 2-second animated SVG</a>
+      <a id="open-motion" target="_blank" rel="noopener">Open standalone animation ↗</a>
+      <details><summary>Preview baked animation (no player JavaScript)</summary><img id="svg-motion" alt="Baked SVG bends from straight to ninety degrees and back"></details>
+    </section>
+    <section aria-labelledby="checks-title"><h2 id="checks-title">Fidelity record</h2>
+      <p>Both qualities · 0°, 45°, 90°, 100° · 1× and 3×. Checks also compare rest outlines with the source fixtures and an interpolated in-between frame.</p>
+      <pre id="results" aria-live="polite">Run fidelity checks to measure this browser.</pre>
+    </section>
+    <footer>Solid fills and one outer ring with disjoint holes only. No gradients, clipping, general stroke expansion, SVG import, or editor controls are claimed.</footer>
+  </main>
+</body>
+</html>

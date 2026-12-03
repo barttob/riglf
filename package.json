@@ -8,11 +8,18 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/math.test.ts",
-    "check": "npm run typecheck && npm test"
+    "test": "node --test tests/math.test.ts tests/geometry.test.ts tests/svg.test.ts",
+    "proof": "node scripts/proof.ts",
+    "test:browser": "node --test tests/proof.browser.test.ts",
+    "check": "npm run typecheck && npm test && npm run test:browser"
   },
   "devDependencies": {
     "typescript": "7.0.2",
-    "@types/node": "24.19.4"
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "playwright": "1.65.2"
+  },
+  "dependencies": {
+    "earcut": "3.2.4"
   }
 }
