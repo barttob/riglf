@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="320" viewBox="-10 -20 280 200" preserveAspectRatio="xMidYMid meet" transform="translate(2 3)">
+  <title>Safe imported primitives and local compositing</title>
+  <desc>All supported shapes, inherited paint, holes, and nested affine transforms.</desc>
+  <g id="paint-layer" transform="translate(8 5)" fill="#2b83ba" stroke="#17324d" stroke-width="2" stroke-linecap="round" stroke-linejoin="bevel">
+    <rect id="duplicate" x="0" y="0" width="46" height="30" rx="8" ry="5"/>
+    <circle id="duplicate" cx="76" cy="15" r="16" fill="#e66101" style="fill: #8e44ad; stroke-width: 3; fill-opacity: 0.8"/>
+    <ellipse id="ellipse" cx="126" cy="15" rx="23" ry="12" fill="#5ab4ac"/>
+    <line id="line" x1="163" y1="4" x2="218" y2="27" stroke="#d73027" stroke-width="5" stroke-linecap="square"/>
+    <polyline id="polyline" points="0,61 18,40 35,62 51,42" fill="none" stroke-width="4" stroke-linejoin="miter" stroke-miterlimit="6" stroke-dasharray="7 3 2 3" stroke-dashoffset="2"/>
+    <polygon id="polygon" points="68,42 98,44 105,64 82,76 61,61" fill="#fdae61" stroke-opacity="0.6"/>
+    <path id="hole" fill="#4393c3" fill-rule="evenodd" d="M 119 39 h 61 v 40 h -61 z M 134 50 h 31 v 17 h -31 z"/>
+    <path id="curves" fill="none" stroke="#2166ac" stroke-width="3" d="M 192 44 c 10 -16 25 -16 32 0 s -15 26 -20 16 q -9 -12 0 -12 t 21 9 a 8 6 25 0 1 -12 12"/>
+    <g id="composite" transform="translate(6 94)" opacity="0.8" style="opacity: 0.65" fill="#d7191c" stroke="none">
+      <rect id="overlap-left" width="42" height="32"/>
+      <rect id="overlap-right" x="20" y="10" width="42" height="32"/>
+      <g id="nested-opacity" transform="translate(75 2)" opacity="0.5" style="fill: #1a9641; fill-opacity: 0.75">
+        <rect id="inherited-style" width="34" height="32"/>
+        <circle id="overlap-circle" cx="34" cy="20" r="17"/>
+      </g>
+    </g>
+    <g id="affine" transform="translate(150 113) rotate(12) scale(0.8 1.1)">
+      <g transform="matrix(1 0.1 0.15 1 0 0) skewX(5) skewY(-3)">
+        <rect id="affine-rect" x="-12" y="-12" width="45" height="30" fill="#abd9e9"/>
+        <path id="arc" fill="none" stroke="#762a83" stroke-width="4" d="M -10 28 A 20 12 30 1 1 30 28"/>
+      </g>
+    </g>
+    <g id="not-displayed" display="inline" style="display: none"><rect width="250" height="150" fill="#ff00ff"/></g>
+    <rect id="not-visible" x="215" y="103" width="20" height="20" visibility="visible" style="visibility: hidden"/>
+  </g>
+</svg>

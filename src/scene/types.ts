@@ -1,0 +1,57 @@
+import type { Affine } from '../math/affine.ts';
+import type { PathCommand } from '../import/path.ts';
+
+export interface PaintStyle {
+  readonly fill: string | null;
+  readonly stroke: string | null;
+  readonly fillRule: 'nonzero' | 'evenodd';
+  readonly fillOpacity: number;
+  readonly strokeOpacity: number;
+  readonly strokeWidth: number;
+  readonly lineCap: 'butt' | 'round' | 'square';
+  readonly lineJoin: 'miter' | 'round' | 'bevel';
+  readonly miterLimit: number;
+  readonly dashArray: readonly number[];
+  readonly dashOffset: number;
+}
+interface NodeBase {
+  readonly id: string;
+  readonly sourceId: string | null;
+  readonly name: string;
+  /** Local to parent. Root includes authored root transform * viewBox mapping. */
+  readonly transform: Affine;
+  /** Local compositing opacity; never multiply group opacity into individual paints. */
+  readonly opacity: number;
+  /** Groups reflect local display; leaves also include inherited SVG visibility. */
+  readonly visible: boolean;
+  readonly paint: PaintStyle;
+}
+export interface GroupNode extends NodeBase {
+  readonly kind: 'group';
+  readonly children: readonly SceneNode[];
+}
+export interface PathNode extends NodeBase {
+  readonly kind: 'path';
+  readonly sourceKind: string;
+  readonly commands: readonly PathCommand[];
+}
+export type SceneNode = GroupNode | PathNode;
+export interface SvgScene {
+  readonly width: number;
+  readonly height: number;
+  readonly viewBox: {readonly minX:number;readonly minY:number;readonly width:number;readonly height:number};
+  readonly preserveAspectRatio: string;
+  readonly root: GroupNode;
+  readonly title: string;
+  readonly description: string;
+}
+export interface ImportIssue {
+  readonly severity: 'error' | 'info';
+  readonly code: string;
+  readonly location: string;
+  readonly message: string;
+  readonly suggestion: string;
+}
+export type SvgImportResult =
+  | {readonly status:'ready';readonly originalSource:string;readonly scene:SvgScene;readonly report:readonly ImportIssue[]}
+  | {readonly status:'blocked';readonly originalSource:string;readonly scene:null;readonly report:readonly ImportIssue[]};

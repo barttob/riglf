@@ -1,0 +1,105 @@
+import type { PaintStyle } from '../scene/types.ts';
+import { parseLength, parseNumberList } from './transforms.ts';
+
+export const PAINT_PROPERTIES = [
+  'color','fill','stroke','fill-rule','fill-opacity','stroke-opacity','stroke-width',
+  'stroke-linecap','stroke-linejoin','stroke-miterlimit','stroke-dasharray','stroke-dashoffset',
+  'opacity','display','visibility',
+] as const;
+export const DEFAULT_PAINT: PaintStyle = {
+  fill:'#000000',stroke:null,fillRule:'nonzero',fillOpacity:1,strokeOpacity:1,strokeWidth:1,
+  lineCap:'butt',lineJoin:'miter',miterLimit:4,dashArray:[],dashOffset:0,
+};
+export interface Presentation {
+  readonly paint: PaintStyle;
+  readonly color: string;
+  readonly opacity: number;
+  readonly display: boolean;
+  readonly visibility: boolean;
+}
+export const DEFAULT_PRESENTATION: Presentation = {
+  paint:DEFAULT_PAINT,color:'#000000',opacity:1,display:true,visibility:true,
+};
+
+// Standard named CSS colors only. System colors and context-dependent paints are not stable artwork paints.
+const NAMES = new Set(('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgrey darkgreen darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray grey green greenyellow honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgrey lightgreen lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent').split(' '));
+
+function number(raw: string): number {
+  const values = parseNumberList(raw);
+  if (values.length !== 1) throw new Error('Expected one finite number');
+  return values[0]!;
+}
+function opacity(raw: string): number {
+  const text = raw.trim();
+  const value = text.endsWith('%') ? number(text.slice(0,-1))/100 : number(text);
+  return Math.max(0,Math.min(1,value));
+}
+function nonnegative(value: number): number {
+  if (value < 0) throw new Error('Expected a nonnegative length');
+  return value;
+}
+function choice<T extends string>(raw: string, values: readonly T[]): T {
+  if (!values.includes(raw as T)) throw new Error('Expected '+values.join(' or '));
+  return raw as T;
+}
+function dashes(raw: string): readonly number[] {
+  if (raw === 'none') return [];
+  const values = raw.trim().split(/(?:\s*,\s*|\s+)/).map(token => nonnegative(parseLength(token)));
+  return values.every(value => value === 0) ? [] : values;
+}
+
+/** A browser CSS color parser validates only the restricted solid-color grammar below. No markup is inserted. */
+export function readPresentation(
+  declarations: Readonly<Record<string,string>>, parent: Presentation,
+  colorStyle: CSSStyleDeclaration,
+): Presentation {
+  const inherited = (name: string): string | undefined => {
+    const value = declarations[name];
+    return value === undefined || value.trim() === 'inherit' ? undefined : value.trim();
+  };
+  function color(raw: string): string {
+    if (raw.toLowerCase() === 'currentcolor') return parent.color;
+    if (!NAMES.has(raw.toLowerCase()) && !/^#[0-9a-f]{3,8}$/i.test(raw) && !/^(?:rgb|rgba|hsl|hsla)\([^()]*\)$/i.test(raw)) {
+      throw new Error('Only solid hex, named, rgb/rgba or hsl/hsla colors are supported; paint servers, CSS variables and system colors are not');
+    }
+    colorStyle.color = '';
+    colorStyle.color = raw;
+    if (!colorStyle.color) throw new Error('Invalid solid color');
+    return colorStyle.color;
+  }
+  const currentColor = inherited('color');
+  const resolvedColor = currentColor === undefined ? parent.color : color(currentColor);
+  function paint(raw: string): string | null {
+    if (raw.toLowerCase() === 'none') return null;
+    return raw.toLowerCase() === 'currentcolor' ? resolvedColor : color(raw);
+  }
+  function property<T>(name: string, previous: T, parse: (raw: string) => T): T {
+    const raw = inherited(name);
+    if (raw === undefined) return previous;
+    try { return parse(raw); }
+    catch (error) { throw new Error(name+': '+(error instanceof Error ? error.message : String(error))); }
+  }
+  const localOpacity = declarations.opacity?.trim();
+  const display = declarations.display?.trim();
+  const visible = inherited('visibility');
+  return {
+    color:resolvedColor,
+    opacity:localOpacity === undefined ? 1 : localOpacity === 'inherit' ? parent.opacity : opacity(localOpacity),
+    display:display === undefined ? true : display === 'inherit' ? parent.display : choice(display,['inline','block','none']) !== 'none',
+    visibility:visible === undefined ? parent.visibility : choice(visible,['visible','hidden','collapse']) === 'visible',
+    paint:{
+      fill:property('fill',parent.paint.fill,paint),stroke:property('stroke',parent.paint.stroke,paint),
+      fillRule:property('fill-rule',parent.paint.fillRule,value => choice(value,['nonzero','evenodd'])),
+      fillOpacity:property('fill-opacity',parent.paint.fillOpacity,opacity),
+      strokeOpacity:property('stroke-opacity',parent.paint.strokeOpacity,opacity),
+      strokeWidth:property('stroke-width',parent.paint.strokeWidth,value => nonnegative(parseLength(value))),
+      lineCap:property('stroke-linecap',parent.paint.lineCap,value => choice(value,['butt','round','square'])),
+      lineJoin:property('stroke-linejoin',parent.paint.lineJoin,value => choice(value,['miter','round','bevel'])),
+      miterLimit:property('stroke-miterlimit',parent.paint.miterLimit,value => {
+        const result = number(value); if (result < 1) throw new Error('Miter limit must be at least one'); return result;
+      }),
+      dashArray:property('stroke-dasharray',parent.paint.dashArray,dashes),
+      dashOffset:property('stroke-dashoffset',parent.paint.dashOffset,parseLength),
+    },
+  };
+}

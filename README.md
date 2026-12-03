@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–02 are implemented:** numerical rigging math and a browser proof that shares deformed contours between WebGL and SVG. No editor, production SVG importer, timeline, or general-purpose exporter exists.
+SVG animation editor project. **Roadmap steps 01–03 are implemented:** numerical rigging math, a shared-contour WebGL/SVG feasibility page, and a safe SVG-to-scene importer. No editor, authored timeline, or general-purpose exporter exists.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs the math, geometry, and SVG serialization tests using Node's built-in runner. `npm run test:browser` bundles and serves only the proof, then runs its focused Chromium checks. `npm run check` runs all three. No editor build, lint command, or production packaging is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, and import-geometry tests using Node's built-in runner. `npm run test:browser` runs the proof and importer Chromium checks. `npm run test:import` checks types and runs only the step-03 geometry/import checks. `npm run check` runs all checks. No editor build, lint command, or production packaging is configured.
 
 ```sh
 npm run proof
@@ -79,5 +79,50 @@ The **Run fidelity checks** button measures independent browser SVG rasterizatio
 - Half-sample geometric error <0.15 scene units against the exact evaluator.
 
 The browser test exercises real controls, records 22 comparisons and 32 transparent-hole probes, checks XML/topology, and verifies native SVG animation with page JavaScript disabled. It saves measured browser/renderer details to `.proof/fidelity.json` and screenshots to `.proof/proof.png` and `.proof/animation.png`. Chromium uses software WebGL for repeatability; this is not a GPU performance benchmark or a Chrome/Firefox/Safari release certification.
+
+## Safe SVG import (step 03)
+
+`src/import/svg.ts` exports synchronous `importSvg(sourceText)` for browser TypeScript code. It uses an inert XML `DOMParser` and reconstructs an allowlisted, typed scene; it never inserts source DOM into the page or fetches linked resources. The API does not require the editor or WebGL.
+
+```ts
+import { importSvg } from './src/import/svg.ts';
+
+const result = importSvg(sourceText);
+if (result.status === 'ready') {
+  console.log(result.scene.root); // Ordered, stable-ID groups and normalized paths.
+} else {
+  console.error(result.report); // Source location, reason, and suggested source fix.
+}
+```
+
+`originalSource` retains the exact input separately from the normalized scene in **both** outcomes. Treat it as untrusted text, never as preview markup. Any unsafe, unsupported, or invalid content returns `status: 'blocked'`, `scene: null`, and actionable diagnostics. No partial scene or implicit lossy conversion is offered; fix/convert the source and retry. Non-rendering metadata can produce informational diagnostics without blocking.
+
+### Imported scene contract
+
+- `src/scene/types.ts`: ordered group/path nodes with deterministic generated IDs, separate original `sourceId`/name, explicit local matrices, local compositing opacity, visibility, and effective inherited paint. Duplicate original IDs do not collide. Persist generated IDs with the scene; they are reproducible for identical imports, not a cross-document identity scheme.
+- `src/import/path.ts`: all SVG path commands normalize to absolute `M/L/C/Q/A/Z`; shorthand controls, arc flags, separate subpaths, closure, winding, and holes survive. Curves/arcs remain curves/arcs, not raster images or prematurely sampled polygons.
+- `src/import/shapes.ts`: paths, rectangles (including rounded corners), circles, ellipses, lines, polygons, and polylines normalize into that path representation. Zero-area geometry follows SVG behavior; zero-length stroked segments remain representable.
+- `src/import/transforms.ts`: matrix, translation, scale, rotation/pivot, and skew lists; root viewBox mapping honors `none` or the nine alignments with `meet`/`slice`. Unitless/px and in/cm/mm/q/pt/pc lengths resolve at 96dpi. Missing viewport dimensions use viewBox dimensions, or SVG's 300×150 defaults.
+- Solid named/hex/rgb/rgba/hsl/hsla paints, `none`, inherited `currentColor`, fill rules, fill/stroke opacity, stroke width/caps/joins/miter/dashes/offset, and local group opacity are preserved. Supported inline declarations override presentation attributes and respect `!important`; group opacity is not flattened into child fills. Display hiding and inherited visibility (including child visibility overrides) are normalized.
+
+Groups' `visible` flag represents local display hiding; path flags additionally include inherited SVG visibility. Consumers must respect hidden ancestors. This permits `visibility="visible"` on a child of a visibility-hidden group while still hiding all descendants of `display="none"`.
+
+### Explicit limitations and safety
+
+Gradients, clips, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, resource/reference attributes, DTD/entity declarations, and processing instructions are rejected. CSS escapes/comments/at-rules, variables/system paints, percentage/relative lengths, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton/weight generation.
+
+Title/description become scene metadata. Other non-rendering metadata and unused definitions remain in `originalSource`, with reports where applicable; unsupported content inside them is still inspected. Custom metadata namespaces/attributes are not advertised as supported.
+
+Import limits: 2,000,000 source characters, 10,000 elements, and 64 element levels. Individual path/list parsers also bound their inputs and command counts. Malformed XML, geometry, transforms, paints, and viewports never silently become default artwork.
+
+This importer preserves a broader **editable path/stroke model** than the step-02 deformation proof currently renders. General curved-path sampling, stroke outlining, and weighted binding integration remain later work; importing a feature is not a claim that both production exports already support it.
+
+### Focused verification
+
+```sh
+npm run test:import
+```
+
+The browser harness recreates a preview only from normalized fields and compares it with known safe source fixtures at 1×/2×: primitives, both fill rules/holes, nested transforms, viewport alignment/scaling, strokes, styles, and overlapping group opacity. Coverage-normalized alpha error must be ≤1%; at most 0.5% of common opaque pixels may differ by more than 3 RGB levels. Security cases check blocked reports, zero execution, and zero resource requests. No import UI is added until step 04.
 
 See [docs.md](docs.md) for requirements and [roadmap.md](roadmap.md) for individually requested steps.
