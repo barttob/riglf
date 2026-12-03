@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–06 are implemented:** numerical rigging/deformation proofs, safe SVG import, artwork editing/history, and skeleton authoring with separate Setup/Pose state. Artwork binding, timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–07 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, and rigid bone attachments with undoable rest rebinding. Weighted deformation, timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, importer geometry, artwork/history, and skeletal authoring tests. `npm run test:browser` runs proof, importer, workspace, editing, and rigging checks. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and the affected math, artwork/rig models, and all editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, and rigid binding. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, and rigid attachments. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and all affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -56,7 +56,30 @@ Rig edits, pose/reset, and artwork edits share the same 100-entry history. Conti
 
 `src/rig/authoring.ts` stores stable-ID bone parents and separate pose matrices, compiles parent-first engine bones, and reuses `createSkeleton`/`forwardKinematics`. Rest compilation is cached by immutable bone-array identity so posing does not repeatedly invert unchanged rest data. `ArtworkDocument` owns the rig and shared history; `stage.ts` draws the evaluated overlay and `rig-controls.ts` owns skeleton hierarchy/inspector controls.
 
-**Bones only at this step:** posing never moves imported artwork. Rigid attachment/rebinding starts in step 07; weighted binding/deformation follows later. No bind or animation controls are advertised yet.
+Skeleton authoring remains useful without attachments. Unbound artwork stays fixed while posing; rigid attachments described below follow their assigned bone. Weighted binding/deformation and animation remain later steps.
+
+## Rigid binding and rest rebind (step 07)
+
+In **Setup**, select artwork (an element, group, or several editable roots), choose a **Binding bone** in the inspector's **Rigid attachment** section, and click **Bind rigidly**. Nothing jumps: the command captures the piece's evaluated artboard-space transform relative to the bone. The hierarchy, local geometry, paint, pivot offsets, clipping, and stacking remain intact. Tree badges identify direct attachments; the inspector distinguishes direct attachments from those inherited through a bound ancestor.
+
+Enter **Pose** and move/rotate the bone. The entire attached piece follows without bending; unbound descendants inherit their parent's evaluated transform, and an independently attached child follows its own bone without applying parent motion twice. Hiding the skeleton hides only guides, not attachment evaluation. Reset pose returns to the current rest/bind reference.
+
+Choose another bone and **Bind rigidly** again to retarget without moving Setup artwork. **Detach** removes selected direct bindings and bakes their current evaluated Setup locals so artwork remains in place. Inherited attachments must be detached at their bound ancestor. Binding commands are Setup-only and reject root/hidden/locked/protected selections atomically.
+
+Editing a bound skeleton's rest transform or connected length automatically **rebinds in the same history entry**: old visible Setup artwork worlds are retained while affected inverse bind matrices are recomputed. Live rest previews derive compensation from the gesture's begin snapshot, preventing drift; cancel/undo restores the previous rig and binding data together. Reparenting that preserves bone worlds doesn't introduce attachment jumps. Deleting a bone subtree detaches its driven pieces in place, rather than leaving dangling references; undo restores both.
+
+For a bound node, the shared evaluator computes:
+
+```text
+desired world = current bone world * inverse bind * captured artwork world
+evaluated local = inverse(evaluated parent world) * desired world
+```
+
+`src/rig/binding.ts` owns this math and reusable rest-rebind compensation; the native SVG stage consumes evaluated matrices instead of implementing another formula. Scene indexes and bind offsets are cached; posing updates transform attributes rather than replacing paths. `ArtworkDocument.bindings` lives beside rig state, outside the imported scene, and participates in the same 100-entry history. The inspector's authored local matrix is rest data, not a posed DOM override.
+
+Artwork transforms update attachment offsets for all affected bound descendants once. Duplicates retain valid bone references with fresh node IDs; deletion removes stale attachments. Grouping keeps descendant bindings; ungrouping an otherwise-neutral bound group transfers its motion to immediate children that lack independent bindings. Existing opacity/clipping flattening guards still apply.
+
+This is single-bone **rigid** following, not a mesh or weight system. The rebind boundary is reusable by step 08, but no weighted controls, project persistence, or production export support are implied.
 
 ## Separate deformation proof
 

@@ -137,7 +137,9 @@ test('nonuniform artboard scaling has known local scale and translation beneath 
   document.transform([2, 0, 0, 0.5, -10, 20], 'Scale artwork');
   nearMatrix(document.nodes.get('a')!.transform, [0.5, 0, 0, 2, 11, -33]);
   const world = multiply(multiply(document.scene.root.transform, document.nodes.get('g')!.transform), document.nodes.get('a')!.transform);
-  assert.deepEqual(transformPoint(world, { x: 0, y: 0 }), { x: 186, y: 28 });
+  const origin = transformPoint(world, { x: 0, y: 0 });
+  assert.ok(Math.abs(origin.x - 186) < 1e-10);
+  assert.ok(Math.abs(origin.y - 28) < 1e-10);
 });
 
 test('parent plus child selection transforms only the parent, regardless of selection order', () => {

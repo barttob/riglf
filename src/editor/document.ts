@@ -3,9 +3,11 @@ import type { Affine } from '../math/affine.ts';
 import type { Point } from '../math/affine.ts';
 import {
   EMPTY_RIG, createRigBone, deleteRigBone, editRigBone, renameRigBone, reparentRigBone,
-  resetRigPose, rigLocal, setRigLength, setRigLocal,
+  evaluateRig, resetRigPose, rigLocal, setRigLength, setRigLocal,
 } from '../rig/authoring.ts';
 import type { BoneEdit, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
+import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.ts';
+import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
 import type { GroupNode, SceneNode, SvgScene } from '../scene/types.ts';
 
 type Direction = 'forward' | 'backward' | 'front' | 'back';
@@ -13,6 +15,7 @@ interface Snapshot {
   readonly scene: SvgScene;
   readonly selection: readonly string[];
   readonly rig: RigState;
+  readonly bindings: RigidBindings;
   readonly rigSelection: RigSelection | null;
 }
 interface HistoryEntry {
@@ -22,8 +25,8 @@ interface HistoryEntry {
 }
 interface TransformTarget {
   readonly node: SceneNode;
-  readonly parentWorld: Affine;
   readonly parentInverse: Affine;
+  readonly world: Affine;
 }
 interface Gesture {
   readonly kind: 'artwork';
@@ -32,6 +35,7 @@ interface Gesture {
   readonly targets: readonly TransformTarget[];
   readonly ancestors: ReadonlySet<string>;
   readonly baselineNodes: ReadonlyMap<string, SceneNode>;
+  readonly boundWorlds: ReadonlyMap<string, Affine>;
 }
 interface BoneGesture {
   readonly kind: 'bone';
@@ -59,6 +63,7 @@ export class ArtworkDocument {
   private currentScene: SvgScene;
   private selected: readonly string[] = EMPTY_SELECTION;
   private currentRig: RigState = EMPTY_RIG;
+  private currentBindings: RigidBindings = EMPTY_BINDINGS;
   private selectedBone: RigSelection | null = null;
   private currentMode: RigMode = 'setup';
   private nextBoneId = 1;
@@ -80,6 +85,7 @@ export class ArtworkDocument {
   get scene(): SvgScene { return this.currentScene; }
   get selection(): readonly string[] { return this.selected; }
   get rig(): RigState { return this.currentRig; }
+  get bindings(): RigidBindings { return this.currentBindings; }
   get rigSelection(): RigSelection | null { return this.selectedBone; }
   get mode(): RigMode { return this.currentMode; }
   get nodes(): ReadonlyMap<string, SceneNode> { return this.nodeIndex; }
@@ -167,7 +173,50 @@ export class ArtworkDocument {
   previewBone(edit: BoneEdit): void {
     const gesture = this.gesture;
     if (!gesture || gesture.kind !== 'bone') throw new Error('No bone gesture is active');
-    this.currentRig = editRigBone(gesture.before.rig, gesture.id, gesture.mode, edit);
+    const rig = editRigBone(gesture.before.rig, gesture.id, gesture.mode, edit);
+    const compensated = rebindRigidRest(gesture.before.scene, gesture.before.rig, rig, gesture.before.bindings);
+    if (compensated.scene !== this.scene) this.install(compensated.scene);
+    this.currentRig = rig;
+    this.currentBindings = compensated.bindings;
+  }
+
+  bindRigid(boneId: string): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    const bone = evaluateRig(this.rig, 'setup').find(candidate => candidate.id === boneId);
+    if (!bone) throw new Error(`Unknown bone: ${boneId}`);
+    const roots = this.selectedRoots();
+    if (!roots.length) return false;
+    this.requireEditable(roots, true);
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
+    let bindings: Map<string, RigidBinding> | undefined;
+    for (const node of roots) {
+      if (this.bindings.get(node.id)?.boneId === boneId) continue;
+      bindings ??= new Map(this.bindings);
+      bindings.set(node.id, Object.freeze({
+        nodeId: node.id, boneId, inverseBind: Object.freeze(inverse(bone.world)),
+        bindWorld: Object.freeze(evaluation.world(node.id)),
+      }));
+    }
+    return bindings ? this.replace('Bind rigidly', new Map(), this.selected, bindings) : false;
+  }
+
+  unbindRigid(): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    const roots = this.selectedRoots();
+    if (!roots.length) return false;
+    this.requireEditable(roots, true);
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
+    const bindings = new Map(this.bindings);
+    const replacements = new Map<string, readonly SceneNode[]>();
+    for (const node of roots) {
+      if (!bindings.delete(node.id)) continue;
+      const transform = evaluation.local(node.id);
+      replacements.set(node.id, [sameTransform(transform, node.transform) ? node : { ...node, transform }]);
+    }
+    if (bindings.size === this.bindings.size) return false;
+    return this.replace('Detach rigid binding', replacements, this.selected, bindings);
   }
 
   parentId(id: string): string | null | undefined { return this.parents.get(id); }
@@ -195,17 +244,26 @@ export class ArtworkDocument {
     const roots = this.selectedRoots();
     if (!roots.length) throw new Error('Select artwork to transform');
     this.requireEditable(roots, true);
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
     const targets = roots.map(node => {
-      const parentWorld = this.parentWorld(node.id);
+      const parent = this.parents.get(node.id);
+      const parentWorld = parent == null ? IDENTITY : evaluation.world(parent);
       const parentInverse = inverse(parentWorld);
       validateTransform(node.transform);
-      return { node, parentWorld, parentInverse };
+      return { node, parentInverse, world: evaluation.world(node.id) };
     });
     const ancestors = this.ancestorsOf(roots.map(node => node.id));
     const baselineNodes = new Map<string, SceneNode>();
     for (const id of ancestors) baselineNodes.set(id, this.node(id));
     for (const node of roots) baselineNodes.set(node.id, node);
-    this.gesture = { kind: 'artwork', label, before: this.snapshot(), targets, ancestors, baselineNodes };
+    const rootIds = new Set(roots.map(node => node.id));
+    const boundWorlds = new Map<string, Affine>();
+    for (const id of this.bindings.keys()) {
+      let ancestor: string | null | undefined = id;
+      while (ancestor != null && !rootIds.has(ancestor)) ancestor = this.parents.get(ancestor);
+      if (ancestor != null) boundWorlds.set(id, evaluation.world(id));
+    }
+    this.gesture = { kind: 'artwork', label, before: this.snapshot(), targets, ancestors, baselineNodes, boundWorlds };
   }
 
   previewTransform(delta: Affine): void {
@@ -215,7 +273,7 @@ export class ArtworkDocument {
     const replacements = new Map<string, readonly SceneNode[]>();
     for (const target of gesture.targets) {
       const transform = sameTransform(delta, IDENTITY) ? target.node.transform : multiply(
-        multiply(multiply(target.parentInverse, delta), target.parentWorld), target.node.transform,
+        multiply(target.parentInverse, delta), target.world,
       );
       validateTransform(transform);
       const node = sameTransform(transform, target.node.transform) ? target.node : { ...target.node, transform };
@@ -223,17 +281,28 @@ export class ArtworkDocument {
     }
     const updates = new Map<string, SceneNode>();
     const scene = this.rewrite(gesture.before.scene, replacements, gesture.ancestors, updates);
+    let bindings = gesture.before.bindings;
+    if (!sameTransform(delta, IDENTITY) && gesture.boundWorlds.size) {
+      const changed = new Map(bindings);
+      for (const [id, world] of gesture.boundWorlds) {
+        const binding = bindings.get(id)!;
+        changed.set(id, Object.freeze({ ...binding, bindWorld: Object.freeze(multiply(delta, world)) }));
+      }
+      bindings = changed;
+    }
+    evaluateRigid(scene, gesture.before.rig, bindings, 'setup');
     // Only affected paths are replaced; geometry, clips and untouched subtrees stay shared.
     for (const [id, node] of gesture.baselineNodes) this.nodeIndex.set(id, node);
     for (const [id, node] of updates) this.nodeIndex.set(id, node);
     this.currentScene = scene;
+    this.currentBindings = bindings;
   }
 
   commitGesture(): boolean {
     const gesture = this.gesture;
     if (!gesture) throw new Error('No artwork gesture is active');
     this.gesture = null;
-    if (this.scene === gesture.before.scene && this.rig === gesture.before.rig) return false;
+    if (this.scene === gesture.before.scene && this.rig === gesture.before.rig && this.bindings === gesture.before.bindings) return false;
     this.record(gesture.label, gesture.before);
     return true;
   }
@@ -241,13 +310,7 @@ export class ArtworkDocument {
   cancelGesture(): void {
     const gesture = this.gesture;
     if (!gesture) return;
-    if (gesture.kind === 'artwork') {
-      for (const [id, node] of gesture.baselineNodes) this.nodeIndex.set(id, node);
-    }
-    this.currentScene = gesture.before.scene;
-    this.selected = gesture.before.selection;
-    this.currentRig = gesture.before.rig;
-    this.selectedBone = gesture.before.rigSelection;
+    this.restore(gesture.before);
     this.gesture = null;
   }
 
@@ -280,8 +343,11 @@ export class ArtworkDocument {
     const roots = this.selectedRoots();
     if (!roots.length) return false;
     this.requireEditable(roots, true);
+    const bindings = new Map(this.bindings);
     const clone = (node: SceneNode): SceneNode => {
       const id = this.freshId();
+      const binding = this.bindings.get(node.id);
+      if (binding) bindings.set(id, Object.freeze({ ...binding, nodeId: id }));
       return node.kind === 'group'
         ? { ...node, id, children: node.children.map(clone) }
         : { ...node, id };
@@ -293,7 +359,7 @@ export class ArtworkDocument {
       replacements.set(node.id, [node, copy]);
       selection.push(copy.id);
     }
-    return this.replace('Duplicate artwork', replacements, selection);
+    return this.replace('Duplicate artwork', replacements, selection, bindings);
   }
 
   remove(): boolean {
@@ -302,7 +368,13 @@ export class ArtworkDocument {
     const roots = this.selectedRoots();
     if (!roots.length) return false;
     this.requireEditable(roots, true);
-    return this.replace('Delete artwork', new Map(roots.map(node => [node.id, []])), EMPTY_SELECTION);
+    const bindings = new Map(this.bindings);
+    const removeBindings = (node: SceneNode): void => {
+      bindings.delete(node.id);
+      if (node.kind === 'group') for (const child of node.children) removeBindings(child);
+    };
+    for (const node of roots) removeBindings(node);
+    return this.replace('Delete artwork', new Map(roots.map(node => [node.id, []])), EMPTY_SELECTION, bindings);
   }
 
   group(): boolean {
@@ -340,22 +412,34 @@ export class ArtworkDocument {
     this.requireEditable(roots, true);
     const replacements = new Map<string, readonly SceneNode[]>();
     const selection: string[] = [];
+    const bindings = new Map(this.bindings);
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
     for (const node of roots) {
       if (node.kind !== 'group') throw new Error('Ungroup requires selected groups');
       if (node.opacity !== 1 || node.clipPath !== null) {
         throw new Error('Cannot ungroup artwork with group opacity or a clip without changing compositing');
       }
-      validateTransform(this.parentWorld(node.id));
-      validateTransform(node.transform);
+      const parent = this.parents.get(node.id);
+      const parentInverse = inverse(parent == null ? IDENTITY : evaluation.world(parent));
+      const groupLocal = evaluation.local(node.id);
+      const binding = bindings.get(node.id);
+      bindings.delete(node.id);
       const children = node.children.map(child => {
-        const transform = multiply(node.transform, child.transform);
+        const transform = bindings.has(child.id)
+          ? multiply(parentInverse, evaluation.world(child.id))
+          : multiply(groupLocal, child.transform);
+        if (binding && !bindings.has(child.id)) {
+          bindings.set(child.id, Object.freeze({
+            ...binding, nodeId: child.id, bindWorld: Object.freeze(multiply(binding.bindWorld, child.transform)),
+          }));
+        }
         validateTransform(transform);
         selection.push(child.id);
         return sameTransform(transform, child.transform) ? child : { ...child, transform };
       });
       replacements.set(node.id, children);
     }
-    return this.replace('Ungroup artwork', replacements, selection);
+    return this.replace('Ungroup artwork', replacements, selection, bindings);
   }
 
   reorder(direction: Direction): boolean {
@@ -494,22 +578,6 @@ export class ArtworkDocument {
     }
   }
 
-  private parentWorld(id: string): Affine {
-    const chain: SceneNode[] = [];
-    let parent = this.parents.get(id);
-    while (parent != null) {
-      chain.push(this.node(parent));
-      parent = this.parents.get(parent);
-    }
-    let world = IDENTITY;
-    for (let index = chain.length - 1; index >= 0; index--) {
-      validateTransform(chain[index]!.transform);
-      world = multiply(world, chain[index]!.transform);
-    }
-    validateTransform(world);
-    return world;
-  }
-
   private ancestorsOf(ids: readonly string[]): Set<string> {
     const ancestors = new Set<string>();
     for (const id of ids) {
@@ -530,19 +598,23 @@ export class ArtworkDocument {
   }
 
   private snapshot(): Snapshot {
-    return { scene: this.scene, selection: this.selected, rig: this.rig, rigSelection: this.selectedBone };
+    return { scene: this.scene, selection: this.selected, rig: this.rig, bindings: this.bindings, rigSelection: this.selectedBone };
   }
 
   private restore(snapshot: Snapshot): void {
     if (snapshot.scene !== this.scene) this.install(snapshot.scene);
     this.selected = snapshot.selection;
     this.currentRig = snapshot.rig;
+    this.currentBindings = snapshot.bindings;
     this.selectedBone = snapshot.rigSelection;
   }
 
   private replaceRig(label: string, rig: RigState, selection = this.selectedBone): boolean {
     if (rig === this.rig) return false;
     const before = this.snapshot();
+    const compensated = rebindRigidRest(this.scene, this.rig, rig, this.bindings);
+    if (compensated.scene !== this.scene) this.install(compensated.scene);
+    this.currentBindings = compensated.bindings;
     this.currentRig = rig;
     this.selectedBone = selection ? Object.freeze({ ...selection }) : null;
     if (selection) this.selected = EMPTY_SELECTION;
@@ -556,13 +628,18 @@ export class ArtworkDocument {
     this.future.length = 0;
   }
 
-  private replace(label: string, replacements: ReadonlyMap<string, readonly SceneNode[]>, selection = this.selected): boolean {
-    if (!replacements.size) return false;
+  private replace(
+    label: string, replacements: ReadonlyMap<string, readonly SceneNode[]>,
+    selection = this.selected, bindings = this.bindings,
+  ): boolean {
+    if (!replacements.size && bindings === this.bindings) return false;
     const before = this.snapshot();
     const ancestors = this.ancestorsOf([...replacements.keys()]);
     const scene = this.rewrite(this.scene, replacements, ancestors);
-    if (scene === this.scene) return false;
+    if (scene === this.scene && bindings === this.bindings) return false;
+    evaluateRigid(scene, this.rig, bindings, 'setup');
     this.install(scene);
+    this.currentBindings = bindings;
     this.selected = Object.freeze([...selection]);
     this.record(label, before);
     return true;

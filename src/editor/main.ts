@@ -3,6 +3,7 @@ import type { ImportIssue, SceneNode } from '../scene/types.ts';
 import type { SvgScene } from '../scene/types.ts';
 import type { RigMode, RigSelection } from '../rig/authoring.ts';
 import { RigControls } from './rig-controls.ts';
+import { BindingControls } from './binding-controls.ts';
 import { IDENTITY, multiply, transform } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import { ArtworkDocument } from './document.ts';
@@ -116,6 +117,10 @@ const rigControls = new RigControls({
   },
   onError:error => showError(error),
 });
+const bindingControls = new BindingControls({
+  getDocument:() => model,
+  onCommand:(label,command) => { runCommand(label,command); },
+});
 
 function showError(error: unknown): void { status.textContent = error instanceof Error ? error.message : String(error); }
 function topSelection(): readonly SceneNode[] {
@@ -131,7 +136,7 @@ function refreshScene(): void {
   if (!model) return;
   if (model.scene !== renderedScene) { stage.updateScene(model.scene); renderedScene = model.scene; }
   stage.select(model.selection);
-  stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible);
+  stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
 }
 function refreshDocument(): void {
   if (!model) return;
@@ -209,7 +214,8 @@ function setMode(mode: RigMode): void {
     model.setMode(mode);
     if (mode === 'pose') setTool('select');
     refreshDocument();
-    status.textContent = mode === 'setup' ? 'Setup defines the rest skeleton.' : 'Pose moves bones only. Artwork binding starts in step 07.';
+    status.textContent = mode === 'setup' ? 'Setup defines rest and rigid attachments; rest edits rebind in place.'
+      : 'Pose previews bones and rigid attachments without changing rest data.';
   } catch (error) { showError(error); }
 }
 function layerAction(label: string,kind: 'visibility'|'lock',on: boolean): HTMLButtonElement {
@@ -251,6 +257,10 @@ function renderTree(): void {
     } else row.append(make('span','tree-spacer'));
     const icon = make('span','tree-icon '+(node.kind === 'path' ? 'path' : 'group')); icon.setAttribute('aria-hidden','true');
     const label = make('span','tree-label',node.name); label.title = node.name; row.append(icon,label);
+    if (model!.bindings.has(node.id)) {
+      const badge = make('span','binding-tag','rigid'); badge.setAttribute('aria-hidden','true');
+      badge.title = 'Direct rigid attachment'; row.append(badge);
+    }
     if (node.id !== model!.scene.root.id) {
       const visible = layerAction((node.visible ? 'Hide ' : 'Show ')+node.name,'visibility',node.visible);
       visible.addEventListener('click',event => {
@@ -432,7 +442,9 @@ function renderInspector(): void {
     label.append(rename); identity.append(label);
   }
   identity.append(make('p','selection-note',editable ? 'Edit the selection in artboard coordinates.'
-    : artboard ? 'Artboard context; select artwork to edit.' : 'Hidden or locked content is protected. Use the layer controls to show or unlock it.'));
+    : artboard ? 'Artboard context; select artwork to edit.'
+      : model.mode === 'pose' ? 'Pose preview is read-only. Switch to Setup to edit or bind artwork.'
+        : 'Hidden or locked content is protected. Use the layer controls to show or unlock it.'));
   const placement = section(artboard ? 'Artboard' : 'Transform selection'),bounds = stage.selectionBounds();
   if (artboard) placement.append(properties([['Width',format(model.scene.width)],['Height',format(model.scene.height)],['Scaling',model.scene.preserveAspectRatio]]));
   else {
@@ -444,8 +456,9 @@ function renderInspector(): void {
       ? 'Rotation and scale use the selection center. Enter / blur applies; Escape cancels.'
       : 'Show this artwork to obtain stage bounds. Hidden artwork is not editable.'));
   }
-  if (!single) { inspector.replaceChildren(identity,placement); return; }
-  const matrix = section('Local matrix'),grid = make('div','matrix-grid');
+  const binding = bindingControls.inspector();
+  if (!single) { inspector.replaceChildren(identity,...(binding ? [binding] : []),placement); return; }
+  const matrix = section('Authored local matrix'),grid = make('div','matrix-grid');
   for (const [index,label] of ['a','b','c','d','x','y'].entries()) {
     const field = make('div','matrix-value'); field.append(make('span','',label),make('span','',format(node.transform[index]!))); grid.append(field);
   }
@@ -458,7 +471,7 @@ function renderInspector(): void {
   ]));
   const source = section('Source details'); source.append(properties([['Source ID',node.sourceId || 'None'],['Scene ID',node.id],
     [node.kind === 'path' ? 'Commands' : 'Children',String(node.kind === 'path' ? node.commands.length : node.children.length)]]));
-  inspector.replaceChildren(identity,placement,matrix,appearance,source);
+  inspector.replaceChildren(identity,...(binding ? [binding] : []),placement,matrix,appearance,source);
 }
 function finishNudge(cancel = false): void {
   if (!nudge || !model) return; nudge = null;
@@ -475,7 +488,7 @@ function setTool(value: EditorTool): void {
     : value === 'pan' ? 'Hand · Drag to pan without editing'
     : value === 'rotate' ? 'Rotate · Drag selection or rotation handle' : value === 'scale' ? 'Scale · Drag selection or corner handle'
       : 'Select / move · Shift / Ctrl / Cmd-click adds layers';
-  if (model) stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible);
+  if (model) stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
   rigControls.render();
 }
 for (const tool of ['select','pan','rotate','scale','bone'] as const) element('tool-'+tool).addEventListener('click',() => setTool(tool),{signal});
@@ -574,7 +587,7 @@ fileInput.addEventListener('change',async () => {
     expandInitial(result.scene.root,0); focused = result.scene.root.id;
     rigVisible = true; activeTool = 'select'; stage.setTool('select');
     for (const tool of ['select','pan','rotate','scale','bone']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
-    stage.select([]); stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible);
+    stage.select([]); stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
     renderTree(); rigControls.render(); renderInspector(); updateActions();
     const name = result.scene.title || file.name.replace(/\.svg$/i,'');
     element('document-name').textContent = file.name; document.title = file.name+' · Riglf';

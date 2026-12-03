@@ -82,7 +82,7 @@ export class RigControls {
     }, { signal });
     this.reset.addEventListener('click', () => {
       const doc = this.options.getDocument();
-      if (!doc || doc.mode !== 'pose' || !this.options.isVisible() || !doc.rig.bones.length) return;
+      if (!doc || doc.mode !== 'pose' || !doc.rig.bones.length) return;
       this.finishGesture();
       this.options.onCommand('Reset pose', current => current.resetPose());
     }, { signal });
@@ -110,7 +110,7 @@ export class RigControls {
     this.pose.setAttribute('aria-pressed', String(doc?.mode === 'pose'));
     this.boneTool.disabled = !doc || !setup || !visible;
     this.root.disabled = !doc || !setup || !visible;
-    this.reset.disabled = !doc || setup || !visible || !doc.rig.bones.length;
+    this.reset.disabled = !doc || setup || !doc.rig.bones.length;
     this.visibility.disabled = !doc;
     this.visibility.setAttribute('aria-pressed', String(visible));
     this.visibility.textContent = visible ? 'Hide skeleton' : 'Show skeleton';
@@ -222,7 +222,7 @@ export class RigControls {
     placement.append(grid, this.field(bone.id, 'rotation', 'Local rotation (degrees)', rotation(local), hidden));
     placement.append(make('p', 'selection-note', hidden ? 'Show the skeleton to edit its bones.'
       : 'Coordinates are relative to the parent bone. Enter / blur applies; Escape cancels.'));
-    if (doc.mode === 'pose') placement.append(make('p', 'selection-note', 'Pose changes leave the rest skeleton and SVG artwork untouched.'));
+    if (doc.mode === 'pose') placement.append(make('p', 'selection-note', 'Pose leaves the rest skeleton unchanged. Rigidly attached artwork follows its bone without bending.'));
     container.append(identity, structure, placement);
     return container;
   }

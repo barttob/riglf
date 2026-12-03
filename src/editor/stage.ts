@@ -1,6 +1,7 @@
 import { pathData } from '../import/path.ts';
 import { IDENTITY, type Affine, type Point } from '../math/affine.ts';
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
+import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
 export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone';
@@ -30,10 +31,15 @@ function finite(value: number, label: string): number {
   return value;
 }
 
-function transform(element: SVGElement, components: readonly number[], label: string): void {
+function transformAttribute(components: readonly number[], label: string): string {
   if (components.length !== 6) throw new Error(`Invalid transform for ${label}`);
   for (const component of components) finite(component, `Transform for ${label}`);
-  element.setAttribute('transform', `matrix(${components.join(' ')})`);
+  return `matrix(${components.join(' ')})`;
+}
+
+function transform(element: SVGElement, components: readonly number[], label: string): void {
+  const value = transformAttribute(components, label);
+  if (element.getAttribute('transform') !== value) element.setAttribute('transform', value);
 }
 
 function paint(element: SVGElement, style: PaintStyle): void {
@@ -55,6 +61,7 @@ interface StageNode {
   readonly visible: boolean;
   readonly locked: boolean;
   readonly parentId: string | null;
+  readonly transform: Affine;
 }
 type TransformMode = 'translate' | 'rotate' | 'scale';
 interface BoneDrag {
@@ -116,6 +123,7 @@ export class ArtworkStage {
   private rigMode: RigMode = 'setup';
   private rigVisible = true;
   private evaluatedRig: readonly EvaluatedRigBone[] = [];
+  private bindings: RigidBindings = EMPTY_BINDINGS;
   private camera: Camera = { x: 0, y: 0, zoom: 1 };
   private tool: EditorTool = 'select';
   private fitted = true;
@@ -226,9 +234,19 @@ export class ArtworkStage {
     this.replaceScene(scene, false);
   }
 
-  setRig(rig: RigState, selection: RigSelection | null, mode: RigMode, visible: boolean): void {
+  setRig(rig: RigState, selection: RigSelection | null, mode: RigMode, visible: boolean, bindings: RigidBindings): void {
     this.assertAlive();
     const evaluated = evaluateRig(rig, mode);
+    // Validate and evaluate every new override before touching the current view.
+    const overrides = new Map<string, string>();
+    if (bindings.size) {
+      if (!this.scene) throw new Error('Rigid bindings require an artwork scene');
+      const artwork = evaluateRigid(this.scene, rig, bindings, mode);
+      for (const id of bindings.keys()) {
+        if (!this.nodes.has(id)) throw new Error(`Unknown scene node: ${id}`);
+        overrides.set(id, transformAttribute(artwork.local(id), id));
+      }
+    }
     const drag = this.drag;
     const activeBoneId = drag?.bone?.selection.id;
     const activeParentId = drag?.draft?.parentId;
@@ -243,7 +261,18 @@ export class ArtworkStage {
     this.rigMode = mode;
     this.rigVisible = visible;
     this.evaluatedRig = evaluated;
-    // Apply view state before cancellation: its callback may synchronously refresh the rolled-back rig.
+    for (const id of this.bindings.keys()) {
+      if (bindings.has(id)) continue;
+      // A scene refresh may already have removed an old bound node.
+      const node = this.nodes.get(id);
+      if (node) transform(node.element, node.transform, id);
+    }
+    for (const [id, value] of overrides) {
+      const element = this.nodes.get(id)!.element;
+      if (element.getAttribute('transform') !== value) element.setAttribute('transform', value);
+    }
+    this.bindings = bindings;
+    // Publish overrides before cancellation too: rollback can synchronously refresh scene and rig.
     if (cancel) {
       this.pendingClick = { id: null, additive: false, suppress: true };
       this.finishDrag(true);
@@ -301,7 +330,7 @@ export class ArtworkStage {
       const visible = parentVisible && node.visible;
       const locked = parentLocked || node.locked;
       if (locked) element.setAttribute('pointer-events', 'none');
-      nodes.set(node.id, { element, visible, locked, parentId });
+      nodes.set(node.id, { element, visible, locked, parentId, transform: node.transform });
       if (node.kind === 'group') {
         for (const child of node.children) element.append(build(child, visible, locked, node.id));
       } else {
@@ -319,6 +348,7 @@ export class ArtworkStage {
       this.rigSelection = null;
       this.rigMode = 'setup';
       this.evaluatedRig = [];
+      this.bindings = EMPTY_BINDINGS;
       this.renderRig();
     }
     this.scene = scene;

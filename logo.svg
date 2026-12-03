@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="128 144 976 976" fill="none" role="img" aria-labelledby="title">
-  <title id="title">Rigleaf leaf logo</title>
-  <path id="leaf" fill="#00B52C" d="M1000 214C1020 207 1034 220 1033 247C1031 401 1014 535 960 650C902 774 804 867 674 926C562 978 445 978 363 959C331 952 307 982 282 1035C268 1064 247 1068 222 1056C197 1045 192 1027 203 1004L255 905C267 883 266 873 259 851C222 740 232 659 278 575C337 468 446 377 566 331C680 286 786 301 879 278C928 266 966 240 989 220C993 217 996 215 1000 214Z"/>
-  <path id="vein" stroke="white" stroke-width="32" d="M294 1000C303 925 331 872 371 820C442 722 516 678 605 633C714 582 780 552 843 441"/>
-  <g id="control-points" fill="#00B52C" stroke="white" stroke-width="32">
-    <circle id="control-1" cx="371" cy="820" r="47"/>
-    <circle id="control-2" cx="605" cy="633" r="47"/>
-    <circle id="control-3" cx="843" cy="441" r="47"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Rigleaf leaf logo</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="leaf" d="M914.885 73.443 C935.869 66.098 950.557 79.738 949.508 108.066 C947.41 269.639 929.574 410.23 872.918 530.885 C812.066 660.984 709.246 758.557 572.852 820.459 C455.344 875.016 332.59 875.016 246.557 855.082 C212.984 847.738 187.803 879.213 161.574 934.82 C146.885 965.246 124.852 969.443 98.623 956.852 C72.393 945.311 67.148 926.426 78.689 902.295 L133.246 798.426 C145.836 775.344 144.787 764.852 137.443 741.77 C98.623 625.311 109.115 540.328 157.377 452.197 C219.279 339.934 333.639 244.459 459.541 196.197 C579.148 148.984 690.361 164.721 787.934 140.59 C839.344 128 879.213 100.721 903.344 79.738 C907.541 76.59 910.689 74.492 914.885 73.443 Z" fill="#00b52c"/>
+    <path id="vein" d="M123.24 913.166 C157.166 834.996 212.984 763.803 254.951 709.246 C329.443 606.426 407.082 560.262 500.459 513.049 C614.82 459.541 684.066 428.066 750.164 311.607" fill="none" stroke="#ffffff" stroke-width="33.574" stroke-linecap="round"/>
+    <g id="control-points">
+      <circle id="control-1" cx="254.951" cy="709.246" r="49.311" fill="#00b52c" stroke="#ffffff" stroke-width="33.574"/>
+      <circle id="control-2" cx="500.459" cy="513.049" r="49.311" fill="#00b52c" stroke="#ffffff" stroke-width="33.574"/>
+      <circle id="control-3" cx="750.164" cy="311.607" r="49.311" fill="#00b52c" stroke="#ffffff" stroke-width="33.574"/>
+    </g>
   </g>
 </svg>

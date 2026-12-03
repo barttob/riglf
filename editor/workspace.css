@@ -159,3 +159,7 @@ dialog::backdrop { background: var(--color-backdrop); }
 #skeleton-overlay [data-selected="true"] { stroke: var(--color-bone-selected); stroke-width: var(--bone-selected-stroke-width); }
 #skeleton-overlay [data-bone-part="bone"][data-selected="true"] { fill: var(--color-bone-selected-fill); }
 #skeleton-overlay [data-bone-draft] { fill: var(--color-bone-fill); stroke: var(--color-bone-draft); stroke-width: var(--bone-stroke-width); stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.binding-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-2) 0 var(--space-3); }
+.binding-actions button { font-size: var(--font-code); }
+.binding-section .selection-note { margin-bottom: var(--space-3); }
+.binding-tag { color: var(--color-accent); font-size: var(--font-tiny); border: 1px solid var(--color-border); padding: 0 3px; border-radius: var(--radius-sm); }

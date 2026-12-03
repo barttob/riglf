@@ -4,7 +4,7 @@
 
 To start, prompt **“Implement roadmap step 01 only.”** After each step, stop at its exit check, report what was verified and any limitations, and wait for the next prompt. A later step is not permission to start it early. Steps are ordered by dependency; the feasibility gate must pass before editor work starts.
 
-**Steps 01–06 implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, and skeleton authoring with Setup/Pose modes are available. See `README.md` for commands, coordinate/data contracts, and checks. Step 07 and later remain unimplemented; bones are not yet bound to artwork.
+**Steps 01–07 implemented:** numerical/deformation proofs, safe SVG import, artwork/history, skeleton authoring, and rigid attachments with undoable rest rebinding are available. See `README.md` for commands and contracts. Step 08 and later remain unimplemented; no weighted deformation is wired into the editor yet.
 
 ## Gate A — Prove deformation and bake compatibility
 
