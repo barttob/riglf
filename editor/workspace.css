@@ -130,3 +130,32 @@ dialog::backdrop { background: var(--color-backdrop); }
 [data-transform-handle="rotate"] { cursor: crosshair; }
 #history-status { overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 @media (max-width: 1050px) { #history-status { display: none; } }
+.skeleton-section { display: flex; flex: .85; flex-direction: column; min-height: var(--skeleton-min-height); border-top: 1px solid var(--color-border); }
+.skeleton-actions { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-4) var(--space-2); flex: none; }
+.skeleton-actions button { padding: var(--space-1) var(--space-2); white-space: nowrap; }
+.skeleton-actions > span { color: var(--color-subtle); font-size: var(--font-xs); }
+#skeleton-tree { overflow: auto; min-height: 0; flex: 1; padding-bottom: var(--space-2); }
+.skeleton-item > .tree-row { padding-left: calc(var(--depth) * 14px + 14px); gap: var(--space-2); }
+.skeleton-item[aria-selected="true"] > .tree-row { border-left-color: var(--color-bone); }
+.bone-tree-icon { width: 15px; height: 7px; border: 1px solid var(--color-bone); border-radius: 50%; transform: rotate(-35deg); flex: none; background: var(--color-bone-fill); }
+.rig-scope-note { padding: var(--space-2) var(--space-4) var(--space-3); font-size: var(--font-xs); color: var(--color-muted); flex: none; }
+.rig-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: 5px var(--space-3); background: var(--color-mode-bg); border-bottom: 1px solid var(--color-border); flex: none; }
+.rig-toolbar > button { padding: var(--space-1) var(--space-2); font-size: var(--font-code); border-color: var(--color-border); }
+#toggle-skeleton { margin-left: auto; }
+.mode-switch { display: flex; gap: 2px; padding: 2px; background: var(--color-bg); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.mode-switch button { font-size: var(--font-code); padding: 3px var(--space-3); }
+.mode-switch button[aria-pressed="true"] { background: var(--color-mode-active); color: var(--color-mode-ink); }
+.bone-inspector .selection-note { margin-bottom: var(--space-3); }
+.bone-delete { width: 100%; color: var(--color-error); font-size: var(--font-code); }
+.edit-field select { width: 100%; min-width: 0; border: 1px solid var(--color-border); background: var(--color-bg); border-radius: var(--radius-sm); color: var(--color-fg); padding: 7px var(--space-2); font: var(--font-sm) var(--font-ui); }
+.edit-field select:disabled { color: var(--color-subtle); opacity: .65; }
+.edit-field select:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+.edit-field option:disabled { color: var(--color-subtle); }
+#stage[data-tool="bone"] { cursor: crosshair; }
+#skeleton-overlay [data-bone-part] { stroke: var(--color-bone); stroke-width: var(--bone-stroke-width); vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+#skeleton-overlay [data-bone-part="bone"] { fill: var(--color-bone-fill); }
+#skeleton-overlay [data-bone-part="joint"], #skeleton-overlay [data-bone-part="tip"] { fill: var(--color-bone-joint); }
+#skeleton-overlay [data-influenced="true"] { stroke: var(--color-bone-influenced); }
+#skeleton-overlay [data-selected="true"] { stroke: var(--color-bone-selected); stroke-width: var(--bone-selected-stroke-width); }
+#skeleton-overlay [data-bone-part="bone"][data-selected="true"] { fill: var(--color-bone-selected-fill); }
+#skeleton-overlay [data-bone-draft] { fill: var(--color-bone-fill); stroke: var(--color-bone-draft); stroke-width: var(--bone-stroke-width); stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; pointer-events: none; }

@@ -472,7 +472,10 @@ test('layered tuning fork imports with native clipping, safe definitions, and cl
             host.style.cssText = 'width:300px;height:200px';
             document.body.append(host);
           }
-          const options = {onSelect: () => {}, onCameraChange: () => {}, onTransform: () => true};
+          const options = {
+            onSelect: () => {}, onCameraChange: () => {}, onTransform: () => true,
+            onSelectBone: () => {}, onCreateBone: () => true, onBoneTransform: () => true,
+          };
           const stages = hosts.map(host => new ArtworkStage(host, options));
           try {
             for (const stage of stages) stage.setScene(scene);

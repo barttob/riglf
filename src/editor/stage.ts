@@ -1,14 +1,18 @@
 import { pathData } from '../import/path.ts';
 import { IDENTITY, type Affine, type Point } from '../math/affine.ts';
+import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
-export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale';
+export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone';
 export interface Camera { readonly x: number; readonly y: number; readonly zoom: number }
 export interface SelectionBounds { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface StageOptions {
   readonly onSelect: (id: string | null, additive: boolean) => void;
   readonly onCameraChange: (camera: Camera) => void;
   readonly onTransform: (phase: 'start' | 'preview' | 'commit' | 'cancel', delta: Affine) => boolean;
+  readonly onSelectBone: (selection: RigSelection | null) => void;
+  readonly onCreateBone: (parentId: string | null, start: Point, end: Point) => boolean;
+  readonly onBoneTransform: (phase: 'start' | 'preview' | 'commit' | 'cancel', selection: RigSelection, edit: BoneEdit) => boolean;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -53,6 +57,17 @@ interface StageNode {
   readonly parentId: string | null;
 }
 type TransformMode = 'translate' | 'rotate' | 'scale';
+interface BoneDrag {
+  readonly selection: RigSelection;
+  readonly start: Point;
+  edit: BoneEdit;
+}
+interface BoneDraft {
+  readonly parentId: string | null;
+  readonly start: Point;
+  end: Point;
+  readonly enabled: boolean;
+}
 interface Drag {
   readonly pointerId: number;
   readonly startX: number;
@@ -66,6 +81,8 @@ interface Drag {
   readonly handle: boolean;
   readonly mode: TransformMode;
   readonly origin: Point;
+  readonly bone: BoneDrag | null;
+  readonly draft: BoneDraft | null;
   pivot: Point | null;
   delta: Affine;
   attempted: boolean;
@@ -73,7 +90,7 @@ interface Drag {
   moved: boolean;
 }
 
-/** A view of normalized artwork only; all selection and camera state is separate from the scene. */
+/** Artwork and rig overlays share a camera; document state and history remain outside the view. */
 export class ArtworkStage {
   private readonly svg: SVGSVGElement;
   private readonly cameraElement: SVGGElement;
@@ -87,12 +104,18 @@ export class ArtworkStage {
   private readonly rotationStem: SVGLineElement;
   private readonly rotationHandle: SVGCircleElement;
   private readonly scaleHandles: readonly SVGRectElement[];
+  private readonly skeletonOverlay: SVGGElement;
   private readonly observer: ResizeObserver;
   private readonly window: Window & typeof globalThis;
   private readonly options: StageOptions;
   private nodes = new Map<string, StageNode>();
   private scene: SvgScene | null = null;
   private selectedIds: readonly string[] = [];
+  private rig: RigState = EMPTY_RIG;
+  private rigSelection: RigSelection | null = null;
+  private rigMode: RigMode = 'setup';
+  private rigVisible = true;
+  private evaluatedRig: readonly EvaluatedRigBone[] = [];
   private camera: Camera = { x: 0, y: 0, zoom: 1 };
   private tool: EditorTool = 'select';
   private fitted = true;
@@ -169,7 +192,9 @@ export class ArtworkStage {
       handle.setAttribute('pointer-events', 'all');
     }
     this.handles.append(this.rotationStem, this.rotationHandle, ...this.scaleHandles);
-    this.cameraElement.append(this.background, this.artwork, this.outline, this.handles);
+    this.skeletonOverlay = svgElement(document, 'g');
+    this.skeletonOverlay.id = 'skeleton-overlay';
+    this.cameraElement.append(this.background, this.artwork, this.outline, this.handles, this.skeletonOverlay);
     this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
@@ -199,6 +224,32 @@ export class ArtworkStage {
 
   updateScene(scene: SvgScene): void {
     this.replaceScene(scene, false);
+  }
+
+  setRig(rig: RigState, selection: RigSelection | null, mode: RigMode, visible: boolean): void {
+    this.assertAlive();
+    const evaluated = evaluateRig(rig, mode);
+    const drag = this.drag;
+    const activeBoneId = drag?.bone?.selection.id;
+    const activeParentId = drag?.draft?.parentId;
+    const cancel = drag !== null && (
+      ((drag.bone !== null || drag.draft !== null) &&
+        (!visible || mode !== this.rigMode ||
+          (activeBoneId !== undefined && !evaluated.some(bone => bone.id === activeBoneId)) ||
+          (activeParentId != null && !evaluated.some(bone => bone.id === activeParentId)))) ||
+      (mode === 'pose' && drag.gesture && drag.bone === null));
+    this.rig = rig;
+    this.rigSelection = selection;
+    this.rigMode = mode;
+    this.rigVisible = visible;
+    this.evaluatedRig = evaluated;
+    // Apply view state before cancellation: its callback may synchronously refresh the rolled-back rig.
+    if (cancel) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishDrag(true);
+    }
+    this.renderRig();
+    this.renderSelection();
   }
 
   private replaceScene(scene: SvgScene, reset: boolean): void {
@@ -264,6 +315,11 @@ export class ArtworkStage {
       const hadDrag = this.drag !== null;
       this.finishDrag(true);
       this.pendingClick = hadDrag ? { id: null, additive: false, suppress: true } : null;
+      this.rig = EMPTY_RIG;
+      this.rigSelection = null;
+      this.rigMode = 'setup';
+      this.evaluatedRig = [];
+      this.renderRig();
     }
     this.scene = scene;
     this.selectedIds = reset ? [] : this.selectedIds.filter(id => nodes.has(id));
@@ -291,7 +347,7 @@ export class ArtworkStage {
 
   setTool(tool: EditorTool): void {
     this.assertAlive();
-    if (tool !== 'select' && tool !== 'pan' && tool !== 'rotate' && tool !== 'scale') {
+    if (tool !== 'select' && tool !== 'pan' && tool !== 'rotate' && tool !== 'scale' && tool !== 'bone') {
       throw new Error(`Unknown editor tool: ${tool}`);
     }
     if (this.tool !== tool && this.drag) {
@@ -402,6 +458,7 @@ export class ArtworkStage {
     this.camera = { x, y, zoom };
     this.renderCamera();
     this.renderSelection();
+    this.renderRig();
     this.options.onCameraChange({ ...this.camera });
   }
 
@@ -427,7 +484,7 @@ export class ArtworkStage {
     this.outline.setAttribute('width', String(bounds.width + 2 * padding));
     this.outline.setAttribute('height', String(bounds.height + 2 * padding));
     this.outline.removeAttribute('display');
-    if (!this.editableSelection() || this.tool === 'pan' || this.space) {
+    if (!this.editableSelection() || this.tool === 'pan' || this.tool === 'bone' || this.space) {
       this.handles.setAttribute('display', 'none');
       return;
     }
@@ -452,8 +509,70 @@ export class ArtworkStage {
     this.handles.removeAttribute('display');
   }
 
+  private renderRig(): void {
+    this.skeletonOverlay.replaceChildren();
+    this.skeletonOverlay.setAttribute('display', this.rigVisible ? 'inline' : 'none');
+    this.skeletonOverlay.setAttribute('pointer-events', this.rigVisible ? 'auto' : 'none');
+    if (!this.rigVisible) return;
+    const document = this.svg.ownerDocument;
+    const influenced = this.rigSelection ? rigDescendants(this.rig, this.rigSelection.id) : new Set<string>();
+    const bodies = svgElement(document, 'g');
+    const joints = svgElement(document, 'g');
+    const selectedJoints = svgElement(document, 'g');
+    for (const bone of this.evaluatedRig) {
+      const selected = bone.id === this.rigSelection?.id;
+      const affected = influenced.has(bone.id);
+      const color = selected ? 'var(--color-bone-selected)' : affected ? 'var(--color-bone-influenced)' : 'var(--color-bone)';
+      const decorate = (element: SVGElement, part: RigSelection['part']): void => {
+        element.dataset.boneId = bone.id;
+        element.dataset.bonePart = part;
+        element.dataset.selected = String(selected);
+        element.dataset.influenced = String(affected);
+        element.setAttribute('stroke', color);
+        element.setAttribute('stroke-width', '1.5');
+        element.setAttribute('vector-effect', 'non-scaling-stroke');
+        element.setAttribute('pointer-events', 'all');
+      };
+      const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y;
+      const length = Math.hypot(dx, dy);
+      const halfWidth = Math.min(7 / this.camera.zoom, length / 4);
+      const nx = length ? -dy / length * halfWidth : 0;
+      const ny = length ? dx / length * halfWidth : 0;
+      const shoulder = { x: bone.start.x + dx * 0.2, y: bone.start.y + dy * 0.2 };
+      const body = svgElement(document, 'path');
+      body.setAttribute('d', `M ${bone.start.x} ${bone.start.y} L ${shoulder.x + nx} ${shoulder.y + ny} L ${bone.end.x} ${bone.end.y} L ${shoulder.x - nx} ${shoulder.y - ny} Z`);
+      body.setAttribute('fill', selected ? 'var(--color-bone-selected-fill)' : 'var(--color-bone-fill)');
+      decorate(body, 'bone');
+      bodies.append(body);
+      for (const part of ['joint', 'tip'] as const) {
+        const point = part === 'joint' ? bone.start : bone.end;
+        const circle = svgElement(document, 'circle');
+        circle.setAttribute('cx', String(point.x));
+        circle.setAttribute('cy', String(point.y));
+        circle.setAttribute('r', String((part === 'joint' ? 5 : 4) / this.camera.zoom));
+        circle.setAttribute('fill', 'var(--color-bone-joint)');
+        decorate(circle, part);
+        (selected ? selectedJoints : joints).append(circle);
+      }
+    }
+    this.skeletonOverlay.append(bodies, joints, selectedJoints);
+    const draft = this.drag?.draft;
+    if (draft?.enabled && this.drag?.moved) {
+      const line = svgElement(document, 'path');
+      line.dataset.boneDraft = 'true';
+      line.setAttribute('d', `M ${draft.start.x} ${draft.start.y} L ${draft.end.x} ${draft.end.y}`);
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', 'var(--color-bone-draft)');
+      line.setAttribute('stroke-width', '2');
+      line.setAttribute('stroke-dasharray', '5 3');
+      line.setAttribute('vector-effect', 'non-scaling-stroke');
+      line.setAttribute('pointer-events', 'none');
+      this.skeletonOverlay.append(line);
+    }
+  }
+
   private editableSelection(): boolean {
-    return this.selectedIds.length > 0 && this.selectedIds.every(id => {
+    return this.rigMode === 'setup' && this.selectedIds.length > 0 && this.selectedIds.every(id => {
       const node = this.nodes.get(id);
       return id !== this.scene?.root.id && node?.visible && !node.locked;
     });
@@ -462,7 +581,7 @@ export class ArtworkStage {
   private renderCursor(): void {
     this.svg.style.cursor = this.drag?.pan ? 'grabbing'
       : this.space || this.tool === 'pan' ? 'grab'
-      : this.tool === 'rotate' ? 'crosshair'
+      : this.tool === 'rotate' || this.tool === 'bone' ? 'crosshair'
       : this.tool === 'scale' ? 'nwse-resize' : 'default';
   }
 
@@ -473,6 +592,16 @@ export class ArtworkStage {
     const id = element.getAttribute('data-node-id');
     const node = id === null ? undefined : this.nodes.get(id);
     return node?.visible && !node.locked ? id : null;
+  }
+
+  private hitBone(target: EventTarget | null): RigSelection | null {
+    if (!this.rigVisible || !(target instanceof this.window.Element)) return null;
+    const element = target.closest('[data-bone-id][data-bone-part]');
+    if (!element || !this.skeletonOverlay.contains(element)) return null;
+    const id = element.getAttribute('data-bone-id');
+    const part = element.getAttribute('data-bone-part');
+    return id !== null && (part === 'bone' || part === 'joint' || part === 'tip') &&
+      this.evaluatedRig.some(bone => bone.id === id) ? { id, part } : null;
   }
 
   private selectedAncestor(id: string | null): string | null {
@@ -542,6 +671,41 @@ export class ArtworkStage {
     }
   }
 
+  private previewBoneTransform(drag: Drag, event: PointerEvent): void {
+    const bone = drag.bone;
+    if (!bone) return;
+    if (!drag.attempted) {
+      drag.attempted = true;
+      drag.gesture = this.options.onBoneTransform('start', bone.selection, { kind: 'delta', delta: IDENTITY });
+      if (!drag.gesture) {
+        this.pendingClick = { id: null, additive: false, suppress: true };
+        this.finishDrag(true);
+        return;
+      }
+    }
+    if (!drag.gesture || this.drag !== drag) return;
+    const point = this.artboardPoint(event.clientX, event.clientY);
+    let edit: BoneEdit;
+    if (bone.selection.part === 'tip') {
+      edit = { kind: 'endpoint', point };
+    } else if (bone.selection.part === 'joint') {
+      edit = { kind: 'delta', delta: [1, 0, 0, 1, point.x - drag.origin.x, point.y - drag.origin.y] };
+    } else {
+      const pivot = bone.start;
+      if ((point.x === pivot.x && point.y === pivot.y) ||
+        (drag.origin.x === pivot.x && drag.origin.y === pivot.y)) return;
+      const angle = Math.atan2(point.y - pivot.y, point.x - pivot.x) -
+        Math.atan2(drag.origin.y - pivot.y, drag.origin.x - pivot.x);
+      const c = Math.cos(angle), s = Math.sin(angle);
+      edit = { kind: 'delta', delta: [c, s, -s, c, pivot.x - c * pivot.x + s * pivot.y, pivot.y - s * pivot.x - c * pivot.y] };
+    }
+    bone.edit = edit;
+    if (!this.options.onBoneTransform('preview', bone.selection, edit)) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishDrag(true);
+    }
+  }
+
   private finishDrag(cancel: boolean): void {
     const drag = this.drag;
     if (!drag) return;
@@ -549,10 +713,23 @@ export class ArtworkStage {
     delete this.svg.dataset.panning;
     this.renderCursor();
     try {
-      if (drag.gesture) {
+      if (drag.draft) {
+        const draft = drag.draft;
+        this.renderRig();
+        if (!cancel && draft.enabled && drag.moved &&
+          Math.hypot(draft.end.x - draft.start.x, draft.end.y - draft.start.y) * drag.camera.zoom > 3) {
+          this.options.onCreateBone(draft.parentId, draft.start, draft.end);
+        }
+      } else if (drag.gesture) {
         drag.gesture = false;
-        const accepted = this.options.onTransform(cancel ? 'cancel' : 'commit', cancel ? IDENTITY : drag.delta);
-        if (!cancel && !accepted) this.options.onTransform('cancel', IDENTITY);
+        if (drag.bone) {
+          const edit: BoneEdit = cancel ? { kind: 'delta', delta: IDENTITY } : drag.bone.edit;
+          const accepted = this.options.onBoneTransform(cancel ? 'cancel' : 'commit', drag.bone.selection, edit);
+          if (!cancel && !accepted) this.options.onBoneTransform('cancel', drag.bone.selection, { kind: 'delta', delta: IDENTITY });
+        } else {
+          const accepted = this.options.onTransform(cancel ? 'cancel' : 'commit', cancel ? IDENTITY : drag.delta);
+          if (!cancel && !accepted) this.options.onTransform('cancel', IDENTITY);
+        }
       }
     } finally {
       if (this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
@@ -563,19 +740,33 @@ export class ArtworkStage {
     if (this.drag || (event.button !== 0 && event.button !== 1)) return;
     const pan = event.button === 1 || this.tool === 'pan' || this.space;
     const handle = pan ? null : this.transformHandle(event.target);
+    const boneHit = pan ? null : this.hitBone(event.target);
+    const rigInteraction = !pan && (boneHit !== null || this.tool === 'bone');
+    const previousBone = this.rigSelection;
+    const origin = this.artboardPoint(event.clientX, event.clientY);
+    const hitBone = boneHit ? this.evaluatedRig.find(bone => bone.id === boneHit.id) : undefined;
+    const parent = this.evaluatedRig.find(bone => bone.id === (boneHit?.id ?? previousBone?.id));
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
     const hit = this.hit(event.target);
     const selected = this.selectedAncestor(hit);
     const id = additive ? hit : selected ?? hit;
     this.svg.focus({ preventScroll: true });
     this.pendingClick = null;
-    const selectionHandled = !pan && handle === null && (additive || selected === null);
-    if (selectionHandled) this.options.onSelect(id, additive);
+    const selectionHandled = rigInteraction || (!pan && handle === null && (additive || selected === null));
+    if (rigInteraction) {
+      if (boneHit) this.options.onSelectBone(boneHit);
+    } else if (selectionHandled) this.options.onSelect(id, additive);
     const drag: Drag = {
       pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-      camera: this.camera, pan, id, hitId: hit, additive, selectionHandled, handle: handle !== null,
+      camera: this.camera, pan, id, hitId: hit, additive, selectionHandled, handle: !rigInteraction && handle !== null,
       mode: handle ?? (this.tool === 'rotate' || this.tool === 'scale' ? this.tool : 'translate'),
-      origin: this.artboardPoint(event.clientX, event.clientY), pivot: null, delta: IDENTITY,
+      origin, pivot: null, delta: IDENTITY,
+      bone: rigInteraction && this.tool !== 'bone' && boneHit && hitBone
+        ? { selection: boneHit, start: hitBone.start, edit: { kind: 'delta', delta: IDENTITY } } : null,
+      draft: !pan && this.tool === 'bone'
+        ? { parentId: parent?.id ?? null, start: parent?.end ?? origin, end: origin,
+          enabled: this.rigVisible && this.rigMode === 'setup' &&
+            (!boneHit || boneHit.part === 'tip' || boneHit.id === previousBone?.id) } : null,
       attempted: false, gesture: false, moved: false,
     };
     this.drag = drag;
@@ -583,7 +774,7 @@ export class ArtworkStage {
     if (pan) {
       event.preventDefault();
       this.svg.dataset.panning = 'true';
-    } else if (handle) {
+    } else if (handle && !rigInteraction) {
       event.preventDefault();
       this.beginTransform(drag);
     }
@@ -600,6 +791,19 @@ export class ArtworkStage {
       event.preventDefault();
       if (dx || dy) this.fitted = false;
       this.updateCamera(drag.camera.x + dx, drag.camera.y + dy, drag.camera.zoom);
+      return;
+    }
+    if (drag.draft) {
+      event.preventDefault();
+      drag.draft.end = this.artboardPoint(event.clientX, event.clientY);
+      this.renderRig();
+      return;
+    }
+    if (drag.bone) {
+      if (drag.moved) {
+        event.preventDefault();
+        this.previewBoneTransform(drag, event);
+      }
       return;
     }
     if (!drag.moved && !drag.handle) return;
@@ -637,6 +841,12 @@ export class ArtworkStage {
     this.pendingClick = null;
     if (event.button !== 0 || pending?.suppress || this.tool === 'pan' || this.space ||
       this.transformHandle(event.target)) return;
+    const bone = this.hitBone(event.target);
+    if (bone) {
+      this.options.onSelectBone(bone);
+      return;
+    }
+    if (this.tool === 'bone') return;
     const additive = pending?.additive ?? (event.shiftKey || event.ctrlKey || event.metaKey);
     const hit = pending ? pending.id : this.hit(event.target);
     this.options.onSelect(hit, additive);

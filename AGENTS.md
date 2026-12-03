@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–05 implement math, a deformation proof, safe SVG import, and the desktop artwork editor with multi-selection, commands, and history. Rig authoring, timeline, save/load, and production exports are not implemented.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–06 implement math/deformation proofs, safe import, artwork editing/history, and skeleton authoring with separate Setup/Pose state. Binding, timeline, save/load, and production exports are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -28,6 +28,10 @@ Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable
 - `ArtworkDocument` is the authoritative edit/selection owner. Commands path-copy changed scene branches; geometry/paint/clip data stays shared. Gesture previews use the begin snapshot and cumulative artboard affine delta, conjugated through parent world transforms. Parent+child selection edits only selected roots.
 - History restores scene and selection, is capped at 100 entries, and records once per drag/field/nudge gesture. Cancel/no-op/selection/camera actions preserve redo. New edits clear redo; generated IDs are never reused on undo branches.
 - Effective hidden/locked ancestors protect edits; locked descendants protect group transforms/structural commands. Explicit visibility/lock management permits recovery. Group siblings only; reject cross-parent grouping or ungrouping clipped/translucent groups instead of silently changing compositing.
+- `RigState` stores stable-ID rest bones separately from absolute local pose matrices. Rig coordinates equal artboard coordinates; imported scene transforms do not move the unbound rig. `authoring.ts` compiles parent-ID order to the existing skeleton/FK engine and caches immutable rest compilations.
+- Setup edits rest while retaining local pose deltas; Pose edits pose only. Mode switches and skeleton visibility are view state, not commands. Artwork mutations/rig structure edits require Setup; Pose permits bone posing and artwork inspection.
+- New child rest/pose locals start at the parent's tip. Length changes move directly connected child origins; reparent preserves both rest/posed world matrices. Delete removes a subtree. Missing/self/descendant parents and invalid lengths/transforms reject atomically.
+- Artwork and rig commands share history snapshots including both selection types. One active artwork or bone gesture at a time; cancelling restores both data domains. Bone selection and artwork selection are exclusive. Step 06 is unbound: posing must not change SVG geometry/transforms.
 
 Planned boundaries remain separate: sanitizing importer, normalized scene, rig, shared geometry/timeline evaluator, rendering/hit testing, editor tools/history, project serialization, runtime compilation, SVG baking, and standalone player. The editor, player, and baker must reuse evaluated geometry rather than duplicate animation math. Keep rest data, authored keys, evaluated poses, and editor state separate. Runtime assets exclude editor state; exports never mutate projects. Engine/player remain framework-independent.
 
@@ -63,7 +67,7 @@ npm run proof
 npm run check
 ```
 
-`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, pure commands/history, and both workspace/editing browser files; `test:import` checks types/import behavior. `check` runs types, five numerical/serialization/command files, and four browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
+`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, affected math/artwork/rig models, and all three editor browser files; `test:import` checks types/import behavior. `check` runs types, six numerical/serialization/command files, and five browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
 
 ## Code Conventions & Common Patterns
 
@@ -92,6 +96,7 @@ The importer rejects unimplemented features rather than silently dropping them; 
 - `editor/index.html`, `editor/theme.css`, `editor/workspace.css`, `src/editor/main.ts`: actual workspace surface and theme.
 - `src/editor/stage.ts`, `src/editor/panels.ts`, `scripts/editor.ts`, `tests/editor.browser.test.ts`: view/navigation, resizers, server, and UI acceptance.
 - `src/editor/document.ts`, `tests/editor-document.test.ts`, `tests/editor-edits.browser.test.ts`: scene commands, parent-space math, protected editing, gesture history, and end-to-end editing checks.
+- `src/rig/authoring.ts`, `src/editor/rig-controls.ts`, `tests/rig-authoring.test.ts`, `tests/editor-rig.browser.test.ts`: stable rig schema/evaluation, Setup/Pose controls, structural history, and actual bone drawing/reset acceptance.
 - `docs.md`: product requirements; its player API is proposed, not implemented.
 - `roadmap.md`: dependency-ordered incremental steps.
 
@@ -101,7 +106,7 @@ Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separ
 
 ## Testing & QA
 
-Use `node:test` and `node:assert/strict`. `npm test` covers math, fixed geometry, SVG serialization, import geometry, and artwork commands/history. `test:browser` covers proof, importer, workspace, and editing. Install Chromium before browser checks. `test:editor` exercises pure edit invariants plus real file imports and browser actions, not app hooks; verify the actual UI visually.
+Use `node:test` and `node:assert/strict`. `npm test` covers math, fixed geometry, SVG serialization, importer geometry, artwork commands, and rig authoring/shared history. `test:browser` covers proof, importer, workspace, editing, and skeletal authoring. Install Chromium before browser checks. `test:editor` uses pure numerical assertions and actual file/mouse/keyboard UI actions; verify the surface visually. Bone pose/reset tests must assert rest data and imported artwork remain unchanged.
 
 Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `README.md` for the method. No percentage code-coverage threshold is defined.
 

@@ -17,6 +17,16 @@
   --color-selection: #6f9fff;
   --color-error: #f0aaa5;
   --color-success: #a0d4b8;
+  --color-bone: #e7bd77;
+  --color-bone-fill: #b67e3559;
+  --color-bone-selected: #fff0c1;
+  --color-bone-selected-fill: #e9b65a8c;
+  --color-bone-influenced: #c8a9ec;
+  --color-bone-joint: #24202b;
+  --color-bone-draft: #f7d99b;
+  --color-mode-bg: #211e28;
+  --color-mode-active: #3c3048;
+  --color-mode-ink: #e4c9ff;
   --color-artboard: #ffffff;
   --color-backdrop: #07090dbb;
   --font-ui: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -58,6 +68,9 @@
   --statusbar-height: 30px;
   --stagebar-height: 48px;
   --icon-size: 19px;
+  --bone-stroke-width: 1.5px;
+  --bone-selected-stroke-width: 2px;
+  --skeleton-min-height: 160px;
   --shadow-dialog: 0 20px 70px #0008;
   font: var(--font-body)/1.5 var(--font-ui);
   color: var(--color-fg);

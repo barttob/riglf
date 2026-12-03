@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–05 are implemented:** numerical rigging math, a shared-contour deformation proof, safe SVG import, and a desktop artwork editor with multi-selection and undo/redo. Rig authoring, timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–06 are implemented:** numerical rigging/deformation proofs, safe SVG import, artwork editing/history, and skeleton authoring with separate Setup/Pose state. Artwork binding, timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, importer geometry, and artwork command/history tests. `npm run test:browser` runs proof, importer, workspace, and editing checks. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types, pure editing commands, and both actual editor workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, importer geometry, artwork/history, and skeletal authoring tests. `npm run test:browser` runs proof, importer, workspace, editing, and rigging checks. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and the affected math, artwork/rig models, and all editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -43,6 +43,20 @@ History keeps the latest 100 commands, restoring both scene and selection. One p
 Shortcuts (Ctrl or Cmd): **Z** undo, **Shift+Z/Y** redo, **D** duplicate, **G** group, **Shift+G** ungroup, **] / [** forward/backward (add Shift for front/back). **Delete/Backspace** deletes. Stage arrow keys nudge by 1 artboard unit, Shift by 10. Text/number inputs retain their normal text shortcuts while editing.
 
 Focused acceptance: `npm run test:editor` covers numerical nested-space transforms and command invariants, then real multi-selection, fields/drags/handles, all layer actions, visibility/locking, undo/redo grouping, navigation, blocked imports, and static clipping.
+
+## Skeleton and Pose mode (step 06)
+
+Import artwork, choose **New root** or **B**, and drag a bone on the canvas in **Setup**. A selected bone continues the chain from its tip; choose **New root** again (or clear selection) to begin a separate root. The skeleton hierarchy and stage synchronize selection. Bodies, starting joints, and tips can be selected independently. Bone names and positive lengths are editable in the inspector; Parent choices disable self/descendants, and the model rejects cycles/missing parents atomically.
+
+Setup displays/edits local rest transforms. **Pose** displays separate local pose matrices; rotate a bone body, move a joint, drag its tip to aim it, or use local X/Y/rotation fields. Children follow through the existing forward-kinematics evaluator. Pose tip gestures rotate without changing rest length. **Reset pose** restores all local pose matrices from rest; mode switching itself never changes either configuration. The skeleton toggle hides only the overlay and disables hidden bone edits, retaining authored state and pose.
+
+Setup tip edits rotate/resize a bone; changing its length moves directly connected child origins to the new tip, while deliberately offset children retain offsets. Rest edits retain existing local pose deltas. New children start with identity local pose deltas so they also follow an already-posed parent. Reparenting preserves both rest and posed world configurations rather than snapping joints. Delete removes a bone's **whole subtree**, with structural undo/redo restoring stable IDs and selection.
+
+Rig edits, pose/reset, and artwork edits share the same 100-entry history. Continuous fields/drags commit once; Escape/capture cancellation rolls back. Setup enables artwork editing; Pose allows artwork inspection/navigation but rejects artwork mutations. All bone coordinates are in artboard units, independent of imported artwork's nested transforms.
+
+`src/rig/authoring.ts` stores stable-ID bone parents and separate pose matrices, compiles parent-first engine bones, and reuses `createSkeleton`/`forwardKinematics`. Rest compilation is cached by immutable bone-array identity so posing does not repeatedly invert unchanged rest data. `ArtworkDocument` owns the rig and shared history; `stage.ts` draws the evaluated overlay and `rig-controls.ts` owns skeleton hierarchy/inspector controls.
+
+**Bones only at this step:** posing never moves imported artwork. Rigid attachment/rebinding starts in step 07; weighted binding/deformation follows later. No bind or animation controls are advertised yet.
 
 ## Separate deformation proof
 
