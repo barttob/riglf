@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180">
+  <title>Filled contour with a hole under nested transforms</title>
+  <g transform="translate(30 20)">
+    <g transform="rotate(15) scale(1.5 0.75)">
+      <path fill="#467fcf" fill-rule="evenodd"
+        d="M 0 0 H 100 V 100 H 0 Z M 30 30 H 70 V 70 H 30 Z"/>
+    </g>
+  </g>
+</svg>

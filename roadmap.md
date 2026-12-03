@@ -4,6 +4,8 @@
 
 To start, prompt **“Implement roadmap step 01 only.”** After each step, stop at its exit check, report what was verified and any limitations, and wait for the next prompt. A later step is not permission to start it early. Steps are ordered by dependency; the feasibility gate must pass before editor work starts.
 
+**Step 01 implemented:** the numerical prototype, fixtures, and focused tooling are available; see `README.md` for commands and coordinate contracts. Step 02 and later remain unimplemented.
+
 ## Gate A — Prove deformation and bake compatibility
 
 | Step | Scope | Exit check |
