@@ -1,6 +1,6 @@
 import { IDENTITY, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
-import type { ImportIssue, SceneNode, SvgImportResult, SvgScene } from '../scene/types.ts';
+import type { ClipShape, ImportIssue, SceneClipPath, SceneNode, SvgImportResult, SvgScene } from '../scene/types.ts';
 import { normalizeShape } from './shapes.ts';
 import { parseLength, parseNumberList, parseTransform } from './transforms.ts';
 import { DEFAULT_PRESENTATION, PAINT_PROPERTIES, readPresentation } from './paint.ts';
@@ -8,6 +8,7 @@ import type { Presentation } from './paint.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XMLNS_NS = 'http://www.w3.org/2000/xmlns/';
+const INKSCAPE_NS = 'http://www.inkscape.org/namespaces/inkscape';
 const MAX_SOURCE = 2_000_000;
 const MAX_ELEMENTS = 10_000;
 const MAX_DEPTH = 64;
@@ -17,11 +18,11 @@ const SHAPE_ATTRIBUTES: Readonly<Record<string,readonly string[]>> = {
 };
 const COMMON = Object.fromEntries(['id','transform','style',...PAINT_PROPERTIES].map(name => [name,true]));
 const ROOT: Readonly<Record<string,true>> = {width:true,height:true,viewBox:true,preserveAspectRatio:true,version:true,baseProfile:true};
-const NON_RENDERING: Readonly<Record<string,true>> = {title:true,desc:true,metadata:true,defs:true};
+const NON_RENDERING: Readonly<Record<string,true>> = {title:true,desc:true,metadata:true,defs:true,clipPath:true};
 const FEATURE_HELP: Readonly<Record<string,string>> = {
   linearGradient:'Replace the gradient with a solid fill in the source; gradients are not verified across both export modes.',
   radialGradient:'Replace the gradient with a solid fill in the source; gradients are not verified across both export modes.',
-  clipPath:'Remove clipping or explicitly convert it to ordinary paths in the source. Clipping is not verified across both export modes.',
+  clipPath:'Use a static local clipPath containing only supported shape primitives or paths, without nested or chained clipping.',
   mask:'Remove the mask or explicitly convert its visible result to ordinary paths in the source.',
   filter:'Remove the filter or explicitly recreate its appearance using supported vector artwork.',
   image:'Replace embedded or linked images with supported vector paths. Raster conversion is not offered.',
@@ -72,6 +73,8 @@ export function importSvg(source: string): SvgImportResult {
     return blocked();
   }
   const locations = new Map<Element,string>();
+  const sourceIds = new Map<string,Element[]>();
+  const clipElements: Element[] = [];
   let count = 0;
   let limited = false;
   const namespace = root.namespaceURI;
@@ -93,6 +96,13 @@ export function importSvg(source: string): SvgImportResult {
       nextLocation = location;
       locations.set(element,nextLocation);
       const tag = element.localName;
+      const sourceId = element.getAttribute('id');
+      if (sourceId !== null) {
+        const targets = sourceIds.get(sourceId);
+        if (targets) targets.push(element);
+        else sourceIds.set(sourceId,[element]);
+      }
+      if (tag === 'clipPath') clipElements.push(element);
       if (element.namespaceURI !== namespace) {
         issue('unsupported-namespace',location,'Foreign-namespace elements are not SVG artwork.','Replace foreign content with supported SVG groups or paths.');
       }
@@ -108,12 +118,15 @@ export function importSvg(source: string): SvgImportResult {
             'Remove handlers and references; expand referenced artwork to self-contained supported paths.');
         } else if (attr.namespaceURI === XMLNS_NS || name === 'xmlns') {
           // Namespace declarations identify syntax; they are never loaded as resources.
+        } else if (attr.namespaceURI === INKSCAPE_NS && (attr.localName === 'label' || attr.localName === 'groupmode')) {
+          // Editor labels and layer markers are inert metadata, identified by URI, not prefix.
         } else if (attr.namespaceURI !== null) {
           issue('unsupported-attribute',location+'/@'+name,'Namespaced attribute '+name+' is not supported.','Remove the attribute or convert its visible effect to supported SVG properties.');
         } else if (name === 'class' || name === 'role' || name.startsWith('aria-') || name.startsWith('data-')) {
           issue('metadata-only',location+'/@'+name,'Non-rendering metadata '+name+' is retained only in originalSource.',
             'Use explicit presentation attributes for artwork styling; stylesheet rules are not supported.','info');
         } else if (!Object.hasOwn(COMMON,name) && !(element === root && Object.hasOwn(ROOT,name)) &&
+          !(tag === 'clipPath' && name === 'clipPathUnits') &&
           !(Object.hasOwn(SHAPE_ATTRIBUTES,tag) && SHAPE_ATTRIBUTES[tag]!.includes(name))) {
           issue('unsupported-attribute',location+'/@'+name,'Attribute '+name+' is not supported.',
             name === 'clip-path' || name === 'mask' || name === 'filter'
@@ -121,9 +134,9 @@ export function importSvg(source: string): SvgImportResult {
               : 'Remove the attribute or convert its visible effect to supported SVG properties.');
         }
       }
-      if (tag === 'metadata' || tag === 'defs') {
-        issue('metadata-only',location,'Non-rendering <'+tag+'> content is retained only in originalSource.',
-          'Definitions cannot be referenced by this importer; expand used definitions to ordinary artwork.','info');
+      if (tag === 'metadata') {
+        issue('metadata-only',location,'Non-rendering <metadata> content is retained only in originalSource.',
+          'Use explicit presentation attributes for artwork styling.','info');
       }
     }
     let elementIndex = 0;
@@ -160,7 +173,7 @@ export function importSvg(source: string): SvgImportResult {
           const value = declaration.slice(colon+1).trim().replace(/\s*!important\s*$/i,'').trim();
           if (colon < 1 || !value || !PAINT_PROPERTIES.includes(property as typeof PAINT_PROPERTIES[number])) {
             issue('unsupported-css',location,'Unsupported or malformed inline declaration: '+declaration.trim()+'.',
-              'Use only solid fill/stroke properties, color, opacity, display, and visibility.');
+              'Use only supported solid paint, clipping, opacity, display, and visibility properties.');
           } else if (priority || !important[property]) {
             result[property] = value;
             important[property] = priority;
@@ -170,30 +183,98 @@ export function importSvg(source: string): SvgImportResult {
     }
     return result;
   }
-  function normalize(element: Element,parent: Presentation,viewportTransform = IDENTITY): SceneNode | null {
+  const presentations = new Map<Element,Presentation>();
+  function collectPresentations(element: Element,parent: Presentation): void {
+    let presentation = parent;
+    try {
+      presentation = readPresentation(declarations(element),parent,htmlColorStyle);
+      presentations.set(element,presentation);
+    } catch (error) {
+      issue('invalid-value',locations.get(element)!,message(error),'Correct this element’s supported presentation values in the source.');
+    }
+    for (const child of Array.from(element.children)) collectPresentations(child,presentation);
+  }
+  collectPresentations(root,DEFAULT_PRESENTATION);
+  const clipPaths: SceneClipPath[] = [];
+  const normalizedClips = new Map<Element,string>();
+  function shapeCommands(element: Element) {
+    const attrs: Record<string,string> = Object.create(null) as Record<string,string>;
+    for (const name of SHAPE_ATTRIBUTES[element.localName]!) {
+      const value = element.getAttribute(name);
+      if (value !== null) attrs[name] = value;
+    }
+    return normalizeShape(element.localName,attrs);
+  }
+  function localTransform(element: Element): Affine {
+    const transform = parseTransform(element.getAttribute('transform') ?? '');
+    if (!transform.every(Number.isFinite)) throw new Error('Transform exceeds numeric range');
+    return transform;
+  }
+  // Definitions are normalized first: artwork may refer forward to any local definition.
+  for (const element of clipElements) {
+    try {
+      const sourceId = element.getAttribute('id');
+      if (!sourceId) throw new Error('clipPath definitions require a nonempty id');
+      const presentation = presentations.get(element);
+      if (!presentation) continue;
+      if (presentation.clipPath !== null) throw new Error('Nested or chained clip paths are not supported');
+      const rawUnits = element.getAttribute('clipPathUnits') ?? 'userSpaceOnUse';
+      if (rawUnits !== 'userSpaceOnUse' && rawUnits !== 'objectBoundingBox') throw new Error('Invalid clipPathUnits');
+      const shapes: ClipShape[] = [];
+      for (const child of Array.from(element.children)) {
+        if (child.localName === 'title' || child.localName === 'desc') continue;
+        if (!Object.hasOwn(SHAPE_ATTRIBUTES,child.localName)) throw new Error('clipPath children must be supported shape primitives or paths; nested groups and references are not supported');
+        if (child.children.length) throw new Error('Clip geometry cannot contain nested elements');
+        const childPresentation = presentations.get(child);
+        if (!childPresentation) continue;
+        if (childPresentation.clipPath !== null) throw new Error('Nested or chained clip paths are not supported');
+        shapes.push({transform:localTransform(child),commands:shapeCommands(child),clipRule:childPresentation.clipRule,
+          visible:childPresentation.display && childPresentation.visibility});
+      }
+      const id = 'clip-'+clipPaths.length;
+      clipPaths.push({id,sourceId,units:rawUnits,display:presentation.display,transform:localTransform(element),shapes});
+      normalizedClips.set(element,id);
+    } catch (error) {
+      issue('invalid-clip-path',locations.get(element)!,message(error),FEATURE_HELP.clipPath!);
+    }
+  }
+  function resolveClip(sourceId: string | null): string | null {
+    if (sourceId === null) return null;
+    const targets = sourceIds.get(sourceId);
+    if (!targets || targets.length !== 1) throw new Error('clip-path reference #'+sourceId+' must identify exactly one local clipPath definition');
+    const id = normalizedClips.get(targets[0]!);
+    if (id === undefined) throw new Error('clip-path reference #'+sourceId+' does not identify a supported local clipPath definition');
+    return id;
+  }
+  const resolvedClips = new Map<Element,string | null>();
+  for (const [element,presentation] of presentations) {
+    try { resolvedClips.set(element,resolveClip(presentation.clipPath)); }
+    catch (error) {
+      issue('invalid-clip-reference',locations.get(element)!,message(error),'Use a unique local clipPath ID without external references, nested clips, or clip chaining.');
+    }
+  }
+  function normalize(element: Element,viewportTransform = IDENTITY): SceneNode | null {
     const tag = element.localName;
     if (Object.hasOwn(NON_RENDERING,tag) || (element !== root && tag !== 'g' && !Object.hasOwn(SHAPE_ATTRIBUTES,tag))) return null;
     const location = locations.get(element)!;
     try {
-      const presentation = readPresentation(declarations(element),parent,htmlColorStyle);
+      const presentation = presentations.get(element);
+      if (!presentation) return null;
       const transform = multiply(parseTransform(element.getAttribute('transform') ?? ''),viewportTransform);
       if (!transform.every(Number.isFinite)) throw new Error('Transform exceeds numeric range');
       const sourceId = element.getAttribute('id');
-      const base = {id:'node-'+nextId++,sourceId,name:element.getAttribute('aria-label') ?? (directText(element,'title') || sourceId || tag),
-        transform,opacity:presentation.opacity,visible:presentation.display,paint:presentation.paint};
+      const base = {id:'node-'+nextId++,sourceId,name:element.getAttribute('aria-label') ?? (directText(element,'title') ||
+        element.getAttributeNS(INKSCAPE_NS,'label') || sourceId || tag),
+        transform,opacity:presentation.opacity,visible:presentation.display,paint:presentation.paint,clipPath:resolvedClips.get(element) ?? null};
       if (element === root || tag === 'g') {
         const children: SceneNode[] = [];
         for (const child of Array.from(element.children)) {
-          const normalized = normalize(child,presentation);
+          const normalized = normalize(child);
           if (normalized) children.push(normalized);
         }
         return {...base,kind:'group',children};
       }
-      const attrs: Record<string,string> = Object.create(null) as Record<string,string>;
-      for (const name of SHAPE_ATTRIBUTES[tag]!) {
-        const value = element.getAttribute(name); if (value !== null) attrs[name] = value;
-      }
-      return {...base,kind:'path',sourceKind:tag,visible:presentation.display && presentation.visibility,commands:normalizeShape(tag,attrs)};
+      return {...base,kind:'path',sourceKind:tag,visible:presentation.display && presentation.visibility,commands:shapeCommands(element)};
     } catch (error) {
       issue('invalid-value',location,message(error),'Correct this element’s geometry, transform, or supported presentation values in the source.');
       return null;
@@ -205,10 +286,10 @@ export function importSvg(source: string): SvgImportResult {
     issue('invalid-viewport',locations.get(root)!,message(error),'Use positive absolute width/height, a four-number viewBox with positive size, and a valid preserveAspectRatio. Percentage sizes are not supported.');
     return blocked();
   }
-  const normalized = normalize(root,DEFAULT_PRESENTATION,viewport.transform);
+  const normalized = normalize(root,viewport.transform);
   if (!normalized || normalized.kind !== 'group' || report.some(item => item.severity === 'error')) return blocked();
   const scene: SvgScene = {width:viewport.width,height:viewport.height,viewBox:viewport.viewBox,
-    preserveAspectRatio:viewport.preserveAspectRatio,root:normalized,
+    preserveAspectRatio:viewport.preserveAspectRatio,root:normalized,clipPaths,
     title:directText(root,'title'),description:directText(root,'desc')};
   return {status:'ready',originalSource:source,scene,report};
 }

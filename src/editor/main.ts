@@ -181,6 +181,7 @@ function renderInspector(): void {
     ['Fill',paintValue(node.paint.fill)],['Fill rule',node.paint.fillRule],['Fill opacity',format(node.paint.fillOpacity*100)+'%'],
     ['Stroke',paintValue(node.paint.stroke)],['Stroke width',format(node.paint.strokeWidth)],
     ['Opacity',format(node.opacity*100)+'%'],['Visibility',hidden.get(node.id) ? 'Hidden' : 'Shown'],
+    ['Local clip',node.clipPath === null ? 'None' : documentState.scene.clipPaths.find(clip => clip.id === node.clipPath)!.sourceId],
   ]));
   if (node.paint.stroke !== null) appearance.append(properties([
     ['Line cap',node.paint.lineCap],['Line join',node.paint.lineJoin],['Dashes',node.paint.dashArray.length ? node.paint.dashArray.map(format).join(', ') : 'None'],

@@ -23,6 +23,8 @@ Editor flow: file input → existing `importSvg` → in-memory active scene → 
 - Imported scene paths preserve curves/arcs as absolute `M/L/C/Q/A/Z`, winding, and subpaths. Do not equate imported geometry with the narrower sampled-contour deformation proof.
 - Imported node transforms stay local; the root includes authored root transform × viewBox mapping. Paint is effective/inherited, but compositing opacity remains local to preserve overlaps. Group `visible` reflects display hiding; path flags additionally resolve inherited visibility. Hidden ancestors still matter.
 - IDs are generated deterministically in preorder; original IDs are separate and may duplicate. Persist normalized IDs rather than regenerating them on edits/save.
+- Static clip definitions are normalized into `SvgScene.clipPaths`; `SceneNode.clipPath` is a validated definition ID or null. Only local clip references resolve; external/data/cross-document URLs and chained/nested clipping remain blocked. Render with instance-unique DOM IDs, never source IDs. Static clipping in import/editor is not deformation/export support.
+- Inkscape label/groupmode metadata is allowlisted by namespace URI, not prefix. Labels become plain-text names; unrelated namespace attributes stay unsupported.
 
 Planned boundaries remain separate: sanitizing importer, normalized scene, rig, shared geometry/timeline evaluator, rendering/hit testing, editor tools/history, project serialization, runtime compilation, SVG baking, and standalone player. The editor, player, and baker must reuse evaluated geometry rather than duplicate animation math. Keep rest data, authored keys, evaluated poses, and editor state separate. Runtime assets exclude editor state; exports never mutate projects. Engine/player remain framework-independent.
 
@@ -68,7 +70,7 @@ The workspace is plain DOM TypeScript, not React. Keep normalized scene data rea
 
 Pure numerical functions return results without mutating caller data. Skeleton construction copies/freezes rest data; invalid hierarchy, singular binds, mismatched poses, and invalid influences throw actionable `Error`s. Avoid per-influence matrix/point allocations.
 
-The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. No URL/definition resolution, DTD/entity declarations, scripts/handlers, CSS sheets/escapes/comments, gradients, or clips. Supported inline declarations override presentation attributes and respect `!important`. Original XML and metadata remain untrusted text. Future work must validate project references/cycles/sizes, normalize authored weights with documented pruning/fallback, group continuous gestures for undo, and evaluate animation from absolute seconds. SVG baking requires compatible path topology across samples.
+The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. It resolves only validated local static clip definitions (direct shapes/paths, userSpaceOnUse/objectBoundingBox, transforms and clip-rule). No external URL resolution, DTD/entities, scripts/handlers, CSS sheets/escapes/comments, gradients, or masks. Supported inline declarations override presentation attributes and respect `!important`. Original XML and metadata remain untrusted text. Future work must validate project references/cycles/sizes, normalize authored weights with documented pruning/fallback, group continuous gestures for undo, and evaluate animation from absolute seconds. SVG baking requires compatible path topology across samples.
 
 ## Important Files
 
@@ -83,6 +85,7 @@ The importer rejects unimplemented features rather than silently dropping them; 
 - `src/import/svg.ts`, `src/scene/types.ts`: public browser import boundary and normalized scene/result contract.
 - `src/import/path.ts`, `shapes.ts`, `transforms.ts`, `paint.ts`: canonical geometry and effective presentation.
 - `tests/import-geometry.test.ts`, `tests/import.browser.test.ts`, `fixtures/import-primitives.svg`: parser, fidelity, and security acceptance.
+- `fixtures/tuning-fork-layered.svg`: supplied layered character regression; importer/editor tests cover clipped pupils/tongue and safe Inkscape metadata.
 - `editor/index.html`, `editor/theme.css`, `editor/workspace.css`, `src/editor/main.ts`: actual workspace surface and theme.
 - `src/editor/stage.ts`, `src/editor/panels.ts`, `scripts/editor.ts`, `tests/editor.browser.test.ts`: view/navigation, resizers, server, and UI acceptance.
 - `docs.md`: product requirements; its player API is proposed, not implemented.

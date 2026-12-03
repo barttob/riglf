@@ -25,6 +25,8 @@ interface NodeBase {
   /** Groups reflect local display; leaves also include inherited SVG visibility. */
   readonly visible: boolean;
   readonly paint: PaintStyle;
+  /** Normalized local clip definition ID, never a source URL. Null means no local clip. */
+  readonly clipPath: string | null;
 }
 export interface GroupNode extends NodeBase {
   readonly kind: 'group';
@@ -36,6 +38,21 @@ export interface PathNode extends NodeBase {
   readonly commands: readonly PathCommand[];
 }
 export type SceneNode = GroupNode | PathNode;
+export interface ClipShape {
+  readonly transform: Affine;
+  readonly commands: readonly PathCommand[];
+  readonly clipRule: 'nonzero' | 'evenodd';
+  readonly visible: boolean;
+}
+/** Static vector clipping supported by import/editor, not yet by the deformation proof. */
+export interface SceneClipPath {
+  readonly id: string;
+  readonly sourceId: string;
+  readonly units: 'userSpaceOnUse' | 'objectBoundingBox';
+  readonly display: boolean;
+  readonly transform: Affine;
+  readonly shapes: readonly ClipShape[];
+}
 export interface SvgScene {
   readonly width: number;
   readonly height: number;
@@ -44,6 +61,7 @@ export interface SvgScene {
   readonly root: GroupNode;
   readonly title: string;
   readonly description: string;
+  readonly clipPaths: readonly SceneClipPath[];
 }
 export interface ImportIssue {
   readonly severity: 'error' | 'info';

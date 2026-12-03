@@ -4,7 +4,7 @@ import { parseLength, parseNumberList } from './transforms.ts';
 export const PAINT_PROPERTIES = [
   'color','fill','stroke','fill-rule','fill-opacity','stroke-opacity','stroke-width',
   'stroke-linecap','stroke-linejoin','stroke-miterlimit','stroke-dasharray','stroke-dashoffset',
-  'opacity','display','visibility',
+  'opacity','display','visibility','clip-path','clip-rule',
 ] as const;
 export const DEFAULT_PAINT: PaintStyle = {
   fill:'#000000',stroke:null,fillRule:'nonzero',fillOpacity:1,strokeOpacity:1,strokeWidth:1,
@@ -16,9 +16,12 @@ export interface Presentation {
   readonly opacity: number;
   readonly display: boolean;
   readonly visibility: boolean;
+  readonly clipRule: 'nonzero' | 'evenodd';
+  /** Source identifier only; the importer resolves this to a normalized definition ID. */
+  readonly clipPath: string | null;
 }
 export const DEFAULT_PRESENTATION: Presentation = {
-  paint:DEFAULT_PAINT,color:'#000000',opacity:1,display:true,visibility:true,
+  paint:DEFAULT_PAINT,color:'#000000',opacity:1,display:true,visibility:true,clipRule:'nonzero',clipPath:null,
 };
 
 // Standard named CSS colors only. System colors and context-dependent paints are not stable artwork paints.
@@ -82,11 +85,20 @@ export function readPresentation(
   const localOpacity = declarations.opacity?.trim();
   const display = declarations.display?.trim();
   const visible = inherited('visibility');
+  const clip = declarations['clip-path']?.trim();
+  function localClip(raw: string): string | null {
+    if (raw === 'none') return null;
+    const match = /^url\(\s*(?:#([^\s"'()#\\%]+)|"#([^\s"'()#\\%]+)"|'#([^\s"'()#\\%]+)')\s*\)$/.exec(raw);
+    if (!match) throw new Error('clip-path: Expected none or a plain local url(#id) reference');
+    return match[1] ?? match[2] ?? match[3]!;
+  }
   return {
     color:resolvedColor,
     opacity:localOpacity === undefined ? 1 : localOpacity === 'inherit' ? parent.opacity : opacity(localOpacity),
     display:display === undefined ? true : display === 'inherit' ? parent.display : choice(display,['inline','block','none']) !== 'none',
     visibility:visible === undefined ? parent.visibility : choice(visible,['visible','hidden','collapse']) === 'visible',
+    clipRule:property('clip-rule',parent.clipRule,value => choice(value,['nonzero','evenodd'])),
+    clipPath:clip === undefined ? null : clip === 'inherit' ? parent.clipPath : localClip(clip),
     paint:{
       fill:property('fill',parent.paint.fill,paint),stroke:property('stroke',parent.paint.stroke,paint),
       fillRule:property('fill-rule',parent.paint.fillRule,value => choice(value,['nonzero','evenodd'])),

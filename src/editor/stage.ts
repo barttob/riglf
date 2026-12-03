@@ -24,6 +24,12 @@ function finite(value: number, label: string): number {
   return value;
 }
 
+function transform(element: SVGElement, components: readonly number[], label: string): void {
+  if (components.length !== 6) throw new Error(`Invalid transform for ${label}`);
+  for (const component of components) finite(component, `Transform for ${label}`);
+  element.setAttribute('transform', `matrix(${components.join(' ')})`);
+}
+
 function paint(element: SVGElement, style: PaintStyle): void {
   element.setAttribute('fill', style.fill ?? 'none');
   element.setAttribute('stroke', style.stroke ?? 'none');
@@ -59,6 +65,8 @@ export class ArtworkStage {
   private readonly artwork: SVGGElement;
   private readonly background: SVGRectElement;
   private readonly clipRect: SVGRectElement;
+  private readonly clipDefinitions: SVGDefsElement;
+  private readonly clipIdPrefix: string;
   private readonly outline: SVGRectElement;
   private readonly observer: ResizeObserver;
   private readonly window: Window & typeof globalThis;
@@ -95,11 +103,14 @@ export class ArtworkStage {
 
     const definitions = svgElement(document, 'defs');
     const clip = svgElement(document, 'clipPath');
-    clip.id = `stage-artboard-clip-${++nextClipId}`;
+    const stageId = ++nextClipId;
+    this.clipIdPrefix = `stage-${stageId}-clip-`;
+    clip.id = `stage-artboard-clip-${stageId}`;
     clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
     this.clipRect = svgElement(document, 'rect');
     clip.append(this.clipRect);
     definitions.append(clip);
+    this.clipDefinitions = svgElement(document, 'defs');
     this.cameraElement = svgElement(document, 'g');
     this.cameraElement.id = 'stage-camera';
     this.background = svgElement(document, 'rect');
@@ -117,7 +128,7 @@ export class ArtworkStage {
     this.outline.setAttribute('pointer-events', 'none');
     this.outline.setAttribute('display', 'none');
     this.cameraElement.append(this.background, this.artwork, this.outline);
-    this.svg.append(definitions, this.cameraElement);
+    this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
     this.svg.addEventListener('pointerdown', this.onPointerDown);
@@ -145,16 +156,43 @@ export class ArtworkStage {
       throw new Error('Artboard dimensions must be positive');
     }
     const nodes = new Map<string, StageNode>();
+    const definitions = this.svg.ownerDocument.createDocumentFragment();
+    const clipIds = new Map<string, string>();
+    for (const definition of scene.clipPaths) {
+      if (!definition.id || clipIds.has(definition.id)) {
+        throw new Error(`Duplicate or empty clip definition ID: ${definition.id}`);
+      }
+      if (definition.units !== 'userSpaceOnUse' && definition.units !== 'objectBoundingBox') {
+        throw new Error(`Invalid clip units for ${definition.id}`);
+      }
+      const clip = svgElement(this.svg.ownerDocument, 'clipPath');
+      clip.id = `${this.clipIdPrefix}${clipIds.size}`;
+      clipIds.set(definition.id, clip.id);
+      clip.setAttribute('clipPathUnits', definition.units);
+      if (!definition.display) clip.setAttribute('display', 'none');
+      transform(clip, definition.transform, definition.id);
+      for (const shape of definition.shapes) {
+        const path = svgElement(this.svg.ownerDocument, 'path');
+        transform(path, shape.transform, definition.id);
+        path.setAttribute('d', pathData(shape.commands));
+        path.setAttribute('clip-rule', shape.clipRule);
+        if (!shape.visible) path.setAttribute('display', 'none');
+        clip.append(path);
+      }
+      definitions.append(clip);
+    }
     const build = (node: SceneNode, parentVisible: boolean): SVGGraphicsElement => {
       if (!node.id || nodes.has(node.id)) throw new Error(`Duplicate or empty scene node ID: ${node.id}`);
-      if (node.transform.length !== 6) throw new Error(`Invalid transform for ${node.id}`);
-      for (const component of node.transform) finite(component, `Transform for ${node.id}`);
+      if (node.clipPath !== null && !clipIds.has(node.clipPath)) {
+        throw new Error(`Unknown clip definition for ${node.id}: ${node.clipPath}`);
+      }
       finite(node.opacity, `Opacity for ${node.id}`);
       const element = node.kind === 'group'
         ? svgElement(this.svg.ownerDocument, 'g')
         : svgElement(this.svg.ownerDocument, 'path');
       element.dataset.nodeId = node.id;
-      element.setAttribute('transform', `matrix(${node.transform.join(' ')})`);
+      transform(element, node.transform, node.id);
+      if (node.clipPath !== null) element.setAttribute('clip-path', `url(#${clipIds.get(node.clipPath)!})`);
       element.setAttribute('opacity', String(node.opacity));
       if (!node.visible) element.setAttribute('display', 'none');
       paint(element, node.paint);
@@ -174,6 +212,7 @@ export class ArtworkStage {
     this.scene = scene;
     this.selectedId = null;
     this.nodes = nodes;
+    this.clipDefinitions.replaceChildren(definitions);
     this.artwork.replaceChildren(root);
     for (const rect of [this.background, this.clipRect]) {
       rect.setAttribute('width', String(scene.width));

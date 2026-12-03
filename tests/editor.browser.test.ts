@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import type { Browser, Locator, Page } from 'playwright';
 import { startEditorServer } from '../scripts/editor.ts';
+import type { ArtworkStage as Stage } from '../src/editor/stage.ts';
+import type { SvgScene } from '../src/scene/types.ts';
 
 async function selectAndInspect(page: Page, row: Locator, name: string): Promise<void> {
   await row.click();
@@ -68,6 +72,66 @@ async function resizePanel(page: Page, panelId: string, separatorId: string, poi
   await page.waitForFunction(({id, width}) =>
     Math.abs(document.getElementById(id)!.getBoundingClientRect().width - width) > 1, {id: panelId, width: keyboardWidth});
   assert.ok((await box(panel)).width >= 160, 'Resized panels remain readable');
+}
+
+async function compareStageRaster(page: Page, source: string): Promise<number> {
+  const comparison = await page.locator('#stage').evaluate(async (element, originalSource) => {
+    const stage = element as SVGSVGElement;
+    const camera = stage.querySelector('#stage-camera')!;
+    const artboard = camera.firstElementChild as SVGRectElement;
+    const width = artboard.width.baseVal.value;
+    const height = artboard.height.baseVal.value;
+    const artwork = camera.querySelector('g')!;
+    const preview = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    preview.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    preview.setAttribute('width', String(width));
+    preview.setAttribute('height', String(height));
+    preview.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    for (const definitions of stage.querySelectorAll(':scope > defs')) preview.append(definitions.cloneNode(true));
+    preview.append(artwork.cloneNode(true));
+    const rasterWidth = Math.max(1, Math.round(384 * Math.min(1, width / height)));
+    const rasterHeight = Math.max(1, Math.round(384 * Math.min(1, height / width)));
+    const raster = async (svg: string): Promise<Uint8ClampedArray> => {
+      const url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml'}));
+      try {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = rasterWidth;
+        canvas.height = rasterHeight;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0, rasterWidth, rasterHeight);
+        return context.getImageData(0, 0, rasterWidth, rasterHeight).data;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    const serialize = new XMLSerializer();
+    // Only this test renders the known-safe original; the application renders normalized paths.
+    const reference = await raster(originalSource);
+    const actual = await raster(serialize.serializeToString(preview));
+    for (const node of preview.querySelectorAll('[data-node-id][clip-path]')) node.removeAttribute('clip-path');
+    const unclipped = await raster(serialize.serializeToString(preview));
+    let mismatched = 0, covered = 0, clippingChanged = 0;
+    for (let i = 0; i < actual.length; i += 4) {
+      if (reference[i + 3]! > 8) covered++;
+      const alphaError = Math.abs(actual[i + 3]! - reference[i + 3]!);
+      // Ignore RGB on transparent pixels and compare premultiplied color at antialiased edges.
+      const colorError = Math.max(...[0, 1, 2].map(channel =>
+        Math.abs(actual[i + channel]! * actual[i + 3]! / 255 -
+          reference[i + channel]! * reference[i + 3]! / 255)));
+      if (alphaError > 8 || colorError > 8) mismatched++;
+      if (Math.abs(actual[i + 3]! - unclipped[i + 3]!) > 8 ||
+        [0, 1, 2].some(channel => Math.abs(actual[i + channel]! * actual[i + 3]! / 255 -
+          unclipped[i + channel]! * unclipped[i + 3]! / 255) > 8)) clippingChanged++;
+    }
+    return {mismatched, covered, clippingChanged, pixels: actual.length / 4};
+  }, source);
+  assert.ok(comparison.covered > comparison.pixels * 0.01, 'The image comparison includes meaningful painted artwork');
+  assert.ok(comparison.mismatched <= comparison.pixels * 0.01,
+    `Normalized clipping matches the original within alpha/premultiplied-RGB tolerance 8 on 99% of pixels: ${JSON.stringify(comparison)}`);
+  return comparison.clippingChanged;
 }
 
 // Exercise the actual editor DOM and native file boundary, not a test adapter or app hooks.
@@ -265,6 +329,181 @@ test('workspace imports safely, selects artwork, navigates the tree, and control
     }
     assert.deepEqual(errors, [], 'The real UI has no uncaught browser errors');
     assert.deepEqual(remoteRequests, []);
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      await server.close();
+    }
+  }
+});
+
+test('layered tuning fork imports with native clipping, safe definitions, and clipped hit testing', {timeout: 30000}, async () => {
+  const server = await startEditorServer(0);
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch({args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']});
+    const page = await browser.newPage({viewport: {width: 1440, height: 960}, deviceScaleFactor: 1});
+    page.setDefaultTimeout(4000);
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(new URL('/editor/', server.url).href);
+    const fixture = fileURLToPath(new URL('../fixtures/tuning-fork-layered.svg', import.meta.url));
+    const original = await readFile(fixture, 'utf8');
+    const layerLabels = await page.evaluate(source => {
+      const document = new DOMParser().parseFromString(source, 'image/svg+xml');
+      const namespace = 'http://www.inkscape.org/namespaces/inkscape';
+      return [...document.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'g')]
+        .filter(group => group.hasAttributeNS(namespace, 'label'))
+        .map(group => group.getAttributeNS(namespace, 'label'))
+        .filter((name): name is string => !!name);
+    }, original);
+    assert.ok(layerLabels.length > 0, 'Fixture includes actual namespaced layer labels');
+    await page.locator('#svg-file').setInputFiles(fixture);
+    await page.locator('#stage path[data-node-id]').first().waitFor();
+    assert.equal(await page.locator('#import-report').isVisible(), false, 'The original layered SVG imports without a blocking report');
+    await expandHierarchy(page);
+    const tree = page.locator('#hierarchy');
+    for (const name of layerLabels) {
+      assert.ok(await tree.getByRole('treeitem', {name, exact: true}).count(), `Layer label "${name}" names its scene node`);
+    }
+    const clipIds = await page.locator('#stage > defs clipPath').evaluateAll(elements => elements.map(element => element.id));
+    assert.equal(clipIds.length, 4, 'Three local definitions remain separate from the artboard clip');
+    assert.equal(new Set(clipIds).size, clipIds.length);
+    assert.equal(await page.locator('#stage > defs clipPath path').count(), 3);
+    const references = await page.locator('#stage [data-node-id][clip-path]').evaluateAll(elements =>
+      elements.map(element => element.getAttribute('clip-path')));
+    assert.equal(references.length, 3);
+    for (const reference of references) {
+      assert.ok(clipIds.some(id => reference === `url(#${id})`), 'Every node reference uses a stage-owned definition ID');
+    }
+    const originalIds = await page.evaluate(source => [...new DOMParser().parseFromString(source, 'image/svg+xml')
+      .querySelectorAll('[id]')].map(element => element.id), original);
+    const mountedIds = await page.locator('#stage [id]').evaluateAll(elements => elements.map(element => element.id));
+    assert.ok(mountedIds.every(id => !originalIds.includes(id)), 'Original source IDs and markup never enter the stage DOM');
+    assert.equal(await page.locator('#stage ellipse, #stage [*|label], #stage [*|groupmode]').count(), 0,
+      'The original primitives and authoring metadata are not mounted; the preview uses normalized paths');
+    await compareStageRaster(page, original);
+
+    // Isolate native hit exclusion, evenodd holes, transforms, objectBoundingBox units,
+    // and clip geometry whose fill/stroke/opacity must not influence clipping alpha.
+    const synthetic = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">
+      <title>Native clipped pupil</title>
+      <defs>
+        <clipPath id="eye" clip-rule="evenodd" transform="translate(5 0)">
+          <path transform="translate(10 10)" d="M0 0H50V80H0Z M15 25H35V55H15Z"
+            fill="none" stroke="red" opacity="0" visibility="visible"/>
+        </clipPath>
+        <clipPath id="fraction" clipPathUnits="objectBoundingBox" transform="translate(.1 0)">
+          <rect width=".4" height="1" transform="matrix(1 0 0 .5 0 .25)"/>
+          <rect width="1" height="1" visibility="hidden"/>
+        </clipPath>
+      </defs>
+      <g transform="translate(40 0)" clip-path="url(#eye)">
+        <rect id="pupil" width="120" height="100" fill="#121212"/>
+      </g>
+      <rect id="fractional" x="200" width="80" height="100" fill="#2468ac" clip-path="url(#fraction)"/>
+    </svg>`;
+    await page.locator('#svg-file').setInputFiles({
+      name: 'native-clipped-pupil.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(synthetic),
+    });
+    await tree.getByRole('treeitem', {name: 'Native clipped pupil', exact: true}).waitFor();
+    await expandHierarchy(page);
+    assert.equal(await page.locator('#import-report').isVisible(), false);
+    assert.equal(await page.locator('#stage > defs clipPath').count(), 3, 'Scene replacement removes all three old local definitions');
+    assert.equal(await page.locator('#stage > defs clipPath[clipPathUnits="objectBoundingBox"]').count(), 1);
+    assert.ok(await compareStageRaster(page, synthetic) > 16,
+      'Removing clips changes the deliberately overflowing synthetic geometry');
+    const pupil = tree.getByRole('treeitem', {name: 'pupil', exact: true});
+    const pupilId = await pupil.getAttribute('data-node-id');
+    const screenPoint = async (x: number, y: number) => page.locator('#stage-camera').evaluate((element, point) => {
+      const matrix = (element as SVGGraphicsElement).getScreenCTM();
+      if (!matrix) throw new Error('Camera has no screen transform');
+      const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
+      return {x: screen.x, y: screen.y};
+    }, {x, y});
+    const inside = await screenPoint(60, 50);
+    assert.equal(await page.evaluate(point => document.elementFromPoint(point.x, point.y)?.getAttribute('data-node-id'), inside), pupilId);
+    await page.mouse.click(inside.x, inside.y);
+    await selected(page, pupil, 'pupil');
+    await box(page.locator('#selection-outline'));
+    for (const [x, y] of [[80, 50], [130, 50]]) {
+      const excluded = await screenPoint(x!, y!);
+      assert.notEqual(await page.evaluate(point => document.elementFromPoint(point.x, point.y)?.getAttribute('data-node-id'), excluded),
+        pupilId, 'The evenodd hole and clipped-away pupil cannot be native stage hits');
+      await page.mouse.click(excluded.x, excluded.y);
+      await selected(page, tree.getByRole('treeitem', {name: 'Native clipped pupil', exact: true}), 'Native clipped pupil');
+    }
+    // A separate browser document exercises the public stage contract without app hooks.
+    const stageBundle = await build({
+      entryPoints: [fileURLToPath(new URL('../src/editor/stage.ts', import.meta.url))],
+      bundle: true, format: 'esm', write: false, logLevel: 'silent',
+    });
+    const contractPage = await browser.newPage();
+    try {
+      const contract = await contractPage.evaluate(async source => {
+        const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+        try {
+          // The module URL is created at runtime to load the stage into this isolated document.
+          const {ArtworkStage} = await import(url) as {ArtworkStage: typeof Stage};
+          const scene = {
+            width: 100, height: 100, viewBox: {minX: 0, minY: 0, width: 100, height: 100},
+            preserveAspectRatio: 'xMidYMid meet', title: '', description: '',
+            clipPaths: [{
+              id: 'clip-0', sourceId: 'original-clip-id', units: 'userSpaceOnUse',
+              display: true, transform: [1, 0, 0, 1, 0, 0], shapes: [],
+            }],
+            root: {
+              id: 'node-0', sourceId: null, name: 'Root', kind: 'group', children: [],
+              transform: [1, 0, 0, 1, 0, 0], opacity: 1, visible: true, clipPath: 'clip-0',
+              paint: {
+                fill: '#000000', stroke: null, fillRule: 'nonzero', fillOpacity: 1, strokeOpacity: 1,
+                strokeWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 4, dashArray: [], dashOffset: 0,
+              },
+            },
+          } satisfies SvgScene;
+          const hosts = [document.createElement('div'), document.createElement('div')];
+          for (const host of hosts) {
+            host.style.cssText = 'width:300px;height:200px';
+            document.body.append(host);
+          }
+          const options = {onSelect: () => {}, onCameraChange: () => {}};
+          const stages = hosts.map(host => new ArtworkStage(host, options));
+          try {
+            for (const stage of stages) stage.setScene(scene);
+            const ids = [...document.querySelectorAll('clipPath')].map(clip => clip.id);
+            stages[0]!.select('node-0');
+            const retained = hosts[0]!.innerHTML;
+            let rejected = false;
+            try {
+              stages[0]!.setScene({...scene, root: {...scene.root, clipPath: 'clip-999'}});
+            } catch (error) {
+              rejected = error instanceof Error && /Unknown clip definition/.test(error.message);
+            }
+            const unchanged = retained === hosts[0]!.innerHTML;
+            const sourceIdsAbsent = !hosts.some(host => host.innerHTML.includes('original-clip-id'));
+            stages[0]!.setScene({...scene, clipPaths: [], root: {...scene.root, clipPath: null}});
+            return {
+              unique: ids.length === 4 && new Set(ids).size === 4,
+              rejected, unchanged, sourceIdsAbsent,
+              replacedCount: hosts[0]!.querySelectorAll('clipPath').length,
+              otherStageCount: hosts[1]!.querySelectorAll('clipPath').length,
+            };
+          } finally {
+            for (const stage of stages) stage.destroy();
+            for (const host of hosts) host.remove();
+          }
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }, stageBundle.outputFiles[0]!.text);
+      assert.deepEqual(contract, {
+        unique: true, rejected: true, unchanged: true, sourceIdsAbsent: true, replacedCount: 1, otherStageCount: 2,
+      }, 'Stage-owned clip IDs are instance-unique and replacement is transactional');
+    } finally {
+      await contractPage.close();
+    }
+    assert.deepEqual(errors, []);
   } finally {
     try {
       await browser?.close();

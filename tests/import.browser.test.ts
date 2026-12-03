@@ -38,10 +38,34 @@ function sceneSvg(scene: SvgScene): string {
   svg.setAttribute('width', String(scene.width));
   svg.setAttribute('height', String(scene.height));
   svg.setAttribute('viewBox', '0 0 ' + scene.width + ' ' + scene.height);
+  const defs = document.createElementNS(namespace,'defs');
+  const clips = new Map<string,string>();
+  for (const [index,definition] of scene.clipPaths.entries()) {
+    const clip = document.createElementNS(namespace,'clipPath');
+    const id = 'test-clip-'+index; clips.set(definition.id,id);
+    clip.setAttribute('id',id); clip.setAttribute('clipPathUnits',definition.units);
+    clip.setAttribute('transform','matrix('+definition.transform.join(' ')+')');
+    if (!definition.display) clip.setAttribute('display','none');
+    for (const shape of definition.shapes) {
+      const path = document.createElementNS(namespace,'path');
+      path.setAttribute('d',pathData(shape.commands));
+      path.setAttribute('transform','matrix('+shape.transform.join(' ')+')');
+      path.setAttribute('clip-rule',shape.clipRule);
+      if (!shape.visible) path.setAttribute('display','none');
+      clip.append(path);
+    }
+    defs.append(clip);
+  }
+  svg.append(defs);
   function append(node: SceneNode, parent: Element): void {
     const element = document.createElementNS(namespace, node.kind === 'group' ? 'g' : 'path');
     element.setAttribute('transform', 'matrix(' + node.transform.join(' ') + ')');
     element.setAttribute('opacity', String(node.opacity));
+    if (node.clipPath !== null) {
+      const clip = clips.get(node.clipPath);
+      if (!clip) throw new Error('Unresolved normalized clip reference');
+      element.setAttribute('clip-path','url(#'+clip+')');
+    }
     if (!node.visible) element.setAttribute('display', 'none');
     const paint = node.paint;
     for (const [name, value] of [
@@ -140,6 +164,7 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
   const fixture = await readFile(new URL('../fixtures/import-primitives.svg', import.meta.url), 'utf8');
   const nested = await readFile(new URL('../fixtures/nested-hole.svg', import.meta.url), 'utf8');
   const stroked = await readFile(new URL('../fixtures/stroked-arm.svg', import.meta.url), 'utf8');
+  const layered = await readFile(new URL('../fixtures/tuning-fork-layered.svg',import.meta.url),'utf8');
   const bundle = await build({
     stdin: {contents:harnessSource, resolveDir:fileURLToPath(new URL('../', import.meta.url)), sourcefile:'import-browser-harness.ts', loader:'ts'},
     bundle:true, write:false, format:'iife', globalName:'RiglfImport', platform:'browser', target:'es2023',
@@ -286,6 +311,52 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
       }
     });
 
+    await t.test('layered SVG imports with local eye and tongue clipping and Inkscape names',async () => {
+      const result = ready(await importSource(layered));
+      assert.equal(result.originalSource,layered);
+      assert.equal(result.report.length,0);
+      assert.equal(result.scene.clipPaths.length,3);
+      for (const [nodeId,clipId] of [['Left_Eye_Clip','left-eye-clip'],['Right_Eye_Clip','right-eye-clip'],['Tongue_Clip','mouth-clip']]) {
+        const node = nodeWithId(result,nodeId!);
+        const definition = result.scene.clipPaths.find(clip => clip.sourceId === clipId);
+        assert.ok(definition);
+        assert.equal(node.clipPath,definition.id);
+        assert.equal(definition.units,'userSpaceOnUse');
+      }
+      const duplicate = ready(await importSource(layered));
+      assert.deepEqual(duplicate.scene,result.scene);
+      const measurements = [];
+      for (const scale of [0.5,1]) {
+        const comparison = await page.evaluate(({source,scale}) => window.RiglfImport.compareSource(source,scale),{source:layered,scale});
+        assert.ok(comparison.coverageError <= 0.01,JSON.stringify(comparison));
+        assert.ok(comparison.opaquePixels > 1000);
+        assert.ok(comparison.opaqueColorErrors/comparison.opaquePixels <= 0.005,JSON.stringify(comparison));
+        measurements.push({scale,...comparison});
+      }
+      console.log('Layered SVG fidelity: '+JSON.stringify(measurements));
+    });
+
+    await t.test('local clip units, transforms, clip-rule, inline styles, and namespaced labels preserve appearance',async () => {
+      const sources = [
+        svg('<defs><clipPath id="window" transform="translate(2 3)" clip-rule="evenodd"><path fill="none" d="M0 0H60V50H0Z M15 10V30H35V10Z"/><rect width="90" height="70" display="none"/></clipPath></defs><g transform="translate(5 4)" clip-path="url(&quot;#window&quot;)" app:label="Friendly layer" app:groupmode="layer"><rect id="paint" width="100" height="70" fill="red"/></g>',
+          'xmlns:app="http://www.inkscape.org/namespaces/inkscape"'),
+        svg(`<defs><clipPath id="window" clipPathUnits="objectBoundingBox" transform="translate(.1 .05)"><rect width=".5" height=".8" transform="translate(.05 0)"/></clipPath></defs><rect id="paint" x="10" y="10" width="90" height="60" style="fill: red; clip-path: url('#window')"/>`),
+        svg('<defs><clipPath id="one"><circle cx="25" cy="25" r="20"/></clipPath></defs><g clip-path="url(#one)"><rect width="100" height="60" fill="blue"/></g>'),
+        svg('<defs><clipPath id="one" display="none"><circle cx="25" cy="25" r="20"/></clipPath></defs><rect width="100" height="60" fill="blue" clip-path="url(#one)"/>'),
+      ];
+      for (const source of sources) {
+        const result = ready(await importSource(source));
+        assert.equal(result.scene.clipPaths.length,1);
+        const comparison = await page.evaluate(source => window.RiglfImport.compareSource(source,2),source);
+        assert.ok(comparison.coverageError <= 0.01,JSON.stringify(comparison));
+        assert.ok(comparison.opaqueColorErrors/comparison.opaquePixels <= 0.005,JSON.stringify(comparison));
+      }
+      const label = ready(await importSource(sources[0]!));
+      assert.equal(label.scene.root.children[0]!.name,'Friendly layer');
+      assert.equal(label.scene.clipPaths[0]!.shapes[0]!.clipRule,'evenodd');
+      assert.equal(label.scene.clipPaths[0]!.shapes[1]!.visible,false);
+    });
+
     await t.test('unsafe or unsupported SVG blocks the complete scene without active content or requests', async () => {
       const payloads: [string,string][] = [
         ['script',svg(`<script>${sentinel}</script>${rect}`)],
@@ -317,8 +388,20 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
         ['foreign namespace',svg('<custom:rect xmlns:custom="urn:untrusted" width="40" height="30"/>')],
         ['gradient',svg('<defs><linearGradient id="gradient"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
         ['radial gradient',svg('<radialGradient id="gradient"/>'+rect)],
-        ['clip',svg('<clipPath id="clip"><rect width="20" height="20"/></clipPath>'+rect)],
-        ['clip property',svg('<rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['missing clip reference',svg('<rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['external clip URL',svg('<rect width="40" height="30" clip-path="url(https://svg-import.invalid/clip.svg#cut)"/>')],
+        ['data clip URL',svg('<rect width="40" height="30" style="clip-path: url(data:image/svg+xml,%3Csvg/%3E)"/>')],
+        ['cross-document clip reference',svg('<rect width="40" height="30" clip-path="url(other.svg#clip)"/>')],
+        ['wrong target type',svg('<path id="clip" d="M0 0H10V10Z"/><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['ambiguous clip target',svg('<defs><clipPath id="clip"><rect width="20" height="20"/></clipPath><clipPath id="clip"><circle r="10"/></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['clip target collides with artwork',svg('<defs><clipPath id="clip"><rect width="20" height="20"/></clipPath></defs><path id="clip" d="M0 0H10V10Z"/><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['self clipping',svg('<defs><clipPath id="clip" clip-path="url(#clip)"><rect width="20" height="20"/></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['cyclic clip references',svg('<defs><clipPath id="a" clip-path="url(#b)"><rect width="20" height="20"/></clipPath><clipPath id="b" clip-path="url(#a)"><circle r="10"/></clipPath></defs><rect width="40" height="30" clip-path="url(#a)"/>')],
+        ['clip child chaining',svg('<defs><clipPath id="clip"><rect width="20" height="20" clip-path="url(#clip)"/></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['unsupported clip units',svg('<defs><clipPath id="clip" clipPathUnits="viewport"><rect width="20" height="20"/></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['unsupported clip children',svg('<defs><clipPath id="clip"><g><rect width="20" height="20"/></g></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['active clip content',svg('<defs><clipPath id="clip"><script>'+sentinel+'</script><rect width="20" height="20" onload="'+sentinel+'"/></clipPath></defs><rect width="40" height="30" clip-path="url(#clip)"/>')],
+        ['spoofed label namespace',svg('<g xmlns:inkscape="urn:untrusted" inkscape:label="Fake">'+rect+'</g>')],
         ['mask',svg('<mask id="mask"><rect width="20" height="20"/></mask>'+rect)],
         ['mask property',svg('<rect width="40" height="30" style="mask: url(#mask)"/>')],
         ['filter',svg('<filter id="filter"><feGaussianBlur stdDeviation="2"/></filter>'+rect)],
