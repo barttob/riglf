@@ -1,12 +1,14 @@
 import { pathData } from '../import/path.ts';
+import { IDENTITY, type Affine, type Point } from '../math/affine.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
-export type EditorTool = 'select' | 'pan';
+export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale';
 export interface Camera { readonly x: number; readonly y: number; readonly zoom: number }
 export interface SelectionBounds { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface StageOptions {
-  readonly onSelect: (id: string | null) => void;
+  readonly onSelect: (id: string | null, additive: boolean) => void;
   readonly onCameraChange: (camera: Camera) => void;
+  readonly onTransform: (phase: 'start' | 'preview' | 'commit' | 'cancel', delta: Affine) => boolean;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -47,14 +49,27 @@ function paint(element: SVGElement, style: PaintStyle): void {
 interface StageNode {
   readonly element: SVGGraphicsElement;
   readonly visible: boolean;
+  readonly locked: boolean;
+  readonly parentId: string | null;
 }
+type TransformMode = 'translate' | 'rotate' | 'scale';
 interface Drag {
   readonly pointerId: number;
   readonly startX: number;
   readonly startY: number;
   readonly camera: Camera;
   readonly pan: boolean;
-  readonly selectedId: string | null;
+  readonly id: string | null;
+  readonly hitId: string | null;
+  readonly additive: boolean;
+  readonly selectionHandled: boolean;
+  readonly handle: boolean;
+  readonly mode: TransformMode;
+  readonly origin: Point;
+  pivot: Point | null;
+  delta: Affine;
+  attempted: boolean;
+  gesture: boolean;
   moved: boolean;
 }
 
@@ -68,12 +83,16 @@ export class ArtworkStage {
   private readonly clipDefinitions: SVGDefsElement;
   private readonly clipIdPrefix: string;
   private readonly outline: SVGRectElement;
+  private readonly handles: SVGGElement;
+  private readonly rotationStem: SVGLineElement;
+  private readonly rotationHandle: SVGCircleElement;
+  private readonly scaleHandles: readonly SVGRectElement[];
   private readonly observer: ResizeObserver;
   private readonly window: Window & typeof globalThis;
   private readonly options: StageOptions;
   private nodes = new Map<string, StageNode>();
   private scene: SvgScene | null = null;
-  private selectedId: string | null = null;
+  private selectedIds: readonly string[] = [];
   private camera: Camera = { x: 0, y: 0, zoom: 1 };
   private tool: EditorTool = 'select';
   private fitted = true;
@@ -81,7 +100,7 @@ export class ArtworkStage {
   private height = 0;
   private space = false;
   private drag: Drag | null = null;
-  private pendingClick: { readonly id: string | null; readonly suppress: boolean } | null = null;
+  private pendingClick: { readonly id: string | null; readonly additive: boolean; readonly suppress: boolean } | null = null;
   private destroyed = false;
 
   constructor(host: HTMLElement, options: StageOptions) {
@@ -127,7 +146,30 @@ export class ArtworkStage {
     this.outline.setAttribute('vector-effect', 'non-scaling-stroke');
     this.outline.setAttribute('pointer-events', 'none');
     this.outline.setAttribute('display', 'none');
-    this.cameraElement.append(this.background, this.artwork, this.outline);
+    this.handles = svgElement(document, 'g');
+    this.handles.setAttribute('display', 'none');
+    this.rotationStem = svgElement(document, 'line');
+    this.rotationStem.setAttribute('stroke', 'var(--color-selection)');
+    this.rotationStem.setAttribute('vector-effect', 'non-scaling-stroke');
+    this.rotationStem.setAttribute('pointer-events', 'none');
+    this.rotationHandle = svgElement(document, 'circle');
+    this.rotationHandle.dataset.transformHandle = 'rotate';
+    this.rotationHandle.style.cursor = 'crosshair';
+    this.scaleHandles = Array.from({ length: 4 }, (_, index) => {
+      const handle = svgElement(document, 'rect');
+      handle.dataset.transformHandle = 'scale';
+      handle.style.cursor = index === 1 || index === 2 ? 'nesw-resize' : 'nwse-resize';
+      return handle;
+    });
+    for (const handle of [this.rotationHandle, ...this.scaleHandles]) {
+      handle.setAttribute('fill', 'var(--color-artboard)');
+      handle.setAttribute('stroke', 'var(--color-selection)');
+      handle.setAttribute('stroke-width', '1.5');
+      handle.setAttribute('vector-effect', 'non-scaling-stroke');
+      handle.setAttribute('pointer-events', 'all');
+    }
+    this.handles.append(this.rotationStem, this.rotationHandle, ...this.scaleHandles);
+    this.cameraElement.append(this.background, this.artwork, this.outline, this.handles);
     this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
@@ -139,7 +181,7 @@ export class ArtworkStage {
     this.svg.addEventListener('click', this.onClick);
     this.svg.addEventListener('auxclick', this.onAuxClick);
     this.svg.addEventListener('wheel', this.onWheel, { passive: false });
-    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keydown', this.onKeyDown, true);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     this.observer = new ResizeObserver(this.onResize);
@@ -148,9 +190,18 @@ export class ArtworkStage {
     this.width = size.width;
     this.height = size.height;
     this.renderCamera();
+    this.renderCursor();
   }
 
   setScene(scene: SvgScene): void {
+    this.replaceScene(scene, true);
+  }
+
+  updateScene(scene: SvgScene): void {
+    this.replaceScene(scene, false);
+  }
+
+  private replaceScene(scene: SvgScene, reset: boolean): void {
     this.assertAlive();
     if (!(finite(scene.width, 'Artboard width') > 0) || !(finite(scene.height, 'Artboard height') > 0)) {
       throw new Error('Artboard dimensions must be positive');
@@ -181,7 +232,7 @@ export class ArtworkStage {
       }
       definitions.append(clip);
     }
-    const build = (node: SceneNode, parentVisible: boolean): SVGGraphicsElement => {
+    const build = (node: SceneNode, parentVisible: boolean, parentLocked: boolean, parentId: string | null): SVGGraphicsElement => {
       if (!node.id || nodes.has(node.id)) throw new Error(`Duplicate or empty scene node ID: ${node.id}`);
       if (node.clipPath !== null && !clipIds.has(node.clipPath)) {
         throw new Error(`Unknown clip definition for ${node.id}: ${node.clipPath}`);
@@ -197,20 +248,25 @@ export class ArtworkStage {
       if (!node.visible) element.setAttribute('display', 'none');
       paint(element, node.paint);
       const visible = parentVisible && node.visible;
-      nodes.set(node.id, { element, visible });
+      const locked = parentLocked || node.locked;
+      if (locked) element.setAttribute('pointer-events', 'none');
+      nodes.set(node.id, { element, visible, locked, parentId });
       if (node.kind === 'group') {
-        for (const child of node.children) element.append(build(child, visible));
+        for (const child of node.children) element.append(build(child, visible, locked, node.id));
       } else {
         element.setAttribute('d', pathData(node.commands));
       }
       return element;
     };
     // Build off-DOM first: invalid data leaves the previous scene intact.
-    const root = build(scene.root, true);
-    this.endDrag();
-    this.pendingClick = null;
+    const root = build(scene.root, true, false, null);
+    if (reset) {
+      const hadDrag = this.drag !== null;
+      this.finishDrag(true);
+      this.pendingClick = hadDrag ? { id: null, additive: false, suppress: true } : null;
+    }
     this.scene = scene;
-    this.selectedId = null;
+    this.selectedIds = reset ? [] : this.selectedIds.filter(id => nodes.has(id));
     this.nodes = nodes;
     this.clipDefinitions.replaceChildren(definitions);
     this.artwork.replaceChildren(root);
@@ -221,21 +277,31 @@ export class ArtworkStage {
     this.background.dataset.nodeId = scene.root.id;
     this.background.removeAttribute('display');
     this.renderSelection();
-    this.fit();
+    if (reset) this.fit();
   }
 
-  select(id: string | null): void {
+  select(ids: readonly string[]): void {
     this.assertAlive();
-    if (id !== null && !this.nodes.has(id)) throw new Error(`Unknown scene node: ${id}`);
-    this.selectedId = id;
+    for (const id of ids) {
+      if (!this.nodes.has(id)) throw new Error(`Unknown scene node: ${id}`);
+    }
+    this.selectedIds = [...new Set(ids)];
     this.renderSelection();
   }
 
   setTool(tool: EditorTool): void {
     this.assertAlive();
-    if (tool !== 'select' && tool !== 'pan') throw new Error(`Unknown editor tool: ${tool}`);
+    if (tool !== 'select' && tool !== 'pan' && tool !== 'rotate' && tool !== 'scale') {
+      throw new Error(`Unknown editor tool: ${tool}`);
+    }
+    if (this.tool !== tool && this.drag) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishDrag(true);
+    }
     this.tool = tool;
     this.svg.dataset.tool = tool;
+    this.renderCursor();
+    this.renderSelection();
   }
 
   fit(): void {
@@ -262,31 +328,37 @@ export class ArtworkStage {
 
   selectionBounds(): SelectionBounds | null {
     this.assertAlive();
-    if (!this.scene || this.selectedId === null) return null;
-    if (this.selectedId === this.scene.root.id) {
-      return { x: 0, y: 0, width: this.scene.width, height: this.scene.height };
-    }
-    const node = this.nodes.get(this.selectedId);
-    if (!node) throw new Error(`Unknown selected scene node: ${this.selectedId}`);
-    if (!node.visible) return null;
-    const nodeMatrix = node.element.getCTM();
+    if (!this.scene || !this.selectedIds.length) return null;
     const cameraMatrix = this.cameraElement.getCTM();
-    if (!nodeMatrix || !cameraMatrix) throw new Error('Cannot measure selection outside a rendered SVG viewport');
-    const relative = cameraMatrix.inverse().multiply(nodeMatrix);
-    const box = node.element.getBBox();
+    if (!cameraMatrix) throw new Error('Cannot measure selection outside a rendered SVG viewport');
+    const inverseCamera = cameraMatrix.inverse();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const corners = [[box.x, box.y], [box.x + box.width, box.y],
-      [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]] as const;
-    for (const [x, y] of corners) {
-      const px = relative.a * x + relative.c * y + relative.e;
-      const py = relative.b * x + relative.d * y + relative.f;
-      finite(px, 'Selection x');
-      finite(py, 'Selection y');
-      minX = Math.min(minX, px);
-      minY = Math.min(minY, py);
-      maxX = Math.max(maxX, px);
-      maxY = Math.max(maxY, py);
+    for (const id of this.selectedIds) {
+      const node = this.nodes.get(id);
+      if (!node?.visible) continue;
+      if (id === this.scene.root.id) {
+        minX = Math.min(minX, 0);
+        minY = Math.min(minY, 0);
+        maxX = Math.max(maxX, this.scene.width);
+        maxY = Math.max(maxY, this.scene.height);
+        continue;
+      }
+      const nodeMatrix = node.element.getCTM();
+      if (!nodeMatrix) throw new Error('Cannot measure selection outside a rendered SVG viewport');
+      const relative = inverseCamera.multiply(nodeMatrix);
+      const box = node.element.getBBox();
+      const corners = [[box.x, box.y], [box.x + box.width, box.y],
+        [box.x, box.y + box.height], [box.x + box.width, box.y + box.height]] as const;
+      for (const [x, y] of corners) {
+        const px = finite(relative.a * x + relative.c * y + relative.e, 'Selection x');
+        const py = finite(relative.b * x + relative.d * y + relative.f, 'Selection y');
+        minX = Math.min(minX, px);
+        minY = Math.min(minY, py);
+        maxX = Math.max(maxX, px);
+        maxY = Math.max(maxY, py);
+      }
     }
+    if (minX === Infinity) return null;
     return {
       x: minX, y: minY,
       width: finite(maxX - minX, 'Selection width'), height: finite(maxY - minY, 'Selection height'),
@@ -295,7 +367,7 @@ export class ArtworkStage {
 
   destroy(): void {
     if (this.destroyed) return;
-    this.endDrag();
+    this.finishDrag(true);
     this.observer.disconnect();
     this.svg.removeEventListener('pointerdown', this.onPointerDown);
     this.svg.removeEventListener('pointermove', this.onPointerMove);
@@ -305,7 +377,7 @@ export class ArtworkStage {
     this.svg.removeEventListener('click', this.onClick);
     this.svg.removeEventListener('auxclick', this.onAuxClick);
     this.svg.removeEventListener('wheel', this.onWheel);
-    this.window.removeEventListener('keydown', this.onKeyDown);
+    this.window.removeEventListener('keydown', this.onKeyDown, true);
     this.window.removeEventListener('keyup', this.onKeyUp);
     this.window.removeEventListener('blur', this.onBlur);
     this.svg.remove();
@@ -344,14 +416,54 @@ export class ArtworkStage {
     const bounds = this.selectionBounds();
     if (!bounds) {
       this.outline.setAttribute('display', 'none');
+      this.handles.setAttribute('display', 'none');
       return;
     }
     const padding = 3 / this.camera.zoom;
-    this.outline.setAttribute('x', String(bounds.x - padding));
-    this.outline.setAttribute('y', String(bounds.y - padding));
+    const left = bounds.x - padding, top = bounds.y - padding;
+    const right = bounds.x + bounds.width + padding, bottom = bounds.y + bounds.height + padding;
+    this.outline.setAttribute('x', String(left));
+    this.outline.setAttribute('y', String(top));
     this.outline.setAttribute('width', String(bounds.width + 2 * padding));
     this.outline.setAttribute('height', String(bounds.height + 2 * padding));
     this.outline.removeAttribute('display');
+    if (!this.editableSelection() || this.tool === 'pan' || this.space) {
+      this.handles.setAttribute('display', 'none');
+      return;
+    }
+    const centerX = bounds.x + bounds.width / 2;
+    const rotateY = top - 22 / this.camera.zoom;
+    this.rotationStem.setAttribute('x1', String(centerX));
+    this.rotationStem.setAttribute('y1', String(top));
+    this.rotationStem.setAttribute('x2', String(centerX));
+    this.rotationStem.setAttribute('y2', String(rotateY));
+    this.rotationHandle.setAttribute('cx', String(centerX));
+    this.rotationHandle.setAttribute('cy', String(rotateY));
+    this.rotationHandle.setAttribute('r', String(5 / this.camera.zoom));
+    const size = 8 / this.camera.zoom;
+    const corners = [[left, top], [right, top], [left, bottom], [right, bottom]] as const;
+    this.scaleHandles.forEach((handle, index) => {
+      const [x, y] = corners[index]!;
+      handle.setAttribute('x', String(x - size / 2));
+      handle.setAttribute('y', String(y - size / 2));
+      handle.setAttribute('width', String(size));
+      handle.setAttribute('height', String(size));
+    });
+    this.handles.removeAttribute('display');
+  }
+
+  private editableSelection(): boolean {
+    return this.selectedIds.length > 0 && this.selectedIds.every(id => {
+      const node = this.nodes.get(id);
+      return id !== this.scene?.root.id && node?.visible && !node.locked;
+    });
+  }
+
+  private renderCursor(): void {
+    this.svg.style.cursor = this.drag?.pan ? 'grabbing'
+      : this.space || this.tool === 'pan' ? 'grab'
+      : this.tool === 'rotate' ? 'crosshair'
+      : this.tool === 'scale' ? 'nwse-resize' : 'default';
   }
 
   private hit(target: EventTarget | null): string | null {
@@ -359,31 +471,123 @@ export class ArtworkStage {
     const element = target.closest('[data-node-id]');
     if (!element || !this.svg.contains(element)) return null;
     const id = element.getAttribute('data-node-id');
-    if (element === this.background) return id;
-    return id !== null && this.nodes.get(id)?.visible ? id : null;
+    const node = id === null ? undefined : this.nodes.get(id);
+    return node?.visible && !node.locked ? id : null;
   }
 
-  private endDrag(): void {
+  private selectedAncestor(id: string | null): string | null {
+    let selected: string | null = null;
+    while (id !== null && id !== this.scene?.root.id) {
+      if (this.selectedIds.includes(id)) selected = id;
+      id = this.nodes.get(id)?.parentId ?? null;
+    }
+    return selected;
+  }
+
+  private transformHandle(target: EventTarget | null): 'rotate' | 'scale' | null {
+    if (!(target instanceof this.window.Element)) return null;
+    const handle = target.closest('[data-transform-handle]');
+    if (!handle || !this.handles.contains(handle)) return null;
+    const mode = handle.getAttribute('data-transform-handle');
+    return mode === 'rotate' || mode === 'scale' ? mode : null;
+  }
+
+  private artboardPoint(clientX: number, clientY: number): Point {
+    const matrix = this.cameraElement.getScreenCTM();
+    if (!matrix) throw new Error('Cannot locate pointer outside a rendered SVG viewport');
+    const inverse = matrix.inverse();
+    return {
+      x: finite(inverse.a * clientX + inverse.c * clientY + inverse.e, 'Pointer x'),
+      y: finite(inverse.b * clientX + inverse.d * clientY + inverse.f, 'Pointer y'),
+    };
+  }
+
+  private beginTransform(drag: Drag): void {
+    drag.attempted = true;
+    if (!this.editableSelection() || (!drag.handle && this.selectedAncestor(drag.id) === null)) return;
+    const bounds = this.selectionBounds();
+    if (!bounds) return;
+    drag.pivot = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    if (drag.mode !== 'translate' &&
+      Math.hypot(drag.origin.x - drag.pivot.x, drag.origin.y - drag.pivot.y) === 0) return;
+    drag.gesture = true;
+    if (!this.options.onTransform('start', IDENTITY)) drag.gesture = false;
+  }
+
+  private previewTransform(drag: Drag, event: PointerEvent): void {
+    if (!drag.gesture || !drag.pivot) return;
+    const point = this.artboardPoint(event.clientX, event.clientY);
+    const pivot = drag.pivot;
+    let delta: Affine;
+    if (drag.mode === 'translate') {
+      delta = [1, 0, 0, 1, point.x - drag.origin.x, point.y - drag.origin.y];
+    } else if (drag.mode === 'rotate') {
+      if (point.x === pivot.x && point.y === pivot.y) return;
+      const angle = Math.atan2(point.y - pivot.y, point.x - pivot.x) -
+        Math.atan2(drag.origin.y - pivot.y, drag.origin.x - pivot.x);
+      const c = Math.cos(angle), s = Math.sin(angle);
+      delta = [c, s, -s, c, pivot.x - c * pivot.x + s * pivot.y, pivot.y - s * pivot.x - c * pivot.y];
+    } else {
+      const distance = Math.hypot(point.x - pivot.x, point.y - pivot.y);
+      // A zero-size transform is singular; retain the last invertible preview at the pivot.
+      if (distance === 0) return;
+      const scale = distance / Math.hypot(drag.origin.x - pivot.x, drag.origin.y - pivot.y);
+      delta = [scale, 0, 0, scale, pivot.x * (1 - scale), pivot.y * (1 - scale)];
+    }
+    if (delta.every((value, index) => value === drag.delta[index])) return;
+    drag.delta = delta;
+    if (!this.options.onTransform('preview', delta)) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishDrag(true);
+    }
+  }
+
+  private finishDrag(cancel: boolean): void {
     const drag = this.drag;
+    if (!drag) return;
     this.drag = null;
     delete this.svg.dataset.panning;
-    if (drag && this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
+    this.renderCursor();
+    try {
+      if (drag.gesture) {
+        drag.gesture = false;
+        const accepted = this.options.onTransform(cancel ? 'cancel' : 'commit', cancel ? IDENTITY : drag.delta);
+        if (!cancel && !accepted) this.options.onTransform('cancel', IDENTITY);
+      }
+    } finally {
+      if (this.svg.hasPointerCapture(drag.pointerId)) this.svg.releasePointerCapture(drag.pointerId);
+    }
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (this.drag || (event.button !== 0 && event.button !== 1)) return;
     const pan = event.button === 1 || this.tool === 'pan' || this.space;
+    const handle = pan ? null : this.transformHandle(event.target);
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const hit = this.hit(event.target);
+    const selected = this.selectedAncestor(hit);
+    const id = additive ? hit : selected ?? hit;
     this.svg.focus({ preventScroll: true });
     this.pendingClick = null;
-    this.drag = {
+    const selectionHandled = !pan && handle === null && (additive || selected === null);
+    if (selectionHandled) this.options.onSelect(id, additive);
+    const drag: Drag = {
       pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
-      camera: this.camera, pan, selectedId: this.hit(event.target), moved: false,
+      camera: this.camera, pan, id, hitId: hit, additive, selectionHandled, handle: handle !== null,
+      mode: handle ?? (this.tool === 'rotate' || this.tool === 'scale' ? this.tool : 'translate'),
+      origin: this.artboardPoint(event.clientX, event.clientY), pivot: null, delta: IDENTITY,
+      attempted: false, gesture: false, moved: false,
     };
+    this.drag = drag;
     this.svg.setPointerCapture(event.pointerId);
     if (pan) {
       event.preventDefault();
       this.svg.dataset.panning = 'true';
+    } else if (handle) {
+      event.preventDefault();
+      this.beginTransform(drag);
     }
+    this.renderCursor();
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
@@ -392,37 +596,50 @@ export class ArtworkStage {
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (Math.hypot(dx, dy) > 3) drag.moved = true;
-    if (!drag.pan) return;
+    if (drag.pan) {
+      event.preventDefault();
+      if (dx || dy) this.fitted = false;
+      this.updateCamera(drag.camera.x + dx, drag.camera.y + dy, drag.camera.zoom);
+      return;
+    }
+    if (!drag.moved && !drag.handle) return;
     event.preventDefault();
-    if (dx || dy) this.fitted = false;
-    this.updateCamera(drag.camera.x + dx, drag.camera.y + dy, drag.camera.zoom);
+    if (!drag.attempted) this.beginTransform(drag);
+    if (this.drag === drag) this.previewTransform(drag, event);
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    this.pendingClick = { id: drag.selectedId, suppress: drag.pan || drag.moved };
-    this.endDrag();
+    this.onPointerMove(event);
+    if (this.drag !== drag) return;
+    this.pendingClick = {
+      id: drag.hitId, additive: drag.additive,
+      suppress: drag.pan || drag.moved || drag.selectionHandled || drag.handle,
+    };
+    this.finishDrag(false);
   };
 
   private readonly onPointerCancel = (event: PointerEvent): void => {
     if (this.drag?.pointerId !== event.pointerId) return;
-    this.pendingClick = { id: null, suppress: true };
-    this.endDrag();
+    this.pendingClick = { id: null, additive: false, suppress: true };
+    this.finishDrag(true);
   };
 
   private readonly onLostCapture = (event: PointerEvent): void => {
     if (this.drag?.pointerId !== event.pointerId) return;
-    this.pendingClick = { id: null, suppress: true };
-    this.endDrag();
+    this.pendingClick = { id: null, additive: false, suppress: true };
+    this.finishDrag(true);
   };
 
   private readonly onClick = (event: MouseEvent): void => {
     const pending = this.pendingClick;
     this.pendingClick = null;
-    if (event.button !== 0 || pending?.suppress || this.tool === 'pan' || this.space) return;
-    const id = pending ? pending.id : this.hit(event.target);
-    this.options.onSelect(id);
+    if (event.button !== 0 || pending?.suppress || this.tool === 'pan' || this.space ||
+      this.transformHandle(event.target)) return;
+    const additive = pending?.additive ?? (event.shiftKey || event.ctrlKey || event.metaKey);
+    const hit = pending ? pending.id : this.hit(event.target);
+    this.options.onSelect(hit, additive);
   };
 
   private readonly onAuxClick = (event: MouseEvent): void => {
@@ -440,22 +657,36 @@ export class ArtworkStage {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.drag) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishDrag(true);
+      return;
+    }
     if (event.code !== 'Space' || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     if (target instanceof this.window.Element &&
       target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
     if (target === this.svg || target === this.svg.ownerDocument.body) event.preventDefault();
     this.space = true;
+    this.renderCursor();
+    this.renderSelection();
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
-    if (event.code === 'Space') this.space = false;
+    if (event.code !== 'Space') return;
+    this.space = false;
+    this.renderCursor();
+    this.renderSelection();
   };
 
   private readonly onBlur = (): void => {
     this.space = false;
-    this.pendingClick = { id: null, suppress: true };
-    this.endDrag();
+    this.pendingClick = { id: null, additive: false, suppress: true };
+    this.finishDrag(true);
+    this.renderCursor();
+    this.renderSelection();
   };
 
   private readonly onResize = (): void => {

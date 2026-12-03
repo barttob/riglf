@@ -265,7 +265,7 @@ export function importSvg(source: string): SvgImportResult {
       const sourceId = element.getAttribute('id');
       const base = {id:'node-'+nextId++,sourceId,name:element.getAttribute('aria-label') ?? (directText(element,'title') ||
         element.getAttributeNS(INKSCAPE_NS,'label') || sourceId || tag),
-        transform,opacity:presentation.opacity,visible:presentation.display,paint:presentation.paint,clipPath:resolvedClips.get(element) ?? null};
+        transform,opacity:presentation.opacity,visible:presentation.display,locked:false,paint:presentation.paint,clipPath:resolvedClips.get(element) ?? null};
       if (element === root || tag === 'g') {
         const children: SceneNode[] = [];
         for (const child of Array.from(element.children)) {

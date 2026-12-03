@@ -24,6 +24,8 @@ interface NodeBase {
   readonly opacity: number;
   /** Groups reflect local display; leaves also include inherited SVG visibility. */
   readonly visible: boolean;
+  /** Editor lock; inherited locks prevent edits and stage hits. Not playback data. */
+  readonly locked: boolean;
   readonly paint: PaintStyle;
   /** Normalized local clip definition ID, never a source URL. Null means no local clip. */
   readonly clipPath: string | null;

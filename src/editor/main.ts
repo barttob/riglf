@@ -1,7 +1,10 @@
 import { importSvg } from '../import/svg.ts';
-import type { ImportIssue, SceneNode, SvgScene } from '../scene/types.ts';
+import type { ImportIssue, SceneNode } from '../scene/types.ts';
+import { IDENTITY, multiply, transform } from '../math/affine.ts';
+import type { Affine } from '../math/affine.ts';
+import { ArtworkDocument } from './document.ts';
 import { ArtworkStage } from './stage.ts';
-import type { EditorTool } from './stage.ts';
+import type { EditorTool, SelectionBounds } from './stage.ts';
 import { installPanelResizers } from './panels.ts';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -17,69 +20,150 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K,className = '',text?
 const format = (value: number) => value.toLocaleString('en-US',{maximumFractionDigits:3});
 const abort = new AbortController();
 const signal = abort.signal;
-const hierarchy = element('hierarchy');
-const inspector = element('inspector-content');
-const fileInput = element<HTMLInputElement>('svg-file');
-const importButton = element<HTMLButtonElement>('import-svg');
+const hierarchy = element('hierarchy'),inspector = element('inspector-content'),status = element('status');
+const fileInput = element<HTMLInputElement>('svg-file'),importButton = element<HTMLButtonElement>('import-svg');
 const artboardButton = element<HTMLButtonElement>('artboard-context');
-const reportButton = element<HTMLButtonElement>('report-trigger');
-const reportDialog = element<HTMLDialogElement>('import-report');
-const status = element('status');
-const nodes = new Map<string,SceneNode>();
-const parents = new Map<string,string|null>();
-const hidden = new Map<string,boolean>();
-const rows = new Map<string,HTMLElement>();
-const expanded = new Set<string>();
-let documentState: {scene:SvgScene;originalSource:string;filename:string} | null = null;
-let selected: string | null = null;
+const reportButton = element<HTMLButtonElement>('report-trigger'),reportDialog = element<HTMLDialogElement>('import-report');
+const rows = new Map<string,HTMLElement>(),expanded = new Set<string>();
+let model: ArtworkDocument | null = null;
+let documentState: {originalSource:string;filename:string} | null = null;
 let focused: string | null = null;
+let activeTool: EditorTool = 'select';
+let stageGesture = false;
 let lastReport: readonly ImportIssue[] = [];
 let reportFilename = '';
+type TransformField = 'x'|'y'|'rotation'|'scale-x'|'scale-y';
+let fieldGesture: {input:HTMLInputElement;field:TransformField;bounds:SelectionBounds;valid:boolean} | null = null;
+let nudge: {x:number;y:number;keys:Set<string>} | null = null;
 
 const stage = new ArtworkStage(element('stage-host'),{
-  onSelect:id => selectNode(id),
+  onSelect:(id,additive) => selectNode(id,additive ? 'toggle' : 'replace'),
   onCameraChange:camera => { element<HTMLOutputElement>('zoom-value').value = format(camera.zoom*100)+'%'; },
+  onTransform:(phase,delta) => {
+    if (!model) return false;
+    try {
+      if (phase === 'start') {
+        finishField(); finishNudge();
+        model.beginGesture(activeTool === 'rotate' ? 'Rotate artwork' : activeTool === 'scale' ? 'Scale artwork' : 'Move artwork');
+        stageGesture = true; return true;
+      }
+      if (!stageGesture) return false;
+      if (phase === 'preview') { model.previewTransform(delta); refreshScene(); return true; }
+      if (phase === 'cancel') model.cancelGesture();
+      else { model.previewTransform(delta); model.commitGesture(); }
+      stageGesture = false; refreshDocument();
+      status.textContent = phase === 'cancel' ? 'Transform cancelled.' : 'Artwork transformed.';
+      return true;
+    } catch (error) {
+      if (stageGesture) { model.cancelGesture(); stageGesture = false; refreshDocument(); }
+      showError(error); return false;
+    }
+  },
 });
 const removeResizers = installPanelResizers(element('workspace'),element('layers-panel'),element('inspector-panel'),
   element('layers-separator'),element('inspector-separator'));
 
-function selectNode(id: string | null,focusTree = false): void {
-  if (id !== null && !nodes.has(id)) return;
-  selected = id;
-  let changed = false;
-  if (id) {
-    focused = id;
-    let parent = parents.get(id);
-    while (parent) { if (!expanded.has(parent)) { expanded.add(parent); changed = true; } parent = parents.get(parent); }
+function showError(error: unknown): void { status.textContent = error instanceof Error ? error.message : String(error); }
+function topSelection(): readonly SceneNode[] {
+  if (!model) return [];
+  const selected = new Set(model.selection);
+  return model.selection.filter(id => {
+    let parent = model!.parentId(id);
+    while (parent) { if (selected.has(parent)) return false; parent = model!.parentId(parent); }
+    return true;
+  }).map(id => model!.nodes.get(id)!);
+}
+function refreshScene(): void {
+  if (!model) return;
+  stage.updateScene(model.scene); stage.select(model.selection);
+}
+function refreshDocument(): void {
+  if (!model) return;
+  for (const id of model.selection) {
+    let parent = model.parentId(id);
+    while (parent) { expanded.add(parent); parent = model.parentId(parent); }
   }
-  if (changed) renderTree();
-  for (const [key,row] of rows) {
-    row.setAttribute('aria-selected',String(key === selected));
-    row.tabIndex = key === focused ? 0 : -1;
+  refreshScene(); renderTree(); renderInspector(); updateActions();
+  element('layer-count').textContent = String(model.nodes.size);
+  artboardButton.setAttribute('aria-pressed',String(model.selection.length === 1 && model.selection[0] === model.scene.root.id));
+}
+function updateActions(): void {
+  const editable = model?.canEditSelection() ?? false;
+  const targets = topSelection();
+  for (const id of ['duplicate','delete','bring-forward','send-backward']) element<HTMLButtonElement>(id).disabled = !editable;
+  element<HTMLButtonElement>('group').disabled = !editable || !targets.length ||
+    targets.some(node => model!.parentId(node.id) !== model!.parentId(targets[0]!.id));
+  element<HTMLButtonElement>('ungroup').disabled = !editable || !targets.length ||
+    targets.some(node => node.kind !== 'group' || node.opacity !== 1 || node.clipPath !== null);
+  const undo = element<HTMLButtonElement>('undo'),redo = element<HTMLButtonElement>('redo');
+  undo.disabled = !model?.canUndo; redo.disabled = !model?.canRedo;
+  undo.title = model?.undoLabel ? 'Undo '+model.undoLabel : 'Nothing to undo';
+  redo.title = model?.redoLabel ? 'Redo '+model.redoLabel : 'Nothing to redo';
+  element('history-status').textContent = model?.canUndo ? 'Last edit: '+model.undoLabel : 'No artwork edits';
+}
+function runCommand(label: string,command: (document: ArtworkDocument) => boolean): void {
+  if (!model || stageGesture) return;
+  finishField(); finishNudge();
+  try {
+    const changed = command(model);
+    if (changed) {
+      focused = model.selection.at(-1) ?? focused;
+      for (const node of topSelection()) if (node.kind === 'group') expanded.add(node.id);
+      refreshDocument();
+    }
+    status.textContent = changed ? label : 'No change.';
+  } catch (error) { showError(error); }
+}
+function selectNode(id: string | null,mode: 'replace'|'toggle'|'extend' = 'replace',focusTree = false): void {
+  if (!model || stageGesture) return;
+  finishField(); finishNudge();
+  if (id !== null && !model.nodes.has(id)) return;
+  let ids: readonly string[] = id === null ? [] : [id];
+  if (id && id !== model.scene.root.id && mode !== 'replace') {
+    ids = mode === 'toggle' && model.selection.includes(id)
+      ? model.selection.filter(value => value !== id) : [...model.selection,id];
   }
-  stage.select(id);
-  artboardButton.setAttribute('aria-pressed',String(id === documentState?.scene.root.id));
-  renderInspector();
-  if (id) status.textContent = 'Selected '+nodes.get(id)!.name+(hidden.get(id) ? ' · Hidden in SVG' : '');
-  else if (documentState) status.textContent = 'Selection cleared · '+documentState.filename;
+  model.select(ids);
+  if (id) focused = id;
+  for (const selected of model.selection) {
+    let parent = model.parentId(selected);
+    while (parent) { expanded.add(parent); parent = model.parentId(parent); }
+  }
+  renderTree(); stage.select(model.selection); renderInspector(); updateActions();
+  artboardButton.setAttribute('aria-pressed',String(model.selection.length === 1 && model.selection[0] === model.scene.root.id));
+  status.textContent = model.selection.length > 1 ? model.selection.length+' layers selected'
+    : model.selection.length ? 'Selected '+model.nodes.get(model.selection[0]!)!.name : 'Selection cleared.';
   if (focusTree && id) rows.get(id)?.focus({preventScroll:true});
   if (id) rows.get(id)?.scrollIntoView({block:'nearest'});
 }
-
+function layerAction(label: string,kind: 'visibility'|'lock',on: boolean): HTMLButtonElement {
+  const button = make('button','layer-action'); button.type = 'button'; button.tabIndex = -1;
+  button.setAttribute('aria-label',label); button.title = label;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('aria-hidden','true');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d',kind === 'visibility'
+    ? 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0'
+    : on ? 'M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5Z' : 'M8 10V7a4 4 0 0 1 7-2 M5 10h14v11H5Z');
+  svg.append(path);
+  if (kind === 'visibility' && !on) {
+    const slash = document.createElementNS(svg.namespaceURI,'path'); slash.setAttribute('d','M3 3 21 21'); svg.append(slash);
+  }
+  button.append(svg); return button;
+}
 function renderTree(): void {
   const active = document.activeElement?.closest<HTMLElement>('[role="treeitem"]')?.dataset.nodeId;
-  rows.clear();
-  if (!documentState) return;
+  rows.clear(); if (!model) return;
+  const selection = new Set(model.selection);
   function item(node: SceneNode,depth: number): HTMLElement {
     const entry = make('div','tree-item'); entry.setAttribute('role','treeitem');
     entry.dataset.nodeId = node.id; entry.setAttribute('aria-label',node.name);
-    entry.setAttribute('aria-level',String(depth+1)); entry.setAttribute('aria-selected',String(selected === node.id));
+    entry.setAttribute('aria-level',String(depth+1)); entry.setAttribute('aria-selected',String(selection.has(node.id)));
     entry.tabIndex = focused === node.id ? 0 : -1;
-    const row = make('div','tree-row'+(hidden.get(node.id) ? ' tree-hidden' : ''));
+    const row = make('div','tree-row'+(model!.isHidden(node.id) ? ' tree-hidden' : ''));
     row.style.setProperty('--depth',String(depth));
     if (node.kind === 'group' && node.children.length) {
-      const open = expanded.has(node.id);
-      entry.setAttribute('aria-expanded',String(open));
+      const open = expanded.has(node.id); entry.setAttribute('aria-expanded',String(open));
       const disclosure = make('button','tree-disclosure',open ? '▾' : '▸'); disclosure.type = 'button'; disclosure.tabIndex = -1;
       disclosure.setAttribute('aria-label',(open ? 'Collapse ' : 'Expand ')+node.name);
       disclosure.addEventListener('click',event => {
@@ -90,8 +174,19 @@ function renderTree(): void {
       row.append(disclosure);
     } else row.append(make('span','tree-spacer'));
     const icon = make('span','tree-icon '+(node.kind === 'path' ? 'path' : 'group')); icon.setAttribute('aria-hidden','true');
-    row.append(icon,make('span','tree-label',node.name));
-    if (hidden.get(node.id)) { const note = make('span','hidden-tag','hidden'); note.setAttribute('aria-hidden','true'); row.append(note); }
+    const label = make('span','tree-label',node.name); label.title = node.name; row.append(icon,label);
+    if (node.id !== model!.scene.root.id) {
+      const visible = layerAction((node.visible ? 'Hide ' : 'Show ')+node.name,'visibility',node.visible);
+      visible.addEventListener('click',event => {
+        event.stopPropagation(); runCommand(node.visible ? 'Layer hidden.' : 'Layer shown.',doc => doc.setVisible(node.id,!node.visible));
+      });
+      const lock = layerAction((node.locked ? 'Unlock ' : 'Lock ')+node.name,'lock',node.locked);
+      lock.addEventListener('click',event => {
+        event.stopPropagation(); runCommand(node.locked ? 'Layer unlocked.' : 'Layer locked.',doc => doc.setLocked(node.id,!node.locked));
+      });
+      if (model!.isLocked(node.id)) row.classList.add('tree-locked');
+      row.append(visible,lock);
+    }
     entry.append(row); rows.set(node.id,entry);
     if (node.kind === 'group' && expanded.has(node.id)) {
       const children = make('div','tree-children'); children.setAttribute('role','group');
@@ -100,23 +195,19 @@ function renderTree(): void {
     }
     return entry;
   }
-  hierarchy.replaceChildren(item(documentState.scene.root,0));
-  if (!focused || !rows.has(focused)) {
-    focused = documentState.scene.root.id; rows.get(focused)!.tabIndex = 0;
-  }
+  hierarchy.replaceChildren(item(model.scene.root,0));
+  if (!focused || !rows.has(focused)) { focused = model.scene.root.id; rows.get(focused)!.tabIndex = 0; }
   if (active && rows.has(active)) rows.get(active)!.focus({preventScroll:true});
 }
-
 hierarchy.addEventListener('click',event => {
   const row = (event.target as Element).closest<HTMLElement>('[role="treeitem"]');
-  if (row?.dataset.nodeId) selectNode(row.dataset.nodeId,true);
+  if (row?.dataset.nodeId) selectNode(row.dataset.nodeId,event.shiftKey || event.ctrlKey || event.metaKey ? 'toggle' : 'replace',true);
 },{signal});
 hierarchy.addEventListener('keydown',event => {
-  const row = (event.target as Element).closest<HTMLElement>('[role="treeitem"]');
-  const id = row?.dataset.nodeId;
-  if (!id || !nodes.has(id)) return;
-  const node = nodes.get(id)!;
-  const ordered = [...rows.keys()]; const index = ordered.indexOf(id);
+  if (!model || (event.target as Element).closest('button,input')) return;
+  const id = (event.target as Element).closest<HTMLElement>('[role="treeitem"]')?.dataset.nodeId;
+  if (!id || !model.nodes.has(id)) return;
+  const node = model.nodes.get(id)!,ordered = [...rows.keys()],index = ordered.indexOf(id);
   let target: string | undefined;
   switch (event.key) {
     case 'ArrowDown': target = ordered[Math.min(ordered.length-1,index+1)]; break;
@@ -131,13 +222,13 @@ hierarchy.addEventListener('keydown',event => {
       break;
     case 'ArrowLeft':
       if (node.kind === 'group' && expanded.has(id)) { expanded.delete(id); renderTree(); rows.get(id)?.focus({preventScroll:true}); }
-      else target = parents.get(id) ?? undefined;
+      else target = model.parentId(id) ?? undefined;
       break;
     case 'Enter': case ' ': target = id; break;
     default: return;
   }
   event.preventDefault(); event.stopPropagation();
-  if (target) selectNode(target,true);
+  if (target) selectNode(target,event.shiftKey ? 'extend' : 'replace',true);
 },{signal});
 
 function section(title: string): HTMLElement {
@@ -152,72 +243,212 @@ function properties(fields: readonly (readonly [string,string|HTMLElement])[]): 
   return result;
 }
 function paintValue(paint: string|null): HTMLElement {
-  const result = make('span','paint-value'); const swatch = make('span','paint-swatch');
+  const result = make('span','paint-value'),swatch = make('span','paint-swatch');
   if (paint !== null) swatch.style.backgroundColor = paint;
   swatch.setAttribute('aria-hidden','true'); result.append(swatch,make('span','',paint ?? 'None')); return result;
 }
+function around(bounds: SelectionBounds,delta: Affine): Affine {
+  const x = bounds.x+bounds.width/2,y = bounds.y+bounds.height/2;
+  return multiply(multiply(transform(x,y),delta),transform(-x,-y));
+}
+function beginField(input: HTMLInputElement,field: TransformField): void {
+  if (!model || !model.canEditSelection() || stageGesture) return;
+  finishField(); finishNudge();
+  const bounds = stage.selectionBounds(); if (!bounds) return;
+  try {
+    model.beginGesture(field === 'rotation' ? 'Rotate artwork' : field.startsWith('scale') ? 'Scale artwork' : 'Move artwork');
+    fieldGesture = {input,field,bounds,valid:true};
+  } catch (error) { showError(error); }
+}
+function previewField(): void {
+  if (!fieldGesture || !model) return;
+  const {input,field,bounds} = fieldGesture,value = input.valueAsNumber;
+  fieldGesture.valid = input.value.trim() !== '' && Number.isFinite(value) && (!field.startsWith('scale') || value > 0);
+  input.setAttribute('aria-invalid',String(!fieldGesture.valid)); if (!fieldGesture.valid) return;
+  let delta = IDENTITY;
+  if (field === 'x') delta = transform(value-bounds.x,0);
+  else if (field === 'y') delta = transform(0,value-bounds.y);
+  else if (field === 'rotation') delta = around(bounds,transform(0,0,(value%360)*Math.PI/180));
+  else delta = around(bounds,transform(0,0,0,field === 'scale-x' ? value/100 : 1,field === 'scale-y' ? value/100 : 1));
+  try { model.previewTransform(delta); refreshScene(); }
+  catch (error) { model.cancelGesture(); fieldGesture = null; refreshDocument(); showError(error); }
+}
+function finishField(cancel = false): void {
+  if (!fieldGesture || !model) return;
+  const current = fieldGesture; fieldGesture = null;
+  try {
+    if (cancel || !current.valid) model.cancelGesture(); else model.commitGesture();
+    refreshScene(); updateActions(); syncInspectorTransforms();
+    status.textContent = cancel ? 'Transform cancelled.' : current.valid ? 'Transform applied.' : 'Invalid transform cancelled.';
+  } catch (error) { model.cancelGesture(); refreshDocument(); showError(error); }
+}
+function syncInspectorTransforms(): void {
+  if (!model) return;
+  const bounds = stage.selectionBounds();
+  for (const [field,value] of [['x',bounds?.x],['y',bounds?.y],['rotation',0],['scale-x',100],['scale-y',100]] as const) {
+    const input = document.getElementById('edit-'+field) as HTMLInputElement|null;
+    if (input && value !== undefined) { input.value = String(Number(value.toFixed(5))); input.removeAttribute('aria-invalid'); }
+  }
+  if (model.selection.length === 1) {
+    const node = model.nodes.get(model.selection[0]!)!;
+    inspector.querySelectorAll('.matrix-value').forEach((field,index) => {
+      if (field.lastElementChild) field.lastElementChild.textContent = format(node.transform[index]!);
+    });
+  }
+}
+
+function transformInput(field: TransformField,label: string,value: number|undefined,disabled: boolean): HTMLElement {
+  const wrapper = make('label','edit-field',label),input = make('input'); input.type = 'number';
+  input.id = 'edit-'+field; input.setAttribute('aria-label',label);
+  input.value = value === undefined ? '' : String(Number(value.toFixed(5)));
+  if (value === undefined) input.placeholder = 'Not visible';
+  input.step = '1'; if (field.startsWith('scale')) input.min = '0.01'; input.disabled = disabled;
+  input.addEventListener('focus',() => beginField(input,field));
+  input.addEventListener('input',() => { if (!fieldGesture) beginField(input,field); previewField(); });
+  input.addEventListener('blur',() => finishField());
+  input.addEventListener('keydown',event => {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    event.preventDefault(); event.stopPropagation(); finishField(event.key === 'Escape'); document.getElementById('stage')?.focus();
+  });
+  wrapper.append(input); return wrapper;
+}
 function renderInspector(): void {
-  if (!selected || !documentState) {
-    const empty = make('div','inspector-empty'); const heading = make('h3','','Nothing selected'); heading.id = 'selection-name';
-    empty.append(make('div','selection-symbol'),heading,make('p','','Select artwork on the canvas or in the layer hierarchy to inspect it.'));
+  if (!model || !model.selection.length) {
+    const empty = make('div','inspector-empty'),heading = make('h3','','Nothing selected'); heading.id = 'selection-name';
+    empty.append(make('div','selection-symbol'),heading,make('p','','Select artwork or layers. Shift / Ctrl / Cmd-click adds to the selection.'));
     inspector.replaceChildren(empty); return;
   }
-  const node = nodes.get(selected)!; const artboard = node.id === documentState.scene.root.id;
-  const identity = make('section','inspector-section'); const heading = make('div','selection-heading');
-  const name = make('h3','',node.name); name.id = 'selection-name';
-  heading.append(name,make('span','node-kind',artboard ? 'Artboard' : node.kind === 'group' ? 'Group' : node.sourceKind));
-  identity.append(heading,make('p','selection-note',hidden.get(node.id) ? 'Hidden by the SVG or an ancestor.' : 'Selected in this local document.'));
-  const position = section(artboard ? 'Artboard' : 'Bounds in artboard');
-  const bounds = stage.selectionBounds();
-  if (artboard) position.append(properties([['Width',format(documentState.scene.width)],['Height',format(documentState.scene.height)],['Scaling',documentState.scene.preserveAspectRatio]]));
-  else if (bounds) position.append(properties([['X',format(bounds.x)],['Y',format(bounds.y)],['Width',format(bounds.width)],['Height',format(bounds.height)]]));
-  else position.append(make('p','selection-note','No visible bounds for this item.'));
-  const transform = section('Local transform'); const grid = make('div','matrix-grid');
+  const selected = model.selection,node = model.nodes.get(selected[0]!)!,single = selected.length === 1;
+  const artboard = single && node.id === model.scene.root.id,editable = model.canEditSelection();
+  const identity = make('section','inspector-section'),heading = make('div','selection-heading');
+  const name = make('h3','',single ? node.name : selected.length+' layers selected'); name.id = 'selection-name';
+  heading.append(name,make('span','node-kind',artboard ? 'Artboard' : single ? node.kind === 'group' ? 'Group' : node.sourceKind : 'Multiple'));
+  identity.append(heading);
+  if (single) {
+    const label = make('label','edit-field','Layer name'),rename = make('input'); rename.type = 'text'; rename.id = 'rename-node';
+    rename.value = node.name; rename.setAttribute('aria-label','Layer name'); rename.disabled = !editable;
+    const commit = () => {
+      if (!model || rename.value === model.nodes.get(node.id)?.name) return;
+      try {
+        if (!model.rename(node.id,rename.value)) return;
+        const updated = model.nodes.get(node.id)!;
+        name.textContent = updated.name; rename.value = updated.name;
+        const row = rows.get(node.id); row?.setAttribute('aria-label',updated.name);
+        const label = row?.querySelector<HTMLElement>(':scope > .tree-row .tree-label');
+        if (label) { label.textContent = updated.name; label.title = updated.name; }
+        const buttons = row?.querySelectorAll<HTMLButtonElement>(':scope > .tree-row button');
+        buttons?.forEach(button => {
+          const previous = button.getAttribute('aria-label')!;
+          const prefix = previous.slice(0,previous.indexOf(' ')+1);
+          button.setAttribute('aria-label',prefix+updated.name); button.title = prefix+updated.name;
+        });
+        updateActions(); status.textContent = 'Layer renamed.';
+      } catch (error) { rename.value = model.nodes.get(node.id)!.name; showError(error); }
+    };
+    rename.addEventListener('change',commit);
+    rename.addEventListener('keydown',event => {
+      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); commit(); document.getElementById('stage')?.focus(); }
+      else if (event.key === 'Escape') { event.stopPropagation(); rename.value = model!.nodes.get(node.id)!.name; rename.blur(); }
+    });
+    label.append(rename); identity.append(label);
+  }
+  identity.append(make('p','selection-note',editable ? 'Edit the selection in artboard coordinates.'
+    : artboard ? 'Artboard context; select artwork to edit.' : 'Hidden or locked content is protected. Use the layer controls to show or unlock it.'));
+  const placement = section(artboard ? 'Artboard' : 'Transform selection'),bounds = stage.selectionBounds();
+  if (artboard) placement.append(properties([['Width',format(model.scene.width)],['Height',format(model.scene.height)],['Scaling',model.scene.preserveAspectRatio]]));
+  else {
+    const grid = make('div','edit-grid'),disabled = !editable || bounds === null;
+    grid.append(transformInput('x','X position',bounds?.x,disabled),transformInput('y','Y position',bounds?.y,disabled),
+      transformInput('rotation','Rotate by degrees',0,disabled),transformInput('scale-x','Scale X percent',100,disabled),
+      transformInput('scale-y','Scale Y percent',100,disabled));
+    placement.append(grid,make('p','selection-note',bounds
+      ? 'Rotation and scale use the selection center. Enter / blur applies; Escape cancels.'
+      : 'Show this artwork to obtain stage bounds. Hidden artwork is not editable.'));
+  }
+  if (!single) { inspector.replaceChildren(identity,placement); return; }
+  const matrix = section('Local matrix'),grid = make('div','matrix-grid');
   for (const [index,label] of ['a','b','c','d','x','y'].entries()) {
     const field = make('div','matrix-value'); field.append(make('span','',label),make('span','',format(node.transform[index]!))); grid.append(field);
   }
-  transform.append(grid);
+  matrix.append(grid);
   const appearance = section('Appearance'); appearance.append(properties([
     ['Fill',paintValue(node.paint.fill)],['Fill rule',node.paint.fillRule],['Fill opacity',format(node.paint.fillOpacity*100)+'%'],
-    ['Stroke',paintValue(node.paint.stroke)],['Stroke width',format(node.paint.strokeWidth)],
-    ['Opacity',format(node.opacity*100)+'%'],['Visibility',hidden.get(node.id) ? 'Hidden' : 'Shown'],
-    ['Local clip',node.clipPath === null ? 'None' : documentState.scene.clipPaths.find(clip => clip.id === node.clipPath)!.sourceId],
+    ['Stroke',paintValue(node.paint.stroke)],['Stroke width',format(node.paint.strokeWidth)],['Opacity',format(node.opacity*100)+'%'],
+    ['Visibility',model.isHidden(node.id) ? 'Hidden' : 'Shown'],['Lock',model.isLocked(node.id) ? 'Locked' : 'Unlocked'],
+    ['Local clip',node.clipPath === null ? 'None' : model.scene.clipPaths.find(clip => clip.id === node.clipPath)!.sourceId],
   ]));
-  if (node.paint.stroke !== null) appearance.append(properties([
-    ['Line cap',node.paint.lineCap],['Line join',node.paint.lineJoin],['Dashes',node.paint.dashArray.length ? node.paint.dashArray.map(format).join(', ') : 'None'],
-  ]));
-  const source = section('Source details'); source.append(properties([
-    ['Source ID',node.sourceId || 'None'],['Scene ID',node.id],
-    [node.kind === 'path' ? 'Commands' : 'Children',String(node.kind === 'path' ? node.commands.length : node.children.length)],
-  ]));
-  inspector.replaceChildren(identity,position,transform,appearance,source);
+  const source = section('Source details'); source.append(properties([['Source ID',node.sourceId || 'None'],['Scene ID',node.id],
+    [node.kind === 'path' ? 'Commands' : 'Children',String(node.kind === 'path' ? node.commands.length : node.children.length)]]));
+  inspector.replaceChildren(identity,placement,matrix,appearance,source);
 }
-
+function finishNudge(cancel = false): void {
+  if (!nudge || !model) return; nudge = null;
+  if (cancel) model.cancelGesture(); else model.commitGesture(); refreshDocument();
+}
 function setTool(value: EditorTool): void {
-  stage.setTool(value);
-  element('tool-select').setAttribute('aria-pressed',String(value === 'select'));
-  element('tool-pan').setAttribute('aria-pressed',String(value === 'pan'));
-  element('tool-hint').textContent = value === 'select' ? 'Select · Click artwork or a layer' : 'Hand · Drag to move the view';
+  if (stageGesture) return;
+  finishField(); finishNudge(); activeTool = value; stage.setTool(value);
+  for (const tool of ['select','pan','rotate','scale']) element('tool-'+tool).setAttribute('aria-pressed',String(value === tool));
+  element('tool-hint').textContent = value === 'pan' ? 'Hand · Drag to pan without editing'
+    : value === 'rotate' ? 'Rotate · Drag selection or rotation handle' : value === 'scale' ? 'Scale · Drag selection or corner handle'
+      : 'Select / move · Shift / Ctrl / Cmd-click adds layers';
 }
-element('tool-select').addEventListener('click',() => setTool('select'),{signal});
-element('tool-pan').addEventListener('click',() => setTool('pan'),{signal});
+for (const tool of ['select','pan','rotate','scale'] as const) element('tool-'+tool).addEventListener('click',() => setTool(tool),{signal});
 element('zoom-fit').addEventListener('click',() => stage.fit(),{signal});
 element('zoom-in').addEventListener('click',() => stage.zoomBy(1.25),{signal});
 element('zoom-out').addEventListener('click',() => stage.zoomBy(0.8),{signal});
-artboardButton.addEventListener('click',() => { if (documentState) selectNode(documentState.scene.root.id); },{signal});
+artboardButton.addEventListener('click',() => { if (model) selectNode(model.scene.root.id); },{signal});
+for (const [id,label,command] of [
+  ['undo','Undo.',(doc:ArtworkDocument) => doc.undo()],['redo','Redo.',(doc:ArtworkDocument) => doc.redo()],
+  ['duplicate','Artwork duplicated.',(doc:ArtworkDocument) => doc.duplicate()],['delete','Artwork deleted.',(doc:ArtworkDocument) => doc.remove()],
+  ['group','Layers grouped.',(doc:ArtworkDocument) => doc.group()],['ungroup','Layers ungrouped.',(doc:ArtworkDocument) => doc.ungroup()],
+  ['bring-forward','Brought forward.',(doc:ArtworkDocument) => doc.reorder('forward')],
+  ['send-backward','Sent backward.',(doc:ArtworkDocument) => doc.reorder('backward')],
+] as const) element(id).addEventListener('click',() => runCommand(label,command),{signal});
 window.addEventListener('keydown',event => {
-  if (event.ctrlKey || event.metaKey || event.altKey || reportDialog.open) return;
+  if (event.defaultPrevented || reportDialog.open) return;
   const target = event.target as Element;
   if (target.closest('input,textarea,select,[contenteditable="true"]')) return;
-  switch (event.key.toLowerCase()) {
+  const key = event.key.toLowerCase(),modifier = event.ctrlKey || event.metaKey;
+  if (stageGesture) return;
+  if (modifier && !event.altKey) {
+    if (key === 'z') runCommand(event.shiftKey ? 'Redo.' : 'Undo.',doc => event.shiftKey ? doc.redo() : doc.undo());
+    else if (key === 'y') runCommand('Redo.',doc => doc.redo());
+    else if (key === 'd') runCommand('Artwork duplicated.',doc => doc.duplicate());
+    else if (key === 'g') runCommand(event.shiftKey ? 'Layers ungrouped.' : 'Layers grouped.',doc => event.shiftKey ? doc.ungroup() : doc.group());
+    else if (key === ']' || key === '[') runCommand('Layers reordered.',doc => doc.reorder(key === ']' ? event.shiftKey ? 'front' : 'forward' : event.shiftKey ? 'back' : 'backward'));
+    else return;
+    event.preventDefault(); return;
+  }
+  if (modifier || event.altKey) return;
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) && !target.closest('#hierarchy')) {
+    if (!model || !model.canEditSelection()) return;
+    event.preventDefault();
+    try {
+      if (!nudge) { model.beginGesture('Nudge artwork'); nudge = {x:0,y:0,keys:new Set()}; }
+      nudge.keys.add(event.key);
+      const step = event.shiftKey ? 10 : 1;
+      nudge.x += event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+      nudge.y += event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+      model.previewTransform(transform(nudge.x,nudge.y)); refreshScene();
+    } catch (error) { finishNudge(true); showError(error); }
+    return;
+  }
+  switch (key) {
     case 'v': setTool('select'); break;
     case 'h': setTool('pan'); break;
-    case 'f': if (documentState) stage.fit(); break;
-    case 'escape': selectNode(null); break;
+    case 'r': setTool('rotate'); break;
+    case 's': setTool('scale'); break;
+    case 'f': if (model) stage.fit(); break;
+    case 'escape': if (nudge) finishNudge(true); else selectNode(null); break;
+    case 'delete': case 'backspace': runCommand('Artwork deleted.',doc => doc.remove()); break;
+    case 'f2': { const rename = document.getElementById('rename-node') as HTMLInputElement|null; rename?.focus(); rename?.select(); break; }
     default: return;
   }
   event.preventDefault();
 },{signal});
+window.addEventListener('keyup',event => { if (nudge) { nudge.keys.delete(event.key); if (!nudge.keys.size) finishNudge(); } },{signal});
+window.addEventListener('blur',() => finishNudge(),{signal});
 
 function showReport(): void {
   element('report-title').textContent = lastReport.some(issue => issue.severity === 'error') ? 'Import blocked' : 'Import notes';
@@ -225,8 +456,7 @@ function showReport(): void {
   const list = element('report-list'); list.replaceChildren();
   for (const issue of lastReport) {
     const item = make('li','report-issue '+issue.severity);
-    item.append(make('h3','',issue.message),make('code','',issue.location+' · '+issue.code),make('p','',issue.suggestion));
-    list.append(item);
+    item.append(make('h3','',issue.message),make('code','',issue.location+' · '+issue.code),make('p','',issue.suggestion)); list.append(item);
   }
   if (!reportDialog.open) reportDialog.showModal();
 }
@@ -235,47 +465,38 @@ element('close-report').addEventListener('click',() => reportDialog.close(),{sig
 importButton.addEventListener('click',() => fileInput.click(),{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
-  importButton.disabled = true; status.textContent = 'Reading '+file.name+'…';
-  reportFilename = file.name;
+  finishField(); finishNudge();
+  importButton.disabled = true; status.textContent = 'Reading '+file.name+'…'; reportFilename = file.name;
   try {
     if (file.size > 8_000_000) throw new Error('File exceeds the 8 MB read limit; reduce it to at most 2,000,000 SVG source characters.');
     const result = importSvg(await file.text());
     lastReport = result.report; reportButton.hidden = result.report.length === 0;
     if (result.status === 'blocked') {
-      status.textContent = 'Import blocked'+(documentState ? ' · Previous artwork preserved.' : ' · Fix the source and retry.');
-      showReport(); return;
+      status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
-    documentState = {scene:result.scene,originalSource:result.originalSource,filename:file.name};
-    nodes.clear(); parents.clear(); hidden.clear(); expanded.clear();
-    function index(node: SceneNode,parent: string|null,ancestorHidden: boolean,depth: number): void {
-      nodes.set(node.id,node); parents.set(node.id,parent); hidden.set(node.id,ancestorHidden || !node.visible);
-      if (node.kind === 'group') {
-        if (depth < 2) expanded.add(node.id);
-        for (const child of node.children) index(child,node.id,ancestorHidden || !node.visible,depth+1);
-      }
+    const next = new ArtworkDocument(result.scene);
+    stage.setScene(result.scene);
+    model = next; documentState = {originalSource:result.originalSource,filename:file.name};
+    expanded.clear();
+    function expandInitial(node: SceneNode,depth: number): void {
+      if (node.kind === 'group') { if (depth < 2) expanded.add(node.id); for (const child of node.children) expandInitial(child,depth+1); }
     }
-    index(result.scene.root,null,false,0);
-    selected = null; focused = result.scene.root.id;
-    stage.setScene(result.scene); stage.select(null);
-    renderTree(); renderInspector();
+    expandInitial(result.scene.root,0); focused = result.scene.root.id;
+    stage.select([]); renderTree(); renderInspector(); updateActions();
     const name = result.scene.title || file.name.replace(/\.svg$/i,'');
-    element('document-name').textContent = file.name;
-    document.title = file.name+' · Riglf';
-    element('stage-name').textContent = name;
-    element('layer-count').textContent = String(nodes.size);
-    element('empty-stage').hidden = true;
-    element('artboard-size').textContent = format(result.scene.width)+' × '+format(result.scene.height)+' · SVG';
+    element('document-name').textContent = file.name; document.title = file.name+' · Riglf';
+    element('stage-name').textContent = name; element('layer-count').textContent = String(model.nodes.size);
+    element('empty-stage').hidden = true; element('artboard-size').textContent = format(result.scene.width)+' × '+format(result.scene.height)+' · SVG';
     const labels = make('span'); labels.append(make('strong','',name),make('small','',format(result.scene.width)+' × '+format(result.scene.height)));
     const icon = make('span','artboard-icon'); icon.setAttribute('aria-hidden','true');
     artboardButton.replaceChildren(icon,labels); artboardButton.disabled = false; artboardButton.setAttribute('aria-pressed','false');
     for (const id of ['zoom-fit','zoom-in','zoom-out']) element<HTMLButtonElement>(id).disabled = false;
-    status.textContent = 'Imported '+file.name+' · '+nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
+    status.textContent = 'Imported '+file.name+' · '+model.nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
   } catch (error) {
-    lastReport = [{severity:'error',code:'read-error',location:file.name,
-      message:error instanceof Error ? error.message : String(error),suggestion:'Check the file, correct the source, then import it again.'}];
-    reportButton.hidden = false;
-    status.textContent = 'Import failed'+(documentState ? ' · Previous artwork preserved.' : '.');
-    showReport();
+    lastReport = [{severity:'error',code:'read-error',location:file.name,message:error instanceof Error ? error.message : String(error),
+      suggestion:'Check the file, correct the source, then import it again.'}];
+    reportButton.hidden = false; status.textContent = 'Import failed'+(model ? ' · Previous artwork preserved.' : '.'); showReport();
   } finally { fileInput.value = ''; importButton.disabled = false; }
 },{signal});
+updateActions();
 window.addEventListener('pagehide',() => { abort.abort(); removeResizers(); stage.destroy(); },{once:true});

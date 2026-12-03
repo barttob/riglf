@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="128 144 976 976" fill="none" role="img" aria-labelledby="title">
+  <title id="title">Rigleaf leaf logo</title>
+  <path id="leaf" fill="#00B52C" d="M1000 214C1020 207 1034 220 1033 247C1031 401 1014 535 960 650C902 774 804 867 674 926C562 978 445 978 363 959C331 952 307 982 282 1035C268 1064 247 1068 222 1056C197 1045 192 1027 203 1004L255 905C267 883 266 873 259 851C222 740 232 659 278 575C337 468 446 377 566 331C680 286 786 301 879 278C928 266 966 240 989 220C993 217 996 215 1000 214Z"/>
+  <path id="vein" stroke="white" stroke-width="32" d="M294 1000C303 925 331 872 371 820C442 722 516 678 605 633C714 582 780 552 843 441"/>
+  <g id="control-points" fill="#00B52C" stroke="white" stroke-width="32">
+    <circle id="control-1" cx="371" cy="820" r="47"/>
+    <circle id="control-2" cx="605" cy="633" r="47"/>
+    <circle id="control-3" cx="843" cy="441" r="47"/>
+  </g>
+</svg>

@@ -178,7 +178,6 @@ test('workspace imports safely, selects artwork, navigates the tree, and control
     assert.match(inspectorText, /transform/i);
     assert.equal(await page.locator('#inspector-panel .paint-swatch').first().evaluate(element => getComputedStyle(element).backgroundColor),
       'rgb(90, 180, 172)', 'Inspector swatch reflects the selected fill');
-    assert.equal(await page.locator('#inspector-panel input:not([readonly]):not([disabled]), #inspector-panel textarea:not([readonly]):not([disabled]), #inspector-panel select:not([disabled]), #inspector-panel [contenteditable="true"]').count(), 0, 'Inspector properties are read-only');
 
     const ellipseId = await ellipse.getAttribute('data-node-id');
     const ellipsePath = page.locator(`#stage path[data-node-id="${ellipseId}"]`);
@@ -190,6 +189,12 @@ test('workspace imports safely, selects artwork, navigates the tree, and control
     }
     const polygon = tree.getByRole('treeitem', {name: 'polygon', exact: true});
     await polygon.click({modifiers: ['Control']});
+    await page.waitForFunction(() =>
+      document.querySelectorAll('#hierarchy [role="treeitem"][aria-selected="true"]').length === 2 &&
+      document.getElementById('selection-name')?.textContent?.trim() === '2 layers selected');
+    assert.equal(await ellipse.getAttribute('aria-selected'), 'true');
+    assert.equal(await polygon.getAttribute('aria-selected'), 'true');
+    await polygon.click();
     await selected(page, polygon, 'polygon');
 
     // Keyboard focus follows visible tree rows; left/right collapse and expand groups.
@@ -455,7 +460,7 @@ test('layered tuning fork imports with native clipping, safe definitions, and cl
             }],
             root: {
               id: 'node-0', sourceId: null, name: 'Root', kind: 'group', children: [],
-              transform: [1, 0, 0, 1, 0, 0], opacity: 1, visible: true, clipPath: 'clip-0',
+              transform: [1, 0, 0, 1, 0, 0], opacity: 1, visible: true, locked: false, clipPath: 'clip-0',
               paint: {
                 fill: '#000000', stroke: null, fillRule: 'nonzero', fillOpacity: 1, strokeOpacity: 1,
                 strokeWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 4, dashArray: [], dashOffset: 0,
@@ -467,12 +472,12 @@ test('layered tuning fork imports with native clipping, safe definitions, and cl
             host.style.cssText = 'width:300px;height:200px';
             document.body.append(host);
           }
-          const options = {onSelect: () => {}, onCameraChange: () => {}};
+          const options = {onSelect: () => {}, onCameraChange: () => {}, onTransform: () => true};
           const stages = hosts.map(host => new ArtworkStage(host, options));
           try {
             for (const stage of stages) stage.setScene(scene);
             const ids = [...document.querySelectorAll('clipPath')].map(clip => clip.id);
-            stages[0]!.select('node-0');
+            stages[0]!.select(['node-0']);
             const retained = hosts[0]!.innerHTML;
             let rejected = false;
             try {

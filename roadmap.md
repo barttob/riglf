@@ -4,7 +4,7 @@
 
 To start, prompt **“Implement roadmap step 01 only.”** After each step, stop at its exit check, report what was verified and any limitations, and wait for the next prompt. A later step is not permission to start it early. Steps are ordered by dependency; the feasibility gate must pass before editor work starts.
 
-**Steps 01–04 implemented:** numerical math, a deformation feasibility page, safe SVG import, and the desktop workspace with selection/navigation are available. See `README.md` for commands, contracts, support limits, and checks. Step 05 and later remain unimplemented.
+**Steps 01–05 implemented:** numerical math, deformation feasibility, safe SVG import, desktop workspace, and artwork edits/history are available. See `README.md` for commands, coordinate/scene contracts, protection rules, support limits, and checks. Step 06 and later remain unimplemented.
 
 ## Gate A — Prove deformation and bake compatibility
 

@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–04 are implemented:** numerical rigging math, a shared-contour WebGL/SVG feasibility page, safe SVG import, and a desktop workspace for inspection and navigation. Artwork editing, rig authoring, timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–05 are implemented:** numerical rigging math, a shared-contour deformation proof, safe SVG import, and a desktop artwork editor with multi-selection and undo/redo. Rig authoring, timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,9 +12,9 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, and import-geometry tests using Node's built-in runner. `npm run test:browser` runs the proof, importer, and editor Chromium checks. `npm run test:import` checks only types/import behavior; `npm run test:editor` checks types and the actual editor workflow. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` runs math, geometry, SVG serialization, importer geometry, and artwork command/history tests. `npm run test:browser` runs proof, importer, workspace, and editing checks. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types, pure editing commands, and both actual editor workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
-## Desktop workspace (step 04)
+## Desktop workspace and artwork edits (steps 04–05)
 
 ```sh
 npm run dev
@@ -22,16 +22,27 @@ npm run dev
 
 Open `http://127.0.0.1:4174/editor/`, click **Import SVG**, and choose a supported file such as `fixtures/import-primitives.svg`. The page starts empty; there is no hardcoded imported artwork. One local SVG/artboard is active at a time; a successful import replaces it, while blocked imports show actionable diagnostics and preserve the previous artwork, selection, and view.
 
-- Select a layer or painted path to synchronize the hierarchy, stage outline, and **read-only** inspector. Group disclosure buttons and tree arrow keys navigate the hierarchy; stage selection opens collapsed ancestors. The artboard card selects the root and displays its dimensions.
-- Wheel zoom anchors at the pointer; +/− zoom at the viewport center. **F** or **Fit** fits the artboard. **H** selects Hand and **V** selects Select; Hand drag, middle-drag, or Space-drag pans. **Escape** clears selection. Tree arrows/Home/End/Enter/Space navigate and select; these are single-selection controls, not artwork edits.
+- Select a layer or painted path to synchronize the hierarchy, outline, and inspector. Shift/Ctrl/Cmd-click toggles multi-selection; tree Shift+arrows extends it. Group disclosure buttons and tree arrows navigate; stage selection opens ancestors. The artboard card selects context, not editable artwork.
+- **V** selects Select/Move; drag artwork to translate it. **R** selects Rotate and **S** Scale. Rotation/corner handles also perform real pivot transforms. The inspector edits artboard-space X/Y, rotation by degrees, and independent positive X/Y scale percentages. Rotation/scale pivot around the initial selection center. Numeric fields preview while focused; Enter or blur commits, Escape cancels. Selecting a parent and its child transforms the parent only, never twice.
+- Wheel zoom anchors at the pointer; +/− zoom at the viewport center. **F** or **Fit** fits the artboard. **H**, middle-drag, or Space-drag pans without editing. Escape clears idle selection; tree arrows/Home/End/Enter/Space navigate and select.
 - Drag either panel separator, or focus it and use Left/Right (Shift for a larger step), Home, or End. Resize limits retain a useful canvas. Zoom ranges from 1% to 1600%.
-- Imported data stays in memory. Reloading discards this session; no save or autosave is implied. Hidden SVG items remain inspectable in the hierarchy but cannot be hit on the stage.
+- Imported data and edits stay in memory. Reloading discards them; no save or autosave is implied. A successful new import starts a fresh document/history; blocked imports preserve the current document. Hidden/locked items remain inspectable in the hierarchy but cannot be hit or edited on the stage.
 
-The editor uses plain TypeScript DOM modules with no framework dependency. `src/editor/main.ts` owns document/selection/tree state; `stage.ts` safely creates SVG elements from normalized paths and paint, with camera/selection separate from artwork; `panels.ts` owns editor-only layout. Imported source is never inserted as markup. SVG is used here to inspect imported curves/strokes; the separate weighted-deformation proof still defines the future shared runtime/baking representation.
+The editor uses plain TypeScript DOM modules with no framework dependency. `src/editor/document.ts` owns immutable scene edits, selection, and bounded history; `main.ts` coordinates controls/tree state; `stage.ts` safely renders normalized artwork with camera and capture-preserving edit refresh; `panels.ts` owns editor-only layout. Imported source remains unchanged and separate. SVG is used here for authoring; the deformation proof still defines future shared runtime/baking geometry.
 
 `editor/theme.css` centralizes the provisional dark palette, typography, spacing, radii, icon size, and panel dimensions/limits. `editor/workspace.css` lays out the shell. Desktop authoring starts at 900px wide; no mobile-authoring support is claimed. No nonfunctional edit, rig, timeline, or export controls are shown.
 
-Focused acceptance: `npm run test:editor` imports real fixtures through the file input, selects from both surfaces, exercises tree keys, anchored zoom, pan, fit, both panel resizers, blocked-import retention/recovery, and visible selection of a horizontal stroked path.
+### Layer commands and history
+
+The toolbar provides Duplicate, Delete, Group/Ungroup, Bring forward, Send backward, Undo, and Redo. Rename the selected layer in the inspector (**F2** focuses it); names are plain text. Per-layer eye and lock controls explicitly hide/show or lock/unlock, including recovery of hidden/locked layers. Operations on protected selections reject atomically; a locked descendant also protects a selected group from transform/structural changes.
+
+Grouping wraps selected **siblings** under a neutral group at the first selected position, preserving selected and remaining sibling order. Cross-parent grouping is rejected rather than dropping inherited clipping/compositing. Ungroup composes child transforms, but rejects groups with opacity other than 1 or a local clip, where flattening would change appearance. Duplicates retain local geometry/paint/clip references and receive fresh subtree IDs; they initially overlay their source. Later children are in front; reorder controls operate within each selected parent.
+
+History keeps the latest 100 commands, restoring both scene and selection. One pointer drag, focused numeric-field edit, or held-arrow nudge is one entry. Exact no-ops, camera navigation, and selection changes do not create entries or discard redo. Escape/pointer cancellation rolls back previews. A new committed edit clears redo; fresh IDs are not reused across undo branches.
+
+Shortcuts (Ctrl or Cmd): **Z** undo, **Shift+Z/Y** redo, **D** duplicate, **G** group, **Shift+G** ungroup, **] / [** forward/backward (add Shift for front/back). **Delete/Backspace** deletes. Stage arrow keys nudge by 1 artboard unit, Shift by 10. Text/number inputs retain their normal text shortcuts while editing.
+
+Focused acceptance: `npm run test:editor` covers numerical nested-space transforms and command invariants, then real multi-selection, fields/drags/handles, all layer actions, visibility/locking, undo/redo grouping, navigation, blocked imports, and static clipping.
 
 ## Separate deformation proof
 
