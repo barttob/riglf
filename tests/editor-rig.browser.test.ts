@@ -145,6 +145,14 @@ test('length, parenting, safe names, subtree deletion and cancelled drafts share
     await page.locator('#undo').click(); await waitBones(page,3);
     assert.ok((await boneIds(page)).includes(child)); assert.ok((await boneIds(page)).includes(detached));
     await page.locator('#redo').click(); await waitBones(page,1);
+    await choose(page,root);
+    const beforeHiddenDelete = await page.locator('#undo').getAttribute('title');
+    await page.locator('#toggle-skeleton').click();
+    await page.keyboard.press('Delete');
+    assert.deepEqual(await boneIds(page),[root],'A hidden skeleton protects the selected bone from keyboard deletion');
+    assert.equal(await page.locator('#undo').getAttribute('title'),beforeHiddenDelete);
+    assert.equal(await page.locator('#status').innerText(),'Show the skeleton to edit bones.');
+    await page.locator('#toggle-skeleton').click();
     await page.locator('#new-root-bone').click();
     const history = await page.locator('#undo').getAttribute('title');
     await draw(page,{x:30,y:20},{x:70,y:20},true);

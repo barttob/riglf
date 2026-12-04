@@ -5,6 +5,7 @@ import type { RigMode, RigSelection } from '../rig/authoring.ts';
 import { RigControls } from './rig-controls.ts';
 import { BindingControls } from './binding-controls.ts';
 import { WeightControls } from './weight-controls.ts';
+import { MAX_WEIGHT_STROKE_POINTS } from '../rig/weight-edit.ts';
 import { IDENTITY, multiply, transform } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import { ArtworkDocument } from './document.ts';
@@ -106,7 +107,9 @@ const stage = new ArtworkStage(element('stage-host'),{
       if (phase === 'cancel') model.cancelGesture();
       else model.commitGesture();
       weightGesture = false; refreshDocument();
-      status.textContent = phase === 'cancel' ? 'Weight stroke cancelled.' : 'Weight stroke committed.';
+      status.textContent = phase === 'cancel' ? 'Weight stroke cancelled.'
+        : points.length >= MAX_WEIGHT_STROKE_POINTS ? `Stroke reached the ${format(MAX_WEIGHT_STROKE_POINTS)}-sample limit and was committed; start a new stroke to continue.`
+          : 'Weight stroke committed.';
       return true;
     } catch (error) {
       if (weightGesture) { model.cancelGesture(); weightGesture = false; refreshDocument(); }
@@ -179,6 +182,8 @@ function refreshScene(): void {
 }
 function refreshDocument(): void {
   if (!model) return;
+  // Undo, detach, path deletion or bone deletion can remove the last weighted target under the Weights tool.
+  if (activeTool === 'weights' && !model.weightedBindings.size && !stageGesture && !boneGesture && !weightGesture) setTool('select');
   for (const id of model.selection) {
     let parent = model.parentId(id);
     while (parent) { expanded.add(parent); parent = model.parentId(parent); }
@@ -602,7 +607,10 @@ window.addEventListener('keydown',event => {
     case 'f': if (model) stage.fit(); break;
     case 'escape': if (nudge) finishNudge(true); else selectNode(null); break;
     case 'delete': case 'backspace':
-      if (model?.rigSelection) runCommand('Bone subtree deleted.',doc => doc.deleteBone(doc.rigSelection!.id));
+      if (model?.rigSelection) {
+        if (rigVisible) runCommand('Bone subtree deleted.',doc => doc.deleteBone(doc.rigSelection!.id));
+        else status.textContent = 'Show the skeleton to edit bones.';
+      }
       else runCommand('Artwork deleted.',doc => doc.remove());
       break;
     case 'f2': { const rename = document.getElementById(model?.rigSelection ? 'bone-name' : 'rename-node') as HTMLInputElement|null; rename?.focus(); rename?.select(); break; }

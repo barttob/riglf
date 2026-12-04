@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ArtworkDocument } from '../src/editor/document.ts';
-import { IDENTITY, multiply, transform, transformPoint } from '../src/math/affine.ts';
+import { IDENTITY, inverse, multiply, transform, transformPoint } from '../src/math/affine.ts';
 import type { Affine, Point } from '../src/math/affine.ts';
 import { evaluateRig } from '../src/rig/authoring.ts';
 import type { RigMode, RigState } from '../src/rig/authoring.ts';
@@ -75,6 +75,22 @@ function near(actual: readonly Point[], expected: readonly Point[]): void {
 }
 function authoredWorld(doc: ArtworkDocument, id = 'a'): Affine {
   return evaluateRigid(doc.scene, doc.rig, doc.bindings, 'setup').world(id);
+}
+/** Pose skinning recomputed from current rest/pose worlds, ignoring the stored inverse binds. */
+function independentPose(doc: ArtworkDocument, id = 'a'): readonly Point[] {
+  const binding = doc.weightedBindings.get(id)!;
+  const rest = new Map(evaluateRig(doc.rig, 'setup').map(bone => [bone.id, bone.world]));
+  const posed = new Map(evaluateRig(doc.rig, 'pose').map(bone => [bone.id, bone.world]));
+  const palette = binding.boneIds.map(bone => multiply(posed.get(bone)!, inverse(rest.get(bone)!)));
+  return binding.parts.flatMap(part => part.contours.flatMap(contour => contour.map(sample => {
+    let x = 0, y = 0;
+    for (const influence of sample.influences) {
+      const point = transformPoint(palette[influence.bone]!, sample.point);
+      x += point.x * influence.weight;
+      y += point.y * influence.weight;
+    }
+    return { x, y };
+  })));
 }
 function capture(doc: ArtworkDocument): CapturedDocument {
   return { scene: doc.scene, rig: doc.rig, bindings: doc.bindings, weighted: doc.weightedBindings,
@@ -182,6 +198,39 @@ test('every rest-edit transaction preserves weighted Setup points and authored w
     assert.equal(doc.weightedBindings, after.weighted);
     near(points(doc), expected);
   }
+});
+
+test('rest rebinds refresh inverse binds so pose skinning matches independent LBS and reset reproduces Setup', () => {
+  const doc = new ArtworkDocument(scene());
+  const [first, child] = chain(doc);
+  doc.createBone(null, { x: 100, y: 20 }, { x: 130, y: 30 });
+  const other = doc.rigSelection!.id;
+  bind(doc);
+  const setup = points(doc, 'a', 'setup');
+  doc.setMode('pose');
+  doc.setBoneLocal(first, transform(0, 0, 0.3));
+  doc.setBoneLocal(child, transform(40, 0, Math.PI / 3));
+  doc.setBoneLocal(other, transform(100, 20, -0.4));
+  near(points(doc, 'a', 'pose'), independentPose(doc));
+  doc.setMode('setup');
+  const edits = [
+    ['root length', () => doc.setBoneLength(first, 65)],
+    ['child rest rotation', () => doc.setBoneLocal(child, transform(65, 0, 0.5))],
+    ['reparent', () => doc.reparentBone(child, other)],
+    ['deletion with surviving bones', () => doc.deleteBone(first)],
+  ] as const;
+  for (const [label, edit] of edits) {
+    assert.equal(edit(), true, label);
+    near(points(doc, 'a', 'setup'), setup);
+    const posed = points(doc, 'a', 'pose');
+    near(posed, independentPose(doc));
+    assert.ok(posed.some((point, index) => Math.hypot(point.x - setup[index]!.x, point.y - setup[index]!.y) > 1e-3), `${label}: pose deforms`);
+  }
+  assert.deepEqual(doc.rig.bones.map(bone => bone.id).sort(), [child, other].sort());
+  doc.setMode('pose');
+  assert.equal(doc.resetPose(), true);
+  near(points(doc, 'a', 'pose'), setup);
+  near(independentPose(doc), setup);
 });
 
 test('rest and pose gestures rebase from their baseline, cancel and return-to-start preserve redo', () => {

@@ -3,7 +3,7 @@ import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../m
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
 import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
-import type { WeightBrush, WeightVertex } from '../rig/weight-edit.ts';
+import { MAX_WEIGHT_STROKE_POINTS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
 export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone' | 'weights';
@@ -116,6 +116,7 @@ interface WeightStroke {
   readonly boneId: string;
   readonly brush: WeightBrush;
   readonly points: Point[];
+  /** False once the document gesture settled; a capped stroke then ignores moves until release. */
   started: boolean;
 }
 
@@ -1022,14 +1023,29 @@ export class ArtworkStage {
 
   private previewWeightStroke(event: PointerEvent): void {
     const stroke = this.weightStroke;
-    if (!stroke || stroke.pointerId !== event.pointerId) return;
+    if (!stroke?.started || stroke.pointerId !== event.pointerId) return;
     const point = this.artboardPoint(event.clientX, event.clientY);
     const previous = stroke.points[stroke.points.length - 1]!;
-    if (point.x === previous.x && point.y === previous.y) return;
+    // Sub-half-pixel motion adds no visible coverage, only model cost.
+    if (Math.hypot(point.x - previous.x, point.y - previous.y) * this.camera.zoom < 0.5) return;
     stroke.points.push(point);
     if (!this.options.onWeightStroke?.('preview', [...stroke.points], stroke.brush)) {
       this.finishWeightStroke(true);
+      return;
     }
+    if (this.weightStroke === stroke && stroke.points.length >= MAX_WEIGHT_STROKE_POINTS) {
+      // Keep the painted work as one history entry instead of letting the model reject the next point.
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.settleWeightStroke(stroke, false);
+    }
+  }
+
+  private settleWeightStroke(stroke: WeightStroke, cancel: boolean): void {
+    if (!stroke.started) return;
+    stroke.started = false;
+    const callback = this.options.onWeightStroke;
+    const accepted = callback?.(cancel ? 'cancel' : 'commit', [...stroke.points], stroke.brush);
+    if (!cancel && !accepted) callback?.('cancel', [...stroke.points], stroke.brush);
   }
 
   private finishWeightStroke(cancel: boolean): void {
@@ -1038,11 +1054,7 @@ export class ArtworkStage {
     this.weightStroke = null;
     this.pendingClick = { id: null, additive: false, suppress: true };
     try {
-      if (stroke.started) {
-        const callback = this.options.onWeightStroke;
-        const accepted = callback?.(cancel ? 'cancel' : 'commit', [...stroke.points], stroke.brush);
-        if (!cancel && !accepted) callback?.('cancel', [...stroke.points], stroke.brush);
-      }
+      this.settleWeightStroke(stroke, cancel);
     } finally {
       if (this.svg.hasPointerCapture(stroke.pointerId)) this.svg.releasePointerCapture(stroke.pointerId);
       this.renderCursor();

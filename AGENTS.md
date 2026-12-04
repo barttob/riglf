@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–07 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, and rigid attachments with rest rebinding. Weighted deformation, timeline, save/load, and production exports are not implemented.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–09 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, and manual weight correction. Timeline, save/load, and production exports are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -17,7 +17,7 @@ Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable
 - Matrices follow SVG `[a,b,c,d,e,f]`; column vectors, parent × local, radians, y-down.
 - Bones are parent-first, with an earlier parent index or `null`, and extend along local +x. Poses are absolute local matrices, not deltas; omitted pose evaluates rest. Rest skeleton data is frozen.
 - Bone `restWorld`/pose matrices are in skeleton space. Skinning applies `skeletonToWorld * poseWorld * inverseBind * artworkToSkeleton` before weighting. Rest evaluation must reproduce transformed undeformed artwork.
-- Palette computation is per artwork/pose, outside vertex loops. Numeric skinning requires 1–4 normalized influences; weight authoring/fallback is deferred to step 08.
+- Palette computation is per artwork/pose, outside vertex loops. The numeric skinning kernel requires 1–4 normalized influences; `weighted.ts` (automatic proximity weights, deterministic pruning/normalization/fallback) and `weight-edit.ts` (manual assignment, numeric edits, brush/smoothing) produce them before skinning.
 - Rest contour sample order/count is fixed per quality. Runtime triangulation can change per pose; exported `M/L/Z` topology cannot. The prototype uses an expanded straight-stroke outline, simple outer rings/disjoint holes, opaque solid fills, and explicit affine transforms; gradients/clipping are unsupported.
 - `assertSimpleShape` rejects folds/touching rings/escaped holes. Its quadratic validation is for small feasibility fixtures, not a production geometry engine.
 - Imported scene paths preserve curves/arcs as absolute `M/L/C/Q/A/Z`, winding, and subpaths. Do not equate imported geometry with the narrower sampled-contour deformation proof.
@@ -34,13 +34,15 @@ Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable
 - Artwork, rig, and binding maps share history snapshots including both selection types. One active artwork/bone gesture at a time; cancelling restores all domains. Bone and artwork selection are exclusive. Authored paths/paints stay unchanged when posing; evaluated DOM transforms move rigidly attached pieces.
 - `RigidBinding` captures inverse bone bind world and evaluated artwork bind world. `evaluateRigid` computes desired world = bone world × inverseBind × bindWorld, then converts through the evaluated parent's inverse. Independently attached descendants must not double-inherit parent bone motion.
 - Rest edits rebind affected attachments in the same command/preview from the begin snapshot, preserving visible Setup worlds. Bone deletion detaches driven art in place; undo restores both. Artwork transforms, duplication, grouping/ungrouping, and deletion must maintain attachment offsets/references.
+- `WeightedBinding` stores fixed artboard-space contour samples, normalized influences, stable bone IDs and inverse rest binds separately from authored paths. `geometry/deformation.ts` samples closed `M/L/C/Q/A/Z` fills (winding-aware holes/islands) and straight monotonic strokes; curved/cornered strokes, dashes and clipping reject binding. Evaluation skins fixed samples, validates contours, and retessellates valid poses; Setup returns stored samples. Rest edits refresh inverse binds in the same transaction as rigid rebinding.
+- Weight corrections are Setup-only document commands/gestures. Numeric edits set the selected bone's absolute scalar and scale others proportionally (≤4 influences, nearest-segment fallback). Brush strokes derive from the begin snapshot and cumulative swept polyline (event-density independent), commit once, and cap at `MAX_WEIGHT_STROKE_POINTS`. Smoothing stays within one closed ring. Target mesh, vertex selection (cleared on topology change) and brush settings are editor view state.
 
 Planned boundaries remain separate: sanitizing importer, normalized scene, rig, shared geometry/timeline evaluator, rendering/hit testing, editor tools/history, project serialization, runtime compilation, SVG baking, and standalone player. The editor, player, and baker must reuse evaluated geometry rather than duplicate animation math. Keep rest data, authored keys, evaluated poses, and editor state separate. Runtime assets exclude editor state; exports never mutate projects. Engine/player remain framework-independent.
 
 ## Key Directories
 
 - `src/math/`: affine coordinate math.
-- `src/rig/`: skeleton evaluation and skinning.
+- `src/rig/`: skeleton evaluation, skinning, rig authoring, rigid/weighted binding, and weight correction.
 - `src/import/`: inert XML boundary, diagnostics, paint/style parsing, path/primitive and transform normalization.
 - `src/scene/`: normalized editable scene and import result types.
 - `tests/`: focused numerical behavior tests.
@@ -49,7 +51,7 @@ Planned boundaries remain separate: sanitizing importer, normalized scene, rig, 
 - `src/proof/`, `proof/`: fixture evaluation, fidelity measurements, and browser proof controls.
 - `scripts/`: loopback esbuild proof server.
 - `fixtures/`: SVG sources for math/proof and actual importer fidelity checks.
-- `src/editor/`: plain TypeScript workspace coordination, artwork view/navigation, and panel resizing.
+- `src/editor/`: plain TypeScript workspace coordination, artwork view/navigation, panel resizing, rig/binding/weight controls.
 - `editor/`: real workspace HTML and centralized theme/layout CSS.
 
 Do not treat future modules or package layouts as already established.
@@ -69,17 +71,17 @@ npm run proof
 npm run check
 ```
 
-`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, affected math/artwork/rig/binding models, and all four editor browser files; `test:import` checks types/import behavior. `check` runs types, seven numerical/serialization/command files, and six browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
+`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, affected math/artwork/rig/binding/weight models, and all six editor browser files; `test:import` checks types/import behavior. `check` runs types, ten numerical/serialization/command files, and eight browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
 
 ## Code Conventions & Common Patterns
 
 Strict TypeScript with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, and erasable syntax. Use ESM, explicit `.ts` import extensions, and `import type` for types. Functions/types use camelCase/PascalCase; modules have named exports. No async/state-management/dependency-injection framework is selected.
 
-The workspace is plain DOM TypeScript. Keep scene/rig/binding snapshots immutable; route mutations through `ArtworkDocument`, not DOM attributes. Use shared gesture begin/preview/commit/cancel for continuous edits. Stage `select` takes an ID array; `updateScene` preserves camera/capture, and `setRig` takes the current binding map as its fifth required argument to publish consistent pose/attachment state. Import `setScene` resets context. Build DOM with safe element/property APIs and `textContent`; never interpolate source metadata into markup. Theme values and panel bounds belong in `editor/theme.css`.
+The workspace is plain DOM TypeScript. Keep scene/rig/binding snapshots immutable; route mutations through `ArtworkDocument`, not DOM attributes. Use shared gesture begin/preview/commit/cancel for continuous edits. Stage `select` takes an ID array; `updateScene` preserves camera/capture, `setRig` takes the current rigid and weighted binding maps as its fifth and sixth required arguments, and `setWeightEditing` publishes the weight tool context after `setRig`. Import `setScene` resets context. Build DOM with safe element/property APIs and `textContent`; never interpolate source metadata into markup. Theme values (colors, typography, spacing, sizes, radii, panel bounds) belong in `editor/theme.css`.
 
 Pure numerical functions return results without mutating caller data. Skeleton construction copies/freezes rest data; invalid hierarchy, singular binds, mismatched poses, and invalid influences throw actionable `Error`s. Avoid per-influence matrix/point allocations.
 
-The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. It resolves only validated local static clip definitions (direct shapes/paths, userSpaceOnUse/objectBoundingBox, transforms and clip-rule). No external URL resolution, DTD/entities, scripts/handlers, CSS sheets/escapes/comments, gradients, or masks. Supported inline declarations override presentation attributes and respect `!important`. Original XML and metadata remain untrusted text. Future work must validate project references/cycles/sizes, normalize authored weights with documented pruning/fallback, group continuous gestures for undo, and evaluate animation from absolute seconds. SVG baking requires compatible path topology across samples.
+The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. It resolves only validated local static clip definitions (direct shapes/paths, userSpaceOnUse/objectBoundingBox, transforms and clip-rule). No external URL resolution, DTD/entities, scripts/handlers, CSS sheets/escapes/comments, gradients, or masks. Supported inline declarations override presentation attributes and respect `!important`; inherited `currentColor` paints resolve against each element's own `color`. Original XML and metadata remain untrusted text. Future work must validate project references/cycles/sizes, group continuous gestures for undo, and evaluate animation from absolute seconds. SVG baking requires compatible path topology across samples.
 
 ## Important Files
 
@@ -100,6 +102,8 @@ The importer rejects unimplemented features rather than silently dropping them; 
 - `src/editor/document.ts`, `tests/editor-document.test.ts`, `tests/editor-edits.browser.test.ts`: scene commands, parent-space math, protected editing, gesture history, and end-to-end editing checks.
 - `src/rig/authoring.ts`, `src/editor/rig-controls.ts`, `tests/rig-authoring.test.ts`, `tests/editor-rig.browser.test.ts`: stable rig schema/evaluation, Setup/Pose controls, structural history, and actual bone drawing/reset acceptance.
 - `src/rig/binding.ts`, `src/editor/binding-controls.ts`, `tests/rigid-binding.test.ts`, `tests/editor-binding.browser.test.ts`: shared rigid transform/rebind math, Setup attach/detach UI, binding-aware commands/history, and no-pop pose/rest regressions.
+- `src/geometry/deformation.ts`, `src/rig/weighted.ts`, `tests/weighted-binding.test.ts`, `tests/weighted-document.test.ts`, `tests/editor-weighted.browser.test.ts`, `fixtures/weighted-arm.svg`: contour sampling, automatic weights, weighted evaluation/rebind, and the acceptance arm.
+- `src/rig/weight-edit.ts`, `src/editor/weight-controls.ts`, `tests/weight-edit.test.ts`, `tests/editor-weights.browser.test.ts`: manual/numeric/brush weight correction, its inspector, and elbow-correction acceptance.
 - `docs.md`: product requirements; its player API is proposed, not implemented.
 - `roadmap.md`: dependency-ordered incremental steps.
 
@@ -109,7 +113,7 @@ Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separ
 
 ## Testing & QA
 
-Use `node:test` and `node:assert/strict`. `npm test` covers math, geometry, SVG serialization/import, artwork/rig commands/history, and rigid binding. Browser files cover proof, importer, workspace, editing, rigs and attachments. Install Chromium before browser checks. `test:editor` uses numerical invariants and actual file/mouse/keyboard actions; verify the surface visually. Test unbound artwork stays fixed and bound pieces follow without rewriting geometry; rest rebind, cancellation, detach and undo must preserve the appropriate visible worlds.
+Use `node:test` and `node:assert/strict`. `npm test` covers math, geometry, SVG serialization/import, artwork/rig commands/history, rigid/weighted binding, and weight correction. Browser files cover proof, importer, workspace, editing, rigs, attachments, weighted deformation and weight correction. Install Chromium before browser checks. `test:editor` uses numerical invariants and actual file/mouse/keyboard actions; verify the surface visually. Test unbound artwork stays fixed and bound pieces follow without rewriting geometry; rest rebind, cancellation, detach and undo must preserve the appropriate visible worlds. Weighted rebind tests must check Pose results (Setup returns stored samples unskinned).
 
 Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `README.md` for the method. No percentage code-coverage threshold is defined.
 

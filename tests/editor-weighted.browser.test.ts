@@ -24,11 +24,11 @@ async function select(page: Page, name: string) {
   await row.locator(':scope > .tree-row').click();
   return (await row.getAttribute('data-node-id'))!;
 }
-async function draw(page: Page, start: number, end: number) {
-  const points = await page.locator('#stage-camera').evaluate((element, range) => {
+async function draw(page: Page, start: number, end: number, y = 110) {
+  const points = await page.locator('#stage-camera').evaluate((element, input) => {
     const matrix = (element as SVGGraphicsElement).getScreenCTM()!;
-    return range.map(x => { const point = new DOMPoint(x, 110).matrixTransform(matrix); return {x:point.x,y:point.y}; });
-  }, [start,end]);
+    return input.range.map(x => { const point = new DOMPoint(x, input.y).matrixTransform(matrix); return {x:point.x,y:point.y}; });
+  }, {range:[start,end],y});
   await page.mouse.move(points[0]!.x,points[0]!.y); await page.mouse.down();
   await page.mouse.move(points[1]!.x,points[1]!.y,{steps:4}); await page.mouse.up();
 }
@@ -43,6 +43,36 @@ async function geometry(page: Page, id: string): Promise<BrowserGeometry> {
     }),
     box: (() => { const b = (element as SVGGraphicsElement).getBBox(); return {x:b.x,y:b.y,width:b.width,height:b.height}; })(),
   }));
+}
+/** Rendered path vertices mapped into artboard space through every rigid and compensating transform. */
+async function artboardVertices(page: Page, id: string): Promise<number[]> {
+  return page.locator(`#stage [data-node-id="${id}"]`).evaluate(element => {
+    const stage = document.getElementById('stage-camera') as unknown as SVGGraphicsElement;
+    const camera = stage.getScreenCTM()!.inverse();
+    return [...element.querySelectorAll('path')].flatMap(path => {
+      const matrix = camera.multiply(path.getScreenCTM()!);
+      const values = (path.getAttribute('d')!.match(/[-+]?(?:\d*\.?\d+)(?:e[-+]?\d+)?/gi) ?? []).map(Number);
+      const result: number[] = [];
+      for (let index = 0; index + 1 < values.length; index += 2) {
+        const point = new DOMPoint(values[index], values[index + 1]).matrixTransform(matrix); result.push(point.x, point.y);
+      }
+      return result;
+    });
+  });
+}
+async function artboardMatrix(page: Page, id: string): Promise<number[]> {
+  return page.locator(`#stage [data-node-id="${id}"]`).evaluate(element => {
+    const stage = document.getElementById('stage-camera') as unknown as SVGGraphicsElement;
+    const camera = stage.getScreenCTM()!.inverse();
+    const m = camera.multiply((element as SVGGraphicsElement).getScreenCTM()!); return [m.a,m.b,m.c,m.d,m.e,m.f];
+  });
+}
+function close(actual: readonly number[], expected: readonly number[], label: string, tolerance = 1e-3): void {
+  assert.equal(actual.length, expected.length, label);
+  actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]!) < tolerance, `${label} [${index}]: ${value} != ${expected[index]}`));
+}
+function moved(actual: readonly number[], expected: readonly number[]): number {
+  return actual.reduce((largest, value, index) => Math.max(largest, Math.abs(value - expected[index]!)), 0);
 }
 
 test('acceptance arm binds, bends, resets, regenerates and rebinds through real controls', {timeout:30000}, async () => {
@@ -110,9 +140,61 @@ test('acceptance arm binds, bends, resets, regenerates and rebinds through real 
     sameGeometry(rebound,rest,'Rest rebind does not move the visible sampled artwork');
     await page.locator('#undo').click(); sameGeometry(await geometry(page,arm),rest);
     await page.locator('#redo').click(); sameGeometry(await geometry(page,arm),rebound);
+    await page.locator('#mode-pose').click();
+    await page.locator(`#skeleton-tree [data-bone-id="${bones[1]}"] > .tree-row`).click();
+    await field(page,'#bone-rotation','60');
+    assert.notDeepEqual((await geometry(page,arm)).paths,rebound.paths,'The rebound arm still bends');
+    await page.locator('#reset-pose').click();
+    sameGeometry(await geometry(page,arm),rebound,'Reset pose after a rest rebind reproduces rest geometry');
+    await page.locator('#mode-setup').click();
     await select(page,'Continuous arm'); await page.locator('#unbind-weighted').click();
     assert.equal(await page.locator(`#stage [data-node-id="${arm}"]`).getAttribute('d'),original,'Detach restores authored curves/strokes');
     await page.locator('#undo').click(); sameGeometry(await geometry(page,arm),rebound);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('a weighted path inside a posed rigid group deforms only from its own bones', {timeout:30000}, async () => {
+  const server = await startEditorServer(0), browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1600,height:1040}});
+    page.setDefaultTimeout(4000);
+    const errors: string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url);
+    await page.locator('#svg-file').setInputFiles('fixtures/weighted-arm.svg');
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).waitFor();
+    const bones = page.locator('#skeleton-tree [data-bone-id]');
+    await page.locator('#new-root-bone').click(); await draw(page,60,140);
+    await page.locator('#tool-bone').click(); await draw(page,140,220);
+    const chain = await bones.evaluateAll(elements => elements.map(element => element.getAttribute('data-bone-id')!));
+    assert.equal(chain.length,2);
+    const elbow = chain[1]!;
+    await page.locator('#new-root-bone').click(); await draw(page,240,300,40);
+    const separate = (await bones.evaluateAll(elements => elements.map(element => element.getAttribute('data-bone-id')!))).find(id => !chain.includes(id))!;
+    assert.ok(separate);
+    await select(page,'arm-assembly');
+    await page.locator('#binding-bone').selectOption(separate); await page.locator('#bind-rigid').click();
+    const arm = await select(page,'Continuous arm');
+    await page.locator('#bind-weighted').click();
+    // Automatic weights reach every bone; remove the distant bone so only the arm chain drives the path.
+    await page.locator('#tool-weights').click(); await page.locator('#weight-bone').selectOption(separate);
+    await page.locator('#weight-select-all').click(); await page.locator('#weight-remove').click();
+    assert.ok((await page.locator('#mesh-overlay circle[data-weight]').evaluateAll(elements =>
+      elements.map(element => Number(element.getAttribute('data-weight'))))).every(weight => weight === 0));
+    await page.locator('#tool-select').click();
+    const upper = await select(page,'Upper arm');
+    const armRest = await artboardVertices(page,arm),upperRest = await artboardMatrix(page,upper);
+    await page.locator('#mode-pose').click();
+    await page.locator(`#skeleton-tree [data-bone-id="${separate}"] > .tree-row`).click();
+    await field(page,'#bone-rotation','40');
+    assert.ok(moved(await artboardMatrix(page,upper),upperRest) > 1,'Rigid siblings follow the posed group bone');
+    close(await artboardVertices(page,arm),armRest,'The weighted arm does not inherit its rigid ancestor motion');
+    await page.locator(`#skeleton-tree [data-bone-id="${elbow}"] > .tree-row`).click();
+    await field(page,'#bone-rotation','60');
+    assert.ok(moved(await artboardVertices(page,arm),armRest) > 10,'The elbow bone deforms the weighted arm');
+    await page.locator('#reset-pose').click();
+    close(await artboardVertices(page,arm),armRest,'Reset restores the weighted arm');
+    close(await artboardMatrix(page,upper),upperRest,'Reset restores rigid siblings');
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); await server.close(); }
 });

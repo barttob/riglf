@@ -306,8 +306,12 @@ function readViewport(root: Element): Viewport {
   const box = rawBox === null ? null : parseNumberList(rawBox);
   if (box && (box.length !== 4 || box[2]! <= 0 || box[3]! <= 0)) throw new Error('viewBox needs four finite numbers and positive width/height');
   const rawWidth = root.getAttribute('width'),rawHeight = root.getAttribute('height');
-  const width = rawWidth === null ? box?.[2] ?? 300 : parseLength(rawWidth);
-  const height = rawHeight === null ? box?.[3] ?? 150 : parseLength(rawHeight);
+  // Browser intrinsic sizing: a single declared dimension plus a viewBox keeps the viewBox aspect ratio;
+  // without a viewBox the missing dimension falls back to the 300x150 replaced-element default.
+  const declaredWidth = rawWidth === null ? null : parseLength(rawWidth);
+  const declaredHeight = rawHeight === null ? null : parseLength(rawHeight);
+  const width = declaredWidth ?? (box ? declaredHeight === null ? box[2]! : declaredHeight*box[2]!/box[3]! : 300);
+  const height = declaredHeight ?? (box ? declaredWidth === null ? box[3]! : declaredWidth*box[3]!/box[2]! : 150);
   if (width <= 0 || height <= 0) throw new Error('Viewport dimensions must be positive');
   const viewBox = {minX:box?.[0] ?? 0,minY:box?.[1] ?? 0,width:box?.[2] ?? width,height:box?.[3] ?? height};
   const rawAspect = root.getAttribute('preserveAspectRatio')?.trim() || 'xMidYMid meet';

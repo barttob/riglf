@@ -13,9 +13,15 @@ interface RasterComparison {
   opaquePixels: number;
   sourceCoverage: number;
 }
+interface IntrinsicLayout {
+  width: number;
+  height: number;
+  transform: number[];
+}
 interface ImportHarness {
   importSvg(source: string): ImportResult;
   compareSource(source: string, scale: number): Promise<RasterComparison>;
+  intrinsicLayout(source: string): IntrinsicLayout;
 }
 declare global {
   interface Window {
@@ -127,6 +133,28 @@ export async function compareSource(source: string, scale: number) {
     }
   }
   return {coverageError: union ? error / union : 1, opaqueColorErrors, opaquePixels, sourceCoverage};
+}
+// Browser-owned reference for viewport sizing: lay out the ORIGINAL source inline
+// (no width/height override) and measure its CSS box plus the user-space CTM.
+export function intrinsicLayout(source: string) {
+  const parsed = new DOMParser().parseFromString(source, 'image/svg+xml');
+  const svg = document.importNode(parsed.documentElement, true) as unknown as SVGSVGElement;
+  svg.style.display = 'block';
+  const probe = document.createElementNS(namespace, 'g');
+  svg.prepend(probe);
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute;left:0;top:0;margin:0;padding:0;border:0';
+  host.append(svg);
+  document.body.append(host);
+  try {
+    const box = svg.getBoundingClientRect();
+    const matrix = probe.getScreenCTM();
+    if (!matrix) throw new Error('Probe has no screen CTM');
+    return {width:box.width, height:box.height,
+      transform:[matrix.a, matrix.b, matrix.c, matrix.d, matrix.e - box.left, matrix.f - box.top]};
+  } finally {
+    host.remove();
+  }
 }
 `;
 
@@ -264,6 +292,68 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
         assert.equal(blocked.status,'blocked');
         assert.ok(blocked.report.some(issue => issue.code === 'resource-limit'));
       }
+    });
+
+    await t.test('inherited currentColor resolves against each element color, not the declaring ancestor', async () => {
+      const source = svg('<g fill="currentColor" stroke="currentColor" stroke-width="4" color="red">'
+        +'<rect id="own-color" x="6" y="10" width="18" height="20" color="blue"/>'
+        +'<rect id="ancestor-color" x="34" y="10" width="18" height="20"/>'
+        +'<rect id="explicit" x="62" y="10" width="18" height="20" color="blue" fill="lime" stroke="black"/>'
+        +'<g color="navy"><rect id="inherit-keyword" x="90" y="10" width="18" height="20" fill="inherit" stroke="inherit"/></g>'
+        +'<g fill="orange" color="purple"><rect id="reset" x="6" y="45" width="18" height="20"/></g>'
+        +'</g>');
+      const result = ready(await importSource(source));
+      const paints = Object.fromEntries(['own-color','ancestor-color','explicit','inherit-keyword','reset']
+        .map(id => [id,{fill:nodeWithId(result,id).paint.fill,stroke:nodeWithId(result,id).paint.stroke}]));
+      assert.deepEqual(paints,{
+        'own-color':{fill:'blue',stroke:'blue'},
+        'ancestor-color':{fill:'red',stroke:'red'},
+        explicit:{fill:'lime',stroke:'black'},
+        'inherit-keyword':{fill:'navy',stroke:'navy'},
+        reset:{fill:'orange',stroke:'purple'},
+      });
+      for (const scale of [1,2]) {
+        const comparison = await page.evaluate(({source,scale}) =>
+          window.RiglfImport.compareSource(source,scale),{source,scale});
+        const detail = JSON.stringify({scale,...comparison});
+        assert.ok(comparison.opaquePixels > 100,detail);
+        assert.ok(comparison.coverageError <= 0.01,detail);
+        assert.equal(comparison.opaqueColorErrors,0,detail);
+      }
+    });
+
+    await t.test('viewport sizing matches the browser intrinsic layout of the original source', async () => {
+      const open = (attributes: string) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><rect x="10" y="10" width="40" height="30"/></svg>`;
+      const cases = [
+        ['width only + viewBox',open('width="200" viewBox="0 0 100 50"'),200,100],
+        ['width only + offset viewBox',open('width="250" viewBox="-20 10 100 50"'),250,125],
+        ['height only + viewBox',open('height="90" viewBox="0 0 120 60"'),180,90],
+        ['both + viewBox',open('width="200" height="100" viewBox="10 5 100 100" preserveAspectRatio="xMaxYMin meet"'),200,100],
+        ['width only',open('width="200"'),200,150],
+        ['height only',open('height="90"'),300,90],
+        ['neither',open(''),300,150],
+      ] as const;
+      for (const [label,source,width,height] of cases) {
+        const result = ready(await importSource(source));
+        const layout = await page.evaluate(source => window.RiglfImport.intrinsicLayout(source),source);
+        const detail = JSON.stringify({label,scene:{width:result.scene.width,height:result.scene.height,
+          transform:result.scene.root.transform},layout});
+        assert.ok(Math.abs(layout.width - width) < 1e-3 && Math.abs(layout.height - height) < 1e-3,
+          'browser reference: '+detail);
+        assert.ok(Math.abs(result.scene.width - layout.width) < 1e-3,detail);
+        assert.ok(Math.abs(result.scene.height - layout.height) < 1e-3,detail);
+        result.scene.root.transform.forEach((value,index) =>
+          assert.ok(Math.abs(value - layout.transform[index]!) < 1e-3,detail));
+      }
+      // With only a viewBox the browser has an aspect ratio but no intrinsic size (it collapses
+      // inline in a shrink-to-fit container). The editor's documented convention uses the
+      // viewBox dimensions at scale 1, which preserves that ratio.
+      const ratioOnly = ready(await importSource(open('viewBox="0 0 140 70"')));
+      const layout = await page.evaluate(source => window.RiglfImport.intrinsicLayout(source),open('viewBox="0 0 140 70"'));
+      assert.deepEqual({width:layout.width,height:layout.height},{width:0,height:0},'viewBox-only SVG has no intrinsic browser size');
+      assert.deepEqual([ratioOnly.scene.width,ratioOnly.scene.height],[140,70]);
+      assert.deepEqual([...ratioOnly.scene.root.transform],[1,0,0,1,0,0]);
     });
 
     await t.test('defaults and absolute units retain user-space stroke metrics', async () => {

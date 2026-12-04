@@ -19,9 +19,13 @@ export interface Presentation {
   readonly clipRule: 'nonzero' | 'evenodd';
   /** Source identifier only; the importer resolves this to a normalized definition ID. */
   readonly clipPath: string | null;
+  /** Internal markers: `currentColor` fill/stroke inherits as the keyword and resolves against each element's `color`. */
+  readonly fillCurrentColor: boolean;
+  readonly strokeCurrentColor: boolean;
 }
 export const DEFAULT_PRESENTATION: Presentation = {
   paint:DEFAULT_PAINT,color:'#000000',opacity:1,display:true,visibility:true,clipRule:'nonzero',clipPath:null,
+  fillCurrentColor:false,strokeCurrentColor:false,
 };
 
 // Standard named CSS colors only. System colors and context-dependent paints are not stable artwork paints.
@@ -72,16 +76,21 @@ export function readPresentation(
   }
   const currentColor = inherited('color');
   const resolvedColor = currentColor === undefined ? parent.color : color(currentColor);
-  function paint(raw: string): string | null {
-    if (raw.toLowerCase() === 'none') return null;
-    return raw.toLowerCase() === 'currentcolor' ? resolvedColor : color(raw);
-  }
   function property<T>(name: string, previous: T, parse: (raw: string) => T): T {
     const raw = inherited(name);
     if (raw === undefined) return previous;
     try { return parse(raw); }
     catch (error) { throw new Error(name+': '+(error instanceof Error ? error.message : String(error))); }
   }
+  /** A declared or inherited `currentColor` keyword resolves against this element's computed `color`. */
+  function paintProperty(name: 'fill' | 'stroke', previous: string | null, previousCurrent: boolean): readonly [string | null, boolean] {
+    const raw = inherited(name);
+    if (raw === undefined) return previousCurrent ? [resolvedColor,true] : [previous,false];
+    if (raw.toLowerCase() === 'currentcolor') return [resolvedColor,true];
+    return [property(name,previous,value => value.toLowerCase() === 'none' ? null : color(value)),false];
+  }
+  const [fill,fillCurrentColor] = paintProperty('fill',parent.paint.fill,parent.fillCurrentColor);
+  const [stroke,strokeCurrentColor] = paintProperty('stroke',parent.paint.stroke,parent.strokeCurrentColor);
   const localOpacity = declarations.opacity?.trim();
   const display = declarations.display?.trim();
   const visible = inherited('visibility');
@@ -99,8 +108,9 @@ export function readPresentation(
     visibility:visible === undefined ? parent.visibility : choice(visible,['visible','hidden','collapse']) === 'visible',
     clipRule:property('clip-rule',parent.clipRule,value => choice(value,['nonzero','evenodd'])),
     clipPath:clip === undefined ? null : clip === 'inherit' ? parent.clipPath : localClip(clip),
+    fillCurrentColor,strokeCurrentColor,
     paint:{
-      fill:property('fill',parent.paint.fill,paint),stroke:property('stroke',parent.paint.stroke,paint),
+      fill,stroke,
       fillRule:property('fill-rule',parent.paint.fillRule,value => choice(value,['nonzero','evenodd'])),
       fillOpacity:property('fill-opacity',parent.paint.fillOpacity,opacity),
       strokeOpacity:property('stroke-opacity',parent.paint.strokeOpacity,opacity),

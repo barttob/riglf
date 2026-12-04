@@ -1,6 +1,7 @@
 import type { ArtworkDocument } from './document.ts';
 import type { RigSelection } from '../rig/authoring.ts';
 import { MIN_WEIGHT_BRUSH_RADIUS, MAX_WEIGHT_BRUSH_RADIUS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
+import type { WeightedBinding } from '../rig/weighted.ts';
 import type { WeightEditing } from './stage.ts';
 
 export interface WeightControlsOptions {
@@ -20,6 +21,10 @@ function make<K extends keyof HTMLElementTagNameMap>(tag:K, className='', text?:
 function sameVertex(a:WeightVertex,b:WeightVertex):boolean {
   return a.part === b.part && a.contour === b.contour && a.vertex === b.vertex;
 }
+/** Vertex references stay meaningful only while spacing and every ring's sample count are unchanged. */
+function topologyKey(binding:WeightedBinding|undefined):string {
+  return binding ? binding.spacing+'|'+binding.parts.map(part => part.contours.map(ring => ring.length).join(',')).join(';') : '';
+}
 
 /** Target mesh, vertex selection and brush settings are editor view state, not project data. */
 export class WeightControls {
@@ -28,6 +33,8 @@ export class WeightControls {
   private artworkSelection:readonly string[]|null = null;
   private nodeId:string|null = null;
   private lastBone:string|null = null;
+  private binding:WeightedBinding|undefined;
+  private topology = '';
   private selected:readonly WeightVertex[] = [];
   private operation:'select'|WeightBrush['operation'] = 'select';
   private radius = 24;
@@ -39,7 +46,7 @@ export class WeightControls {
     const model = this.options.getDocument();
     if (model !== this.currentDocument) {
       this.currentDocument = model; this.nodeId = null; this.lastBone = null;
-      this.selected = []; this.artworkSelection = null;
+      this.selected = []; this.artworkSelection = null; this.binding = undefined; this.topology = '';
     }
     if (!model) return null;
     if (model.rigSelection) this.lastBone = model.rigSelection.id;
@@ -55,7 +62,12 @@ export class WeightControls {
     if (!target || !model.weightedBindings.has(target)) target = model.weightedBindings.keys().next().value ?? null;
     if (target !== this.nodeId) { this.nodeId = target; this.selected = []; }
     const binding = target ? model.weightedBindings.get(target) : undefined;
-    this.selected = this.selected.filter(ref => binding?.parts[ref.part]?.contours[ref.contour]?.[ref.vertex] !== undefined);
+    if (binding !== this.binding) {
+      // Weight edits, transforms and rest rebinds keep sample order; regeneration and its undo may not.
+      const topology = topologyKey(binding);
+      if (topology !== this.topology) this.selected = [];
+      this.binding = binding; this.topology = topology;
+    }
     return model;
   }
 

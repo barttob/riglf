@@ -77,6 +77,68 @@
   --bone-selected-stroke-width: 2px;
   --skeleton-min-height: 160px;
   --shadow-dialog: 0 20px 70px #0008;
+  /* Intentionally literal in workspace.css: 0, 1px hairline borders/outlines (and their -1px offsets),
+     unitless line-heights/stroke-widths, opacity, flex factors, z-index, angles (deg),
+     percent and viewport units (%, vw, vh, dvh), and gradient color stops.
+     Compact breakpoint: 1050px. Custom properties cannot be used in @media conditions,
+     so workspace.css repeats this documented value literally. */
+  --space-px2: 2px;
+  --space-px3: 3px;
+  --space-px5: 5px;
+  --space-px6: 6px;
+  --space-px7: 7px;
+  --radius-xs: 2px;
+  --radius-xxs: 3px;
+  --border-accent-width: 2px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: -2px;
+  --stage-focus-offset: -3px;
+  --selection-stroke-width: 1.5px;
+  --tracking-brand: -.04em;
+  --tracking-display: -.025em;
+  --tracking-tag: .06em;
+  --tracking-section: .07em;
+  --tracking-label: .1em;
+  --tracking-caption: .12em;
+  --brand-min-width: 215px;
+  --brand-min-width-compact: 175px;
+  --brand-mark-size: 30px;
+  --document-heading-min-width: 80px;
+  --document-dot-size: 6px;
+  --artboard-icon-width: 22px;
+  --artboard-icon-height: 26px;
+  --sidebar-empty-max-width: 220px;
+  --tree-row-gap: 6px;
+  --tree-row-height: 32px;
+  --tree-indent: 14px;
+  --tree-indent-base: 8px;
+  --skeleton-indent-base: 14px;
+  --tree-disclosure-width: 17px;
+  --tree-disclosure-height: 22px;
+  --tree-icon-width: 13px;
+  --tree-icon-height: 12px;
+  --tree-path-icon-size: 11px;
+  --bone-icon-width: 15px;
+  --bone-icon-height: 7px;
+  --tool-button-width: 30px;
+  --tool-button-height: 29px;
+  --zoom-button-min-width: 25px;
+  --zoom-button-height: 28px;
+  --zoom-value-min-width: 42px;
+  --stage-host-min-height: 100px;
+  --grid-dot-size: .8px;
+  --empty-artboard-width: 70px;
+  --empty-artboard-height: 82px;
+  --inspector-empty-padding: 44px;
+  --selection-symbol-size: 26px;
+  --property-label-min-width: 65px;
+  --swatch-size: 14px;
+  --dialog-max-width: 660px;
+  --divider-height: 15px;
+  --layer-action-width: 20px;
+  --layer-action-height: 24px;
+  --layer-action-icon-size: 15px;
+  --history-status-max-width: 180px;
   font: var(--font-body)/1.5 var(--font-ui);
   color: var(--color-fg);
   background: var(--color-bg);

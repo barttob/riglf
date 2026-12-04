@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdir } from 'node:fs/promises';
 import { chromium, type Page } from 'playwright';
 import { startEditorServer } from '../scripts/editor.ts';
+import { MAX_WEIGHT_STROKE_POINTS } from '../src/rig/weight-edit.ts';
 
 interface VertexWeight { readonly key:string; readonly weight:number }
 async function weights(page:Page):Promise<VertexWeight[]> {
@@ -44,6 +45,30 @@ async function normalized(page:Page,bones:readonly string[]) {
   }
   assert.ok(sums.size > 30);
   for (const value of sums.values()) { assert.ok(Math.abs(value.sum-1) < 1e-9); assert.ok(value.count <= 4); }
+}
+/** Per-vertex weights for every bone, read through the real bone selector. */
+async function influenceTable(page:Page,bones:readonly string[]):Promise<Map<string,number[]>> {
+  const table = new Map<string,number[]>();
+  for (const [index,id] of bones.entries()) {
+    await page.locator('#weight-bone').selectOption(id);
+    for (const value of await weights(page)) {
+      const row = table.get(value.key) ?? bones.map(() => 0);
+      row[index] = value.weight; table.set(value.key,row);
+    }
+  }
+  return table;
+}
+function assertPruned(table:ReadonlyMap<string,readonly number[]>,requireFour:boolean):void {
+  assert.ok(table.size > 30);
+  let four = false;
+  for (const [key,row] of table) {
+    const count = row.filter(weight => weight > 0).length;
+    assert.ok(row.every(weight => Number.isFinite(weight) && weight >= 0 && weight <= 1),key);
+    assert.ok(count >= 1 && count <= 4,`${key} has ${count} influences`);
+    assert.ok(Math.abs(row.reduce((sum,weight) => sum+weight,0)-1) < 1e-9,`${key} is normalized`);
+    if (count === 4) four = true;
+  }
+  if (requireFour) assert.ok(four,'Five bones must exercise four-influence pruning');
 }
 
 test('real elbow correction supports numeric assignment, swept painting, smoothing and single-stroke undo', {timeout:30000}, async () => {
@@ -122,6 +147,117 @@ test('real elbow correction supports numeric assignment, swept painting, smoothi
     await art.getByRole('button',{name:'Lock Continuous arm',exact:true}).click();
     assert.equal(await page.locator('#weight-apply').isDisabled(),true);
     await page.mouse.click(stamp.x,stamp.y); assert.deepEqual(await weights(page),correctedWeights,'Locked meshes cannot be painted');
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('five-bone binds prune to four influences; vertex selection follows topology; Weights exits with its last target', {timeout:30000}, async () => {
+  const server = await startEditorServer(0),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1600,height:1040}});
+    page.setDefaultTimeout(4000);
+    const errors:string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await page.locator('#svg-file').setInputFiles('fixtures/weighted-arm.svg');
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).waitFor();
+    await page.locator('#new-root-bone').click(); await drag(page,await point(page,60,110),await point(page,92,110));
+    await page.locator('#tool-bone').click();
+    for (let x = 92; x < 220; x += 32) await drag(page,await point(page,x,110),await point(page,x+32,110));
+    const bones = await page.locator('#skeleton-tree [data-bone-id]').evaluateAll(elements => elements.map(element => element.getAttribute('data-bone-id')!));
+    assert.equal(bones.length,5);
+    const last = bones[4]!;
+    const art = page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true});
+    await art.locator(':scope > .tree-row').click(); await page.locator('#bind-weighted').click();
+    await page.locator('#tool-weights').click();
+    assertPruned(await influenceTable(page,bones),true);
+
+    await page.locator('#weight-bone').selectOption(last);
+    const first = await vertexPoint(page,20),second = await vertexPoint(page,22);
+    await page.mouse.click(first.x,first.y); await page.keyboard.down('Shift'); await page.mouse.click(second.x,second.y); await page.keyboard.up('Shift');
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'2 selected vertices');
+    await page.locator('#weight-value').fill('40'); await page.locator('#weight-value').press('Enter');
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'2 selected vertices','Weight edits keep the vertex selection');
+    assert.ok(Math.abs((await weights(page)).find(value => value.key === '0/0/20')!.weight-.4) < 1e-9);
+    assertPruned(await influenceTable(page,bones),false);
+
+    await page.locator('#weight-bone').selectOption(last);
+    await page.locator('#weight-operation').selectOption('add');
+    await numberField(page,'#weight-radius',20); await numberField(page,'#weight-strength',50);
+    const unpainted = await weights(page);
+    await drag(page,await point(page,150,110),await point(page,210,110),8);
+    assert.notDeepEqual(await weights(page),unpainted,'The fifth bone paint stroke changes weights');
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'2 selected vertices','Paint strokes keep the vertex selection');
+    assertPruned(await influenceTable(page,bones),false);
+
+    await art.locator(':scope > .tree-row').click();
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'2 selected vertices');
+    await page.locator('#weighted-spacing').fill('3'); await page.locator('#bind-weighted').click();
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'0 selected vertices','Regeneration at a new spacing clears stale vertex references');
+    await page.locator('#weight-bone').selectOption(last); await page.locator('#weight-operation').selectOption('select');
+    const resampled = await vertexPoint(page,20); await page.mouse.click(resampled.x,resampled.y);
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'1 selected vertices');
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('#weight-selection-count').innerText(),'0 selected vertices','Undoing regeneration clears stale vertex references');
+
+    await page.locator('#undo').click(); await page.locator('#undo').click();
+    assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Bind with automatic weights');
+    assert.equal(await page.locator('#tool-weights').getAttribute('aria-pressed'),'true');
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('#tool-select').getAttribute('aria-pressed'),'true','Losing the last weighted target returns to Select');
+    assert.equal(await page.locator('#tool-weights').getAttribute('aria-pressed'),'false');
+    assert.equal(await page.locator('#tool-weights').isDisabled(),true);
+    const marker = await point(page,36,186); await page.mouse.click(marker.x,marker.y);
+    assert.equal(await page.locator('#selection-name').innerText(),'Unbound marker','The stage selects artwork again');
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('a stroke reaching the sample limit commits once instead of being lost', {timeout:30000}, async () => {
+  const server = await startEditorServer(0),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1600,height:1040}});
+    page.setDefaultTimeout(4000);
+    const errors:string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await page.locator('#svg-file').setInputFiles('fixtures/weighted-arm.svg');
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).waitFor();
+    await page.locator('#new-root-bone').click(); await drag(page,await point(page,60,110),await point(page,140,110));
+    await page.locator('#tool-bone').click(); await drag(page,await point(page,140,110),await point(page,220,110));
+    const bones = await page.locator('#skeleton-tree [data-bone-id]').evaluateAll(elements => elements.map(element => element.getAttribute('data-bone-id')!));
+    assert.equal(bones.length,2);
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).locator(':scope > .tree-row').click();
+    // Coarse sampling keeps the thousands of swept previews cheap.
+    await page.locator('#weighted-spacing').fill('16'); await page.locator('#bind-weighted').click();
+    await page.locator('#tool-weights').click(); await page.locator('#weight-bone').selectOption(bones[1]!);
+    await page.locator('#weight-operation').selectOption('add');
+    await numberField(page,'#weight-radius',4); await numberField(page,'#weight-strength',100);
+    const before = await weights(page),history = await page.locator('#undo').getAttribute('title');
+    await page.evaluate(() => document.getElementById('stage')!.addEventListener('pointerdown',event => {
+      document.body.dataset.strokePointer = String(event.pointerId);
+    },{once:true,capture:true}));
+    const start = await point(page,50,90);
+    await page.mouse.move(start.x,start.y); await page.mouse.down();
+    // Distinct synthetic moves 2 screen px apart sweep the arm; extra moves after the cap must be ignored.
+    await page.locator('#stage-camera').evaluate((camera,moves) => {
+      const stage = document.getElementById('stage')!,matrix = (camera as SVGGraphicsElement).getScreenCTM()!;
+      const pointerId = Number(document.body.dataset.strokePointer),step = 2/Math.hypot(matrix.a,matrix.b);
+      let y = 90,direction = 1;
+      for (let index = 1; index <= moves; index++) {
+        y += direction*step;
+        if (y > 130 || y < 90) { direction = -direction; y += 2*direction*step; }
+        const client = new DOMPoint(50+180*index/moves,y).matrixTransform(matrix);
+        stage.dispatchEvent(new PointerEvent('pointermove',{pointerId,pointerType:'mouse',isPrimary:true,buttons:1,
+          clientX:client.x,clientY:client.y,bubbles:true,cancelable:true}));
+      }
+    },MAX_WEIGHT_STROKE_POINTS+200);
+    assert.equal(await page.locator('#status').innerText(),
+      'Stroke reached the 4,096-sample limit and was committed; start a new stroke to continue.');
+    await page.mouse.up();
+    const painted = await weights(page);
+    assert.notDeepEqual(painted,before,'The capped stroke keeps its painted weights');
+    assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Paint weights');
+    await page.locator('#undo').click();
+    assert.deepEqual(await weights(page),before,'One undo removes the whole capped stroke');
+    assert.equal(await page.locator('#undo').getAttribute('title'),history,'The capped stroke recorded exactly one history entry');
+    await page.locator('#redo').click(); assert.deepEqual(await weights(page),painted);
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); await server.close(); }
 });
