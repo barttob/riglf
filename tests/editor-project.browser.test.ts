@@ -88,7 +88,6 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     assert.equal(saved.editor.timeline.seconds, 1); assert.equal(saved.editor.mode, 'animate');
     assert.notDeepEqual(visible, manualPose);
     await page.reload();
-    assert.equal(await page.locator('#save-project').isDisabled(), true);
     const chooser = page.waitForEvent('filechooser');
     await page.locator('#open-project').click();
     await (await chooser).setFiles(path);

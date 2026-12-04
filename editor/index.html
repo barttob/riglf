@@ -40,7 +40,7 @@
         <div id="skeleton-tree" role="tree" aria-label="Skeleton hierarchy" aria-disabled="true"><p class="sidebar-empty">Import an SVG, then draw your first bone.</p></div>
         <p class="rig-scope-note">Rigid pieces follow one bone. Bind continuous artwork with weights to bend it.</p>
       </section>
-      <div class="panel-note">Artwork stays on this device.<br>Save a project file to keep your work.</div>
+      <div class="panel-note">Autosaves in this browser.<br>Download project files for backups.</div>
     </aside>
     <div id="layers-separator" class="panel-separator" role="separator" aria-label="Resize layers panel" aria-orientation="vertical" tabindex="0"></div>
     <section class="canvas-panel" aria-label="Artboard workspace">
@@ -81,6 +81,7 @@
         <button id="bring-forward" type="button" title="Bring forward (Ctrl/Cmd+])" disabled>Bring forward</button>
         <button id="send-backward" type="button" title="Send backward (Ctrl/Cmd+[)" disabled>Send backward</button>
       </div>
+      <p id="autosave-error" class="autosave-error" role="alert" hidden></p>
       <div id="stage-host" class="stage-host">
         <div id="empty-stage" class="empty-stage"><div class="empty-artboard" aria-hidden="true"><span>SVG</span></div><h2>Bring your artwork in.</h2><p>Import an SVG to explore its layers,<br>inspect its properties, and find your view.</p><span class="empty-caption">VECTOR-FIRST · NO UPLOADS</span></div>
         <p id="deformation-warning" class="deformation-warning" role="status" hidden></p>
@@ -136,7 +137,7 @@
       <div id="inspector-content" class="inspector-content"><div class="inspector-empty"><div class="selection-symbol" aria-hidden="true"></div><h3 id="selection-name">Nothing selected</h3><p>Select artwork on the canvas or in the layer hierarchy to inspect it.</p></div></div>
     </aside>
   </main>
-  <footer class="statusbar"><p id="status" role="status">No SVG imported.</p><span id="history-status">No artwork edits</span><span>Wheel to zoom <span class="hint-divider">·</span> Space / middle-drag to pan <span class="hint-divider">·</span> F to fit</span></footer>
+  <footer class="statusbar"><p id="status" role="status">No SVG imported.</p><output id="autosave-status" class="autosave-status" role="status" data-state="idle">Checking local autosave…</output><span id="history-status">No artwork edits</span><span>Wheel to zoom <span class="hint-divider">·</span> Space / middle-drag to pan <span class="hint-divider">·</span> F to fit</span></footer>
   <dialog id="import-report" aria-labelledby="report-title" aria-describedby="report-summary"><div class="report-heading"><div><span class="section-label">SVG IMPORT</span><h2 id="report-title">Import report</h2></div><button id="close-report" class="quiet-button" type="button">Close report</button></div><p id="report-summary"></p><ol id="report-list"></ol><p class="report-help">Fix the reported features in the source SVG, then import it again. Unsupported artwork is never silently removed.</p></dialog>
   <dialog id="project-error" aria-labelledby="project-error-title"><div class="report-heading"><h2 id="project-error-title">Project could not be opened or saved</h2><button id="close-project-error" class="quiet-button" type="button">Close</button></div><p id="project-error-message" class="report-help"></p><p class="report-help">The current document is retained. Open a supported Riglf project file or correct the reported field and try again.</p></dialog>
 </body>

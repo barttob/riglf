@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–12 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, clip evaluation, timeline authoring, and editable project download/open. Autosave and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–13 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, clip evaluation, timeline authoring, editable project download/open, and local autosave/recovery. Runtime compilation and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, manual weight correction, clip/timeline models, and project validation/roundtrips. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, weight correction, timeline authoring, and project download/open. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, manual weight correction, clip/timeline models, project validation/roundtrips, and autosave ordering/failures. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, weight correction, timeline authoring, project download/open, and real IndexedDB recovery/failure behavior. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -26,7 +26,7 @@ Open `http://127.0.0.1:4174/editor/`, click **Import SVG**, and choose a support
 - **V** selects Select/Move; drag artwork to translate it. **R** selects Rotate and **S** Scale. Rotation/corner handles also perform real pivot transforms. The inspector edits artboard-space X/Y, rotation by degrees, and independent positive X/Y scale percentages. Rotation/scale pivot around the initial selection center. Numeric fields preview while focused; Enter or blur commits, Escape cancels. Selecting a parent and its child transforms the parent only, never twice.
 - Wheel zoom anchors at the pointer; +/− zoom at the viewport center. **F** or **Fit** fits the artboard. **H**, middle-drag, or Space-drag pans without editing. Escape clears idle selection; tree arrows/Home/End/Enter/Space navigate and select.
 - Drag either panel separator, or focus it and use Left/Right (Shift for a larger step), Home, or End. Resize limits retain a useful canvas. Zoom ranges from 1% to 1600%.
-- Edits stay in memory until **Save project** downloads an editable `.riglf.json` file. **Open project** restores that file, while importing a new SVG starts a fresh document/history. Invalid projects and blocked SVG imports retain the current document. No autosave is implemented; save explicitly before reloading. Hidden/locked items remain inspectable in the hierarchy but cannot be hit or edited on the stage.
+- Completed edits autosave locally; the footer distinguishes pending, saving, saved, and failed checkpoints. Reload restores the latest completed local autosave. **Save project** still downloads an independent editable `.riglf.json` backup; **Open project** restores one. Invalid projects and blocked SVG imports retain the current document. Hidden/locked items remain inspectable in the hierarchy but cannot be hit or edited on the stage.
 
 The editor uses plain TypeScript DOM modules with no framework dependency. `src/editor/document.ts` owns immutable scene edits, selection, and bounded history; `main.ts` coordinates controls/tree state; `stage.ts` safely renders normalized artwork with camera and capture-preserving edit refresh; `panels.ts` owns editor-only layout. Imported source remains unchanged and separate. SVG is used here for authoring; the deformation proof still defines future shared runtime/baking geometry.
 
@@ -133,13 +133,13 @@ Import artwork and rig/bind it in Setup, then choose **Animate**. Select a bone 
 - Scrub the ruler or enter a frame; **Play/Pause**, **Loop**, and positive **Speed** control a preview clock derived from absolute elapsed time. Play-once retains the final pose; loop playback wraps without an inserted hold. Paused scrubbing can inspect the terminal pose even with Loop enabled. Navigation and playback never create history entries.
 - Animate previews are separate from Setup/rest and the retained manual Pose. Existing stage transform gestures do not record keys: use explicit timeline values. Playback pauses for authoring, mode/document changes, focus loss, and hidden pages rather than racing an editing gesture.
 - Animation defaults come from authored local rest matrices, not the current Pose. A QR adapter retains affine shear as a residual while animating TRS. Bone deformation is evaluated first; artwork-local animation deltas are then applied to rigid/unbound artwork and weighted contours, including inherited artwork animation without double-inheriting independently attached bone motion. Authored paths, paints, bindings, and rest bones remain unchanged. As with the binding evaluator, authored transforms must be invertible; singular transforms/poses can report an evaluation error rather than a valid deformation preview.
-- Setup structural deletion removes dangling target tracks in the same undoable command. New imports start a fresh in-memory document with no clips. Save an editable project file to preserve clips and other edits across reloads. Autosave and production exports are not implemented.
+- Setup structural deletion removes dangling target tracks in the same undoable command. New imports start a fresh document with no clips and replace the local working-copy autosave after the next completed write. Download an editable project file for an independent backup. Production exports are not implemented.
 
 Focused acceptance: `node --test tests/timeline.test.ts tests/animation-preview.test.ts tests/editor-timeline.browser.test.ts`. The browser imports the weighted arm, draws/binds a chain, authors a straight-to-bent clip, edits/duplicates/deletes keys with undo/redo, and compares actual played/scrubbed geometry. The authored timeline screenshot is written to `.proof/timeline-elbow.png`. No auto-key, event tracks, blending, or export controls are implied.
 
 ## Editable project files (step 12)
 
-**Save project** downloads `<project-name>.riglf.json`; **Open project** restores a chosen file without reimporting its original SVG. Both work locally without an account or backend. Opening is a document replacement, not a merge or undo entry. A failed open reports the offending field and retains the current document/view. Reloading without saving still discards changes; there is no autosave or recovery yet.
+**Save project** downloads `<project-name>.riglf.json`; **Open project** restores a chosen file without reimporting its original SVG. Both work locally without an account or backend. Opening is a document replacement, not a merge or undo entry. A failed open reports the offending field and retains the current document/view. Local recovery below supplements these explicit files; it is not an independent backup.
 
 The initial format is JSON with `format: "riglf-project"` and `version: 1`, separate from any future playback/export asset:
 
@@ -160,6 +160,21 @@ Original XML and metadata are never mounted. Opening reconstructs only validated
 Validation budgets: 32 MiB UTF-8 / 16 Mi characters, 96 JSON nesting levels, one million values, four million cumulative string characters (original SVG up to two million), and 65,536 characters per metadata field. Documents allow 10,000 scene nodes, 100,000 cumulative path commands, 256 bones and clips, 8,192 tracks, 100,000 keys, and 50,000 reserved IDs. Weighted bindings retain the existing 1,024-sample/64-ring limit, with 16,384 samples globally and bounded cumulative quadratic topology work. Out-of-budget projects reject explicitly rather than being truncated.
 
 Focused acceptance: `node --test tests/project.test.ts tests/project-document.test.ts tests/editor-project.browser.test.ts`. The browser authors a weighted arm with corrected weights, a rigid hand, retained Pose and clip keys, downloads/reopens it, compares geometry/IDs/editor context, and rejects broken references/cycles/versions/unsafe paints while preserving the previous document. `.proof/project-reopened.png` records the reopened surface. This file is editable project storage, not a standalone animation player or production export.
+
+## Local autosave and recovery (step 13)
+
+`src/project/autosave.ts` keeps one working-copy checkpoint in IndexedDB (`riglf-local-project`, database version 1, `checkpoints` store, `latest` key). The record contains the same validated editable project JSON and a checkpoint timestamp. No account, backend, network upload, or localStorage fallback is involved.
+
+- Completed artwork, rig, binding, weight, clip, undo, and redo edits queue immutable snapshots with a 300 ms debounce. Snapshots are captured at completion, not from a later timer that could see a drag/field preview. Serialized writes coalesce newer pending work; an older in-flight write cannot overtake the latest queued snapshot.
+- The footer reports **Autosave pending**, **Autosaving**, **Autosaved locally**, or **Autosave failed**. “Saved” means the IndexedDB transaction completed, not merely that a request was queued. An aborted/failed write leaves the previous completed checkpoint intact.
+- Startup loads and validates the checkpoint through the step-12 project codec before publishing it. Recovery restores authored data and its saved edit context, with fresh history and paused playback. Explicit import/open intent wins over a late startup read. Invalid or incompatible recovery data is reported, not mounted or silently repaired.
+- Pure selection/camera/mode/scrub/playback changes do not continually rewrite storage. Editor context is captured with the next completed authored edit. Uncommitted previews and running playback are never recovery state.
+- Storage denial, blocked upgrades, quota/transaction failures, or corrupt recovery data produce a persistent visible warning. Editing and **Save project** remain available. A later completed edit may attempt a new checkpoint; there is no automatic retry loop.
+- Visibility loss and page exit attempt to flush already-completed snapshots, but browser termination can cancel pending work. Reload/crash recovery guarantees only the **last completed autosave**, not a pending 300 ms debounce or an active gesture.
+
+Storage belongs to this browser profile and exact origin (including hostname and port). Clearing site data, private-session cleanup, eviction, or changing the dev-server origin can remove or hide recovery data. There is one shared working-copy slot per origin; multiple tabs are last-writer-wins, not separate project history. Keep downloaded project files for backups and multiple projects.
+
+Focused acceptance: `node --test tests/autosave.test.ts tests/editor-autosave.browser.test.ts`. Browser acceptance recovers a rigged/weighted keyed arm after reload, verifies an interrupted preview is not restored, aborts a real IndexedDB write and recovers the prior checkpoint, and denies IndexedDB access while still downloading a project. Screenshots: `.proof/autosave-recovered.png` and `.proof/autosave-failed.png`. No runtime/export work was added.
 
 ## Separate deformation proof
 

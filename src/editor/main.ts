@@ -19,6 +19,8 @@ import { PROJECT_FORMAT, PROJECT_VERSION } from '../project/types.ts';
 import type { ProjectEditor, ProjectFile } from '../project/types.ts';
 import { evaluateRigid } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
+import { createAutosaveStorage, LocalAutosave } from '../project/autosave.ts';
+import type { AutosaveStatus } from '../project/autosave.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
@@ -56,6 +58,10 @@ let reportFilename = '';
 type TransformField = 'x'|'y'|'rotation'|'scale-x'|'scale-y';
 let fieldGesture: {input:HTMLInputElement;field:TransformField;bounds:SelectionBounds;valid:boolean} | null = null;
 let nudge: {x:number;y:number;keys:Set<string>} | null = null;
+let autosaveIdentity: readonly unknown[] | null = null;
+let restoringAutosave = false;
+let recoveryObsolete = false;
+let autosaveStopping = false;
 
 const stage = new ArtworkStage(element('stage-host'),{
   onSelect:(id,additive) => selectNode(id,additive ? 'toggle' : 'replace'),
@@ -188,6 +194,56 @@ const timeline = new TimelineControls({
   onError:error => showError(error),
   prepare:() => prepareTimeline(),
 });
+const localAutosave = new LocalAutosave(createAutosaveStorage(),renderAutosaveStatus);
+
+function renderAutosaveStatus(value: AutosaveStatus): void {
+  const output = element<HTMLOutputElement>('autosave-status');
+  output.dataset.state = value.state;
+  output.value = value.state === 'error' ? 'Autosave failed · Save project'
+    : value.state === 'pending' ? 'Autosave pending…'
+      : value.state === 'saving' ? 'Autosaving…'
+        : value.state === 'saved' ? 'Autosaved locally' : 'No local autosave yet';
+  if (value.state === 'error') {
+    const warning = element('autosave-error');
+    warning.textContent = 'Local autosave/recovery failed: '+(value.message ?? 'Browser storage is unavailable. Use Save project to download your work.');
+    warning.hidden = false;
+  } else if (value.state === 'saved') element('autosave-error').hidden = true;
+}
+
+function authoredIdentity(): readonly unknown[] {
+  return model ? [model,model.scene,model.rig,model.bindings,model.weightedBindings,model.clips] : [];
+}
+
+function scheduleCompletedAutosave(): void {
+  if (!model || !documentState || fileBusy || restoringAutosave || autosaveStopping
+    || stageGesture || boneGesture || weightGesture || fieldGesture || nudge) return;
+  const identity = authoredIdentity();
+  if (autosaveIdentity?.every((value,index) => value === identity[index])) return;
+  try {
+    // Capture now, never from a later timer that might observe an uncommitted gesture.
+    const project = captureProject();
+    autosaveIdentity = identity;
+    localAutosave.schedule(project);
+  } catch (error) { localAutosave.reportError(error); }
+}
+
+async function recoverLocalProject(): Promise<void> {
+  try {
+    const checkpoint = await localAutosave.recover();
+    // Explicit file intent wins even if a slow database open finishes afterward.
+    if (!checkpoint || recoveryObsolete || model || fileBusy || autosaveStopping) return;
+    const project = decodeProject(checkpoint.source),next = ArtworkDocument.fromProject(project);
+    validateProjectView(project,next);
+    restoringAutosave = true;
+    try {
+      publishDocument(next,{...project.source,name:project.name},project.editor);
+      autosaveIdentity = authoredIdentity();
+    } finally { restoringAutosave = false; }
+    element<HTMLOutputElement>('autosave-status').value = 'Recovered local autosave';
+    element('autosave-status').dataset.state = 'saved';
+    status.textContent = 'Recovered local autosave · '+project.name+'. History starts fresh; playback is paused.';
+  } catch (error) { if (!autosaveStopping) localAutosave.reportError(error); }
+}
 
 function prepareTimeline(): boolean {
   if (!model || stageGesture || boneGesture || weightGesture) return false;
@@ -254,6 +310,7 @@ function updateActions(): void {
   undo.title = model?.undoLabel ? 'Undo '+model.undoLabel : 'Nothing to undo';
   redo.title = model?.redoLabel ? 'Redo '+model.redoLabel : 'Nothing to redo';
   element('history-status').textContent = model?.canUndo ? 'Last edit: '+model.undoLabel : 'No document edits';
+  scheduleCompletedAutosave();
 }
 function runCommand(label: string,command: (document: ArtworkDocument) => boolean): boolean {
   if (!model || stageGesture || boneGesture || weightGesture) return false;
@@ -687,6 +744,7 @@ function setFileBusy(busy: boolean): void {
   fileBusy = busy;
   importButton.disabled = busy; openProjectButton.disabled = busy;
   saveProjectButton.disabled = busy || !model;
+  if (!busy) scheduleCompletedAutosave();
 }
 
 function prepareProjectAction(): boolean {
@@ -788,6 +846,7 @@ saveProjectButton.addEventListener('click',() => {
 },{signal});
 projectInput.addEventListener('change',async () => {
   const file = projectInput.files?.[0]; if (!file) return;
+  recoveryObsolete = true;
   if (!prepareProjectAction()) { projectInput.value = ''; return; }
   setFileBusy(true); status.textContent = 'Opening '+file.name+'…';
   try {
@@ -817,6 +876,7 @@ element('close-report').addEventListener('click',() => reportDialog.close(),{sig
 importButton.addEventListener('click',() => fileInput.click(),{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
+  recoveryObsolete = true;
   if (!prepareProjectAction()) { fileInput.value = ''; return; }
   setFileBusy(true); status.textContent = 'Reading '+file.name+'…'; reportFilename = file.name;
   try {
@@ -837,4 +897,13 @@ fileInput.addEventListener('change',async () => {
   } finally { fileInput.value = ''; setFileBusy(false); }
 },{signal});
 rigControls.render(); updateActions();
-window.addEventListener('pagehide',() => { abort.abort(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy(); },{once:true});
+void recoverLocalProject();
+document.addEventListener('visibilitychange',() => {
+  if (document.hidden) void localAutosave.flush().catch(() => { /* Status exposes the storage failure. */ });
+},{signal});
+window.addEventListener('pagehide',() => {
+  autosaveStopping = true;
+  abort.abort(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy();
+  // Best effort only: unloading may terminate IndexedDB before this completes.
+  void localAutosave.flush().then(() => localAutosave.dispose(),() => localAutosave.dispose());
+},{once:true});
