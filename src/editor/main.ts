@@ -6,7 +6,7 @@ import { RigControls } from './rig-controls.ts';
 import { BindingControls } from './binding-controls.ts';
 import { WeightControls } from './weight-controls.ts';
 import { MAX_WEIGHT_STROKE_POINTS } from '../rig/weight-edit.ts';
-import { IDENTITY, multiply, transform } from '../math/affine.ts';
+import { IDENTITY, inverse, multiply, transform } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import { ArtworkDocument } from './document.ts';
 import { ArtworkStage } from './stage.ts';
@@ -14,6 +14,11 @@ import type { EditorTool, SelectionBounds } from './stage.ts';
 import { installPanelResizers } from './panels.ts';
 import { TimelineControls } from './timeline-controls.ts';
 import { evaluateAnimationPreview } from '../animation/preview.ts';
+import { decodeProject, encodeProject, MAX_PROJECT_BYTES } from '../project/codec.ts';
+import { PROJECT_FORMAT, PROJECT_VERSION } from '../project/types.ts';
+import type { ProjectEditor, ProjectFile } from '../project/types.ts';
+import { evaluateRigid } from '../rig/binding.ts';
+import { evaluateWeighted } from '../rig/weighted.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
@@ -30,11 +35,15 @@ const abort = new AbortController();
 const signal = abort.signal;
 const hierarchy = element('hierarchy'),inspector = element('inspector-content'),status = element('status');
 const fileInput = element<HTMLInputElement>('svg-file'),importButton = element<HTMLButtonElement>('import-svg');
+const projectInput = element<HTMLInputElement>('project-file');
+const openProjectButton = element<HTMLButtonElement>('open-project'),saveProjectButton = element<HTMLButtonElement>('save-project');
+const projectErrorDialog = element<HTMLDialogElement>('project-error');
+let fileBusy = false;
 const artboardButton = element<HTMLButtonElement>('artboard-context');
 const reportButton = element<HTMLButtonElement>('report-trigger'),reportDialog = element<HTMLDialogElement>('import-report');
 const rows = new Map<string,HTMLElement>(),expanded = new Set<string>();
 let model: ArtworkDocument | null = null;
-let documentState: {originalSource:string;filename:string} | null = null;
+let documentState: {originalSource:string;filename:string;name:string} | null = null;
 let focused: string | null = null;
 let activeTool: EditorTool = 'select';
 let stageGesture = false;
@@ -231,6 +240,7 @@ function refreshDocument(): void {
   artboardButton.setAttribute('aria-pressed',String(model.selection.length === 1 && model.selection[0] === model.scene.root.id));
 }
 function updateActions(): void {
+  saveProjectButton.disabled = !model || fileBusy;
   const editable = model?.canEditSelection() ?? false;
   element<HTMLButtonElement>('tool-weights').disabled = !model?.weightedBindings.size || model.animating;
   const targets = topSelection();
@@ -673,6 +683,125 @@ window.addEventListener('keydown',event => {
 window.addEventListener('keyup',event => { if (nudge) { nudge.keys.delete(event.key); if (!nudge.keys.size) finishNudge(); } },{signal});
 window.addEventListener('blur',() => finishNudge(),{signal});
 
+function setFileBusy(busy: boolean): void {
+  fileBusy = busy;
+  importButton.disabled = busy; openProjectButton.disabled = busy;
+  saveProjectButton.disabled = busy || !model;
+}
+
+function prepareProjectAction(): boolean {
+  if (fileBusy) return false;
+  if (stageGesture || boneGesture || weightGesture) {
+    status.textContent = 'Finish or cancel the active gesture before opening or saving a project.';
+    return false;
+  }
+  finishField(); finishNudge(); rigControls.finishGesture(); timeline.pause();
+  return true;
+}
+
+function publishDocument(next: ArtworkDocument,source: {originalSource:string;filename:string;name:string},editor?: ProjectEditor): void {
+  timeline.pause();
+  stage.setScene(next.scene);
+  renderedScene = next.scene;
+  model = next; documentState = source;
+  expanded.clear();
+  if (editor) for (const id of editor.expanded) expanded.add(id);
+  else {
+    const expandInitial = (node: SceneNode,depth: number): void => {
+      if (node.kind === 'group') {
+        if (depth < 2) expanded.add(node.id);
+        for (const child of node.children) expandInitial(child,depth+1);
+      }
+    };
+    expandInitial(next.scene.root,0);
+  }
+  focused = next.selection.at(-1) ?? next.scene.root.id;
+  rigVisible = editor?.rigVisible ?? true;
+  activeTool = 'select'; stage.setTool('select');
+  for (const tool of ['select','pan','rotate','scale','bone','weights']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
+  const meshVisible = editor?.meshVisible ?? false,meshButton = element('toggle-mesh');
+  stage.setMeshVisible(meshVisible);
+  meshButton.setAttribute('aria-pressed',String(meshVisible));
+  meshButton.textContent = meshVisible ? 'Hide mesh' : 'Show mesh';
+  stage.setWeightEditing(null);
+  timeline.render();
+  if (editor) timeline.restoreProjectState(editor.timeline);
+  refreshDocument();
+  if (editor) stage.restoreCamera(editor.camera);
+  const scene = next.scene,name = scene.title || source.name;
+  element('document-name').textContent = source.name; document.title = source.name+' · Riglf';
+  element('stage-name').textContent = name;
+  element('empty-stage').hidden = true; element('artboard-size').textContent = format(scene.width)+' × '+format(scene.height)+' · SVG';
+  const labels = make('span'); labels.append(make('strong','',name),make('small','',format(scene.width)+' × '+format(scene.height)));
+  const icon = make('span','artboard-icon'); icon.setAttribute('aria-hidden','true');
+  artboardButton.replaceChildren(icon,labels); artboardButton.disabled = false;
+  artboardButton.setAttribute('aria-pressed',String(next.selection.length === 1 && next.selection[0] === scene.root.id));
+  for (const id of ['zoom-fit','zoom-in','zoom-out']) element<HTMLButtonElement>(id).disabled = false;
+}
+
+function captureProject(): ProjectFile {
+  if (!model || !documentState) throw new Error('Import artwork or open a project before saving.');
+  return {
+    format:PROJECT_FORMAT,version:PROJECT_VERSION,name:documentState.name,
+    source:{filename:documentState.filename,originalSource:documentState.originalSource},
+    document:model.projectState(),
+    editor:{
+      mode:model.animating ? 'animate' : model.mode,selection:model.selection,boneSelection:model.rigSelection,
+      rigVisible,meshVisible:stage.isMeshVisible,expanded:[...expanded].filter(id => model!.nodes.get(id)?.kind === 'group'),
+      camera:stage.projectCamera,timeline:timeline.projectState(),
+    },
+  };
+}
+
+function validateProjectView(project: ProjectFile,next: ArtworkDocument): void {
+  // Validate the requested view before publishing any DOM or replacing the old document.
+  const clip = next.clips.find(candidate => candidate.id === project.editor.timeline.clipId);
+  if (next.animating && clip) {
+    evaluateAnimationPreview(next.scene,next.rig,next.bindings,next.weightedBindings,clip,project.editor.timeline.seconds);
+  } else {
+    const artwork = evaluateRigid(next.scene,next.rig,next.bindings,next.mode);
+    for (const [id,binding] of next.weightedBindings) {
+      evaluateWeighted(binding,next.rig,next.mode); inverse(artwork.world(id));
+    }
+  }
+}
+
+function projectError(error: unknown): void {
+  element('project-error-message').textContent = error instanceof Error ? error.message : String(error);
+  status.textContent = 'Project operation failed'+(model ? ' · Previous document preserved.' : '.');
+  if (!projectErrorDialog.open) projectErrorDialog.showModal();
+}
+
+element('close-project-error').addEventListener('click',() => projectErrorDialog.close(),{signal});
+openProjectButton.addEventListener('click',() => { if (prepareProjectAction()) projectInput.click(); },{signal});
+saveProjectButton.addEventListener('click',() => {
+  if (!model || !prepareProjectAction()) return;
+  try {
+    const project = captureProject(),text = encodeProject(project);
+    const filename = project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_')+'.riglf.json';
+    const url = URL.createObjectURL(new Blob([text],{type:'application/json'}));
+    const link = make('a'); link.href = url; link.download = filename;
+    document.body.append(link); link.click(); link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url),1000);
+    status.textContent = 'Project download started · '+filename+'. Keep the file to reopen your work.';
+  } catch (error) { projectError(error); }
+},{signal});
+projectInput.addEventListener('change',async () => {
+  const file = projectInput.files?.[0]; if (!file) return;
+  if (!prepareProjectAction()) { projectInput.value = ''; return; }
+  setFileBusy(true); status.textContent = 'Opening '+file.name+'…';
+  try {
+    if (file.size > MAX_PROJECT_BYTES) throw new Error(`Project exceeds the ${MAX_PROJECT_BYTES/1024/1024} MiB file limit.`);
+    const project = decodeProject(await file.text());
+    const next = ArtworkDocument.fromProject(project);
+    validateProjectView(project,next);
+    publishDocument(next,{...project.source,name:project.name},project.editor);
+    lastReport = []; reportButton.hidden = true;
+    status.textContent = 'Opened '+file.name+' · Project restored. History starts fresh; playback is paused.';
+  } catch (error) { projectError(error); }
+  finally { projectInput.value = ''; setFileBusy(false); }
+},{signal});
+
 function showReport(): void {
   element('report-title').textContent = lastReport.some(issue => issue.severity === 'error') ? 'Import blocked' : 'Import notes';
   element('report-summary').textContent = reportFilename+' · '+lastReport.length+' reported item'+(lastReport.length === 1 ? '' : 's');
@@ -688,9 +817,8 @@ element('close-report').addEventListener('click',() => reportDialog.close(),{sig
 importButton.addEventListener('click',() => fileInput.click(),{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
-  if (weightGesture) setTool('select');
-  finishField(); finishNudge();
-  importButton.disabled = true; status.textContent = 'Reading '+file.name+'…'; reportFilename = file.name;
+  if (!prepareProjectAction()) { fileInput.value = ''; return; }
+  setFileBusy(true); status.textContent = 'Reading '+file.name+'…'; reportFilename = file.name;
   try {
     if (file.size > 8_000_000) throw new Error('File exceeds the 8 MB read limit; reduce it to at most 2,000,000 SVG source characters.');
     const result = importSvg(await file.text());
@@ -698,38 +826,15 @@ fileInput.addEventListener('change',async () => {
     if (result.status === 'blocked') {
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
-    const next = new ArtworkDocument(result.scene);
-    timeline.pause();
-    stage.setScene(result.scene);
-    renderedScene = result.scene;
-    model = next; documentState = {originalSource:result.originalSource,filename:file.name};
-    expanded.clear();
-    function expandInitial(node: SceneNode,depth: number): void {
-      if (node.kind === 'group') { if (depth < 2) expanded.add(node.id); for (const child of node.children) expandInitial(child,depth+1); }
-    }
-    expandInitial(result.scene.root,0); focused = result.scene.root.id;
-    rigVisible = true; activeTool = 'select'; stage.setTool('select');
-    for (const tool of ['select','pan','rotate','scale','bone','weights']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
-    stage.select([]); stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
-    element('deformation-warning').hidden = true;
-    element<HTMLButtonElement>('toggle-mesh').disabled = true;
-    element<HTMLButtonElement>('tool-weights').disabled = true;
-    stage.setWeightEditing(null);
-    timeline.render(); renderTree(); rigControls.render(); renderInspector(); updateActions();
-    const name = result.scene.title || file.name.replace(/\.svg$/i,'');
-    element('document-name').textContent = file.name; document.title = file.name+' · Riglf';
-    element('stage-name').textContent = name; element('layer-count').textContent = String(model.nodes.size);
-    element('empty-stage').hidden = true; element('artboard-size').textContent = format(result.scene.width)+' × '+format(result.scene.height)+' · SVG';
-    const labels = make('span'); labels.append(make('strong','',name),make('small','',format(result.scene.width)+' × '+format(result.scene.height)));
-    const icon = make('span','artboard-icon'); icon.setAttribute('aria-hidden','true');
-    artboardButton.replaceChildren(icon,labels); artboardButton.disabled = false; artboardButton.setAttribute('aria-pressed','false');
-    for (const id of ['zoom-fit','zoom-in','zoom-out']) element<HTMLButtonElement>(id).disabled = false;
-    status.textContent = 'Imported '+file.name+' · '+model.nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
+    publishDocument(new ArtworkDocument(result.scene),{
+      originalSource:result.originalSource,filename:file.name,name:file.name.replace(/\.svg$/i,''),
+    });
+    status.textContent = 'Imported '+file.name+' · '+model!.nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
   } catch (error) {
     lastReport = [{severity:'error',code:'read-error',location:file.name,message:error instanceof Error ? error.message : String(error),
       suggestion:'Check the file, correct the source, then import it again.'}];
     reportButton.hidden = false; status.textContent = 'Import failed'+(model ? ' · Previous artwork preserved.' : '.'); showReport();
-  } finally { fileInput.value = ''; importButton.disabled = false; }
+  } finally { fileInput.value = ''; setFileBusy(false); }
 },{signal});
 rigControls.render(); updateActions();
 window.addEventListener('pagehide',() => { abort.abort(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy(); },{once:true});

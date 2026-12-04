@@ -19,6 +19,9 @@
       <button id="redo" class="quiet-button" type="button" disabled>Redo</button>
     </div>
     <button id="report-trigger" class="quiet-button" type="button" hidden>View import report</button>
+    <button id="open-project" class="quiet-button" type="button">Open project</button>
+    <button id="save-project" class="quiet-button" type="button" disabled>Save project</button>
+    <input id="project-file" type="file" accept=".riglf.json,.json,application/json" aria-label="Choose a Riglf project file" hidden>
     <button id="import-svg" class="primary-button" type="button"><span aria-hidden="true">＋</span> Import SVG</button>
     <input id="svg-file" type="file" accept=".svg,image/svg+xml" aria-label="Choose an SVG file" hidden>
   </header>
@@ -37,7 +40,7 @@
         <div id="skeleton-tree" role="tree" aria-label="Skeleton hierarchy" aria-disabled="true"><p class="sidebar-empty">Import an SVG, then draw your first bone.</p></div>
         <p class="rig-scope-note">Rigid pieces follow one bone. Bind continuous artwork with weights to bend it.</p>
       </section>
-      <div class="panel-note">Artwork stays on this device.<br>This session is held in memory.</div>
+      <div class="panel-note">Artwork stays on this device.<br>Save a project file to keep your work.</div>
     </aside>
     <div id="layers-separator" class="panel-separator" role="separator" aria-label="Resize layers panel" aria-orientation="vertical" tabindex="0"></div>
     <section class="canvas-panel" aria-label="Artboard workspace">
@@ -135,5 +138,6 @@
   </main>
   <footer class="statusbar"><p id="status" role="status">No SVG imported.</p><span id="history-status">No artwork edits</span><span>Wheel to zoom <span class="hint-divider">·</span> Space / middle-drag to pan <span class="hint-divider">·</span> F to fit</span></footer>
   <dialog id="import-report" aria-labelledby="report-title" aria-describedby="report-summary"><div class="report-heading"><div><span class="section-label">SVG IMPORT</span><h2 id="report-title">Import report</h2></div><button id="close-report" class="quiet-button" type="button">Close report</button></div><p id="report-summary"></p><ol id="report-list"></ol><p class="report-help">Fix the reported features in the source SVG, then import it again. Unsupported artwork is never silently removed.</p></dialog>
+  <dialog id="project-error" aria-labelledby="project-error-title"><div class="report-heading"><h2 id="project-error-title">Project could not be opened or saved</h2><button id="close-project-error" class="quiet-button" type="button">Close</button></div><p id="project-error-message" class="report-help"></p><p class="report-help">The current document is retained. Open a supported Riglf project file or correct the reported field and try again.</p></dialog>
 </body>
 </html>

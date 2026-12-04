@@ -1,0 +1,51 @@
+import type { AnimationClip } from '../animation/clips.ts';
+import type { RigSelection, RigState } from '../rig/authoring.ts';
+import type { RigidBinding } from '../rig/binding.ts';
+import type { WeightedBinding } from '../rig/weighted.ts';
+import type { SvgScene } from '../scene/types.ts';
+
+export const PROJECT_FORMAT = 'riglf-project';
+export const PROJECT_VERSION = 1;
+
+/** Allocator reservations survive save/open, including IDs removed on undo branches. */
+export interface ProjectIds {
+  readonly nextNode: number;
+  readonly nextBone: number;
+  readonly nextClip: number;
+  readonly usedNodeIds: readonly string[];
+}
+export interface ProjectDocument {
+  readonly scene: SvgScene;
+  readonly rig: RigState;
+  readonly bindings: readonly RigidBinding[];
+  readonly weightedBindings: readonly WeightedBinding[];
+  readonly clips: readonly AnimationClip[];
+  readonly ids: ProjectIds;
+}
+export interface ProjectTimeline {
+  readonly clipId: string | null;
+  readonly seconds: number;
+  readonly fps: number;
+  readonly speed: number;
+  readonly loop: boolean;
+}
+/** Relevant edit context, not history, evaluated geometry, or a running playback clock. */
+export interface ProjectEditor {
+  readonly mode: 'setup' | 'pose' | 'animate';
+  readonly selection: readonly string[];
+  readonly boneSelection: RigSelection | null;
+  readonly rigVisible: boolean;
+  readonly meshVisible: boolean;
+  readonly expanded: readonly string[];
+  readonly camera: { readonly x: number; readonly y: number; readonly zoom: number };
+  readonly timeline: ProjectTimeline;
+}
+/** Editable authoring format, deliberately distinct from future playback assets. */
+export interface ProjectFile {
+  readonly format: typeof PROJECT_FORMAT;
+  readonly version: typeof PROJECT_VERSION;
+  readonly name: string;
+  readonly source: { readonly filename: string; readonly originalSource: string };
+  readonly document: ProjectDocument;
+  readonly editor: ProjectEditor;
+}

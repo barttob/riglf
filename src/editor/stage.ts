@@ -431,6 +431,8 @@ export class ArtworkStage {
     return [...new Set([...this.weightedFrames.values()].flatMap(frame => frame.warnings))];
   }
 
+  get isMeshVisible(): boolean { return this.meshVisible; }
+
   setMeshVisible(visible: boolean): void {
     this.meshVisible = visible;
     this.renderMesh();
@@ -644,6 +646,19 @@ export class ArtworkStage {
     this.renderCursor();
     this.renderSelection();
     this.renderMesh();
+  }
+
+  get projectCamera(): Camera { return { ...this.camera }; }
+
+  restoreCamera(camera: Camera): void {
+    this.assertAlive();
+    const x = finite(camera.x, 'Camera x'), y = finite(camera.y, 'Camera y');
+    if (!(finite(camera.zoom, 'Camera zoom') > 0)) throw new Error('Camera zoom must be positive');
+    const size = this.svg.getBoundingClientRect();
+    this.width = size.width;
+    this.height = size.height;
+    this.fitted = false;
+    this.updateCamera(x, y, Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, camera.zoom)));
   }
 
   fit(): void {

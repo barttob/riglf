@@ -5,6 +5,7 @@ import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../a
 import { IDENTITY, inverse, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import type { Point } from '../math/affine.ts';
+import type { ProjectDocument, ProjectFile } from '../project/types.ts';
 import {
   EMPTY_RIG, createRigBone, deleteRigBone, editRigBone, renameRigBone, reparentRigBone,
   evaluateRig, resetRigPose, rigLocal, setRigLength, setRigLocal,
@@ -170,6 +171,52 @@ export class ArtworkDocument {
     this.install(scene);
     for (const id of this.nodeIndex.keys()) this.usedIds.add(id);
     for (const clip of scene.clipPaths) this.usedIds.add(clip.id);
+    for (const id of this.usedIds) {
+      const match = /^edit-(\d+)$/.exec(id);
+      if (match && Number.isSafeInteger(Number(match[1]))) this.nextId = Math.max(this.nextId,Number(match[1])+1);
+    }
+  }
+
+  /** Restore validated authoring data directly, without replaying commands or importing source SVG. */
+  static fromProject(project: ProjectFile): ArtworkDocument {
+    const { document: state, editor } = project;
+    const document = new ArtworkDocument(state.scene);
+    document.currentRig = Object.freeze({
+      bones: Object.freeze(state.rig.bones.map(bone => Object.freeze({
+        ...bone, restLocal: Object.isFrozen(bone.restLocal) ? bone.restLocal : Object.freeze([...bone.restLocal]) as Affine,
+      }))),
+      pose: Object.freeze(Object.fromEntries(Object.entries(state.rig.pose).map(([id, local]) => [
+        id, Object.isFrozen(local) ? local : Object.freeze([...local]) as Affine,
+      ]))),
+    });
+    document.currentBindings = new Map(state.bindings.map(binding => [binding.nodeId, binding]));
+    document.currentWeightedBindings = new Map(state.weightedBindings.map(binding => [binding.nodeId, binding]));
+    document.currentClips = Object.freeze(state.clips.map(freezeClip));
+    document.selected = Object.freeze([...editor.selection]);
+    document.selectedBone = editor.boneSelection ? Object.freeze({ ...editor.boneSelection }) : null;
+    document.currentMode = editor.mode === 'setup' ? 'setup' : 'pose';
+    document.animationActive = editor.mode === 'animate';
+    document.nextId = state.ids.nextNode;
+    document.nextBoneId = state.ids.nextBone;
+    document.nextClipId = state.ids.nextClip;
+    document.usedIds.clear();
+    for (const id of state.ids.usedNodeIds) document.usedIds.add(id);
+    return document;
+  }
+
+  /** Capture only completed authoring state; map containers and allocator reservations stay private. */
+  projectState(): ProjectDocument {
+    this.requireIdle();
+    return Object.freeze({
+      scene: this.scene, rig: this.rig,
+      bindings: Object.freeze([...this.bindings.values()]),
+      weightedBindings: Object.freeze([...this.weightedBindings.values()]),
+      clips: this.clips,
+      ids: Object.freeze({
+        nextNode: this.nextId, nextBone: this.nextBoneId, nextClip: this.nextClipId,
+        usedNodeIds: Object.freeze([...this.usedIds]),
+      }),
+    });
   }
 
   get scene(): SvgScene { return this.currentScene; }

@@ -109,7 +109,7 @@ dialog::backdrop { background: var(--color-backdrop); }
 .report-issue code { color: var(--color-subtle); display: block; font: var(--font-xs)/1.6 var(--font-mono); margin: var(--space-1) 0 var(--space-2); overflow-wrap: anywhere; }
 .report-issue p,.report-help { font-size: var(--font-sm); color: var(--color-muted); line-height: 1.7; }
 /* 1050px = documented compact breakpoint (see theme.css). */
-@media (max-width: 1050px) { .brand { min-width: var(--brand-min-width-compact); } .local-badge { display: none; } .stage-context { display: none; } .stage-bar { justify-content: space-between; } .statusbar > span { font-size: var(--font-tiny); } .hint-divider { padding: 0 var(--space-px3); } }
+@media (max-width: 1050px) { .topbar { gap: var(--space-2); } .brand { min-width: var(--brand-min-width-compact); } .local-badge { display: none; } .stage-context { display: none; } .stage-bar { justify-content: space-between; } .statusbar > span { font-size: var(--font-tiny); } .hint-divider { padding: 0 var(--space-px3); } }
 .history-controls { display: flex; gap: var(--space-1); }
 .edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-px5) var(--space-2); background: var(--color-panel); border-bottom: 1px solid var(--color-border-soft); flex: none; }
 .edit-actions button { padding: var(--space-1) var(--space-px6); font-size: var(--font-code); border-color: var(--color-border-soft); }

@@ -1,6 +1,7 @@
 import { animationDefaults } from '../animation/authoring.ts';
 import type { KeyReference } from '../animation/authoring.ts';
 import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../animation/clips.ts';
+import type { ProjectTimeline } from '../project/types.ts';
 import type { ArtworkDocument } from './document.ts';
 
 export interface TimelineControlsOptions {
@@ -202,6 +203,37 @@ export class TimelineControls {
     return { clipId: this.clipId!, seconds: this.playhead, loop: false };
   }
   get playing(): boolean { return this.running; }
+
+  projectState(): ProjectTimeline {
+    return Object.freeze({
+      clipId: this.clipId, seconds: this.playhead, fps: this.fps, speed: this.speed, loop: this.loop.checked,
+    });
+  }
+
+  /** Restore view metadata without commands, preview callbacks, or a running playback clock. */
+  restoreProjectState(state: ProjectTimeline): void {
+    this.pause();
+    // Let render observe a replacement document before installing its saved timeline context.
+    this.render();
+    this.clipId = state.clipId;
+    this.playhead = state.seconds;
+    this.fps = state.fps;
+    this.speed = state.speed;
+    this.loop.checked = state.loop;
+    this.fpsInput.value = String(this.fps);
+    this.speedInput.value = String(this.speed);
+    this.selected.clear();
+    this.valueContext = '';
+    this.targetContext = '';
+    this.clipContext = null;
+    this.trackContext = '';
+    this.value.value = '';
+    this.value.title = '';
+    this.keyTime.value = '0';
+    this.keyFrame.value = '0';
+    this.setEasing('linear');
+    this.render();
+  }
 
   render(): void {
     const doc = this.options.getDocument();
