@@ -16,7 +16,7 @@ async function save(page: Page): Promise<{text:string;project:any}> {
 }
 async function importArtwork(page: Page,name = 'Artwork.svg',buffer = svg): Promise<void> {
   await page.locator('#svg-file').setInputFiles({name,mimeType:'image/svg+xml',buffer:Buffer.from(buffer)});
-  await page.locator('#status').filter({hasText:'Imported'}).waitFor();
+  await page.locator('#status').filter({hasText:/Imported|Placed/}).waitFor();
 }
 
 test('empty startup boards support structural history, typed and scrubbed extent edits', {timeout:30000},async () => {
@@ -79,7 +79,10 @@ test('appended SVG boards retain artwork, rig, clips, view and selection across 
     assert.deepEqual(resized.document.weightedBindings,before.document.weightedBindings,'Canvas resize retains applied weights exactly');
     await page.locator('#mode-animate').click(); await field(page,'timeline-clip-name','Board clip'); await page.locator('#timeline-create').click();
     await field(page,'timeline-fps','30'); await field(page,'timeline-frame','15');
+    // Import places into the open board; a separate board is added first and adopts the SVG size.
+    await page.locator('#add-artboard').click();
     await importArtwork(page,'Second.svg','<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"><path id="second" d="M5 5H30V30Z"/></svg>');
+    assert.equal(await page.locator('#artboard-width').inputValue(),'120');
     const second = await page.locator('#artboard-list').inputValue(); assert.notEqual(first,second);
     assert.equal(await page.locator('#skeleton-tree [data-bone-id]').count(),0);
     await page.locator('#artboard-list').selectOption(first);
@@ -90,9 +93,10 @@ test('appended SVG boards retain artwork, rig, clips, view and selection across 
     assert.equal(await page.locator('#hierarchy [aria-selected="true"]').count(),1);
     await page.locator('#artboard-list').selectOption(second);
     await field(page,'artboard-name','Second renamed');
-    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-name').inputValue(),'Second');
-    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),1,'Undo appended import precedes older clip edits');
-    await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-name').inputValue(),'Artboard 2');
+    await page.locator('#undo').click(); assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Add artboard','Undo removes the placed SVG first');
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),1,'Undo appended board precedes older clip edits');
+    await page.locator('#redo').click(); await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
     const saved = await save(page);
     await page.locator('#svg-file').setInputFiles({name:'Blocked.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>unsupported</text></svg>')});
     await page.locator('#import-report').waitFor({state:'visible'}); await page.locator('#close-report').click();
@@ -115,6 +119,44 @@ test('appended SVG boards retain artwork, rig, clips, view and selection across 
     assert.equal(await page.locator('#artboard-list option').count(),3);
     await page.locator('#artboard-list').selectOption(first);
     assert.deepEqual((await save(page)).project.artboards.find((board:any) => board.id === first).document.clips,authored,'Board creation cancels an in-flight key move');
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('Place SVG adds into the open board; other boards preview beside it; canvas handles resize the active board', {timeout:30000},async () => {
+  const server = await startEditorServer(),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1680,height:1100}});
+    page.setDefaultTimeout(4000); const errors: string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await importArtwork(page);
+    const layers = await page.locator('#hierarchy [role="treeitem"]').count();
+    const chooser = page.waitForEvent('filechooser'); await page.locator('#place-svg').click();
+    await (await chooser).setFiles({name:'Extra.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><path id="dup" d="M0 0H10V10Z"/></svg>')});
+    await page.locator('#status').filter({hasText:'Placed Extra.svg'}).waitFor();
+    assert.equal(await page.locator('#artboard-list option').count(),1,'Place SVG keeps one board');
+    assert.ok(await page.locator('#hierarchy [role="treeitem"]').count() > layers);
+    assert.equal(await page.locator('#hierarchy').getByRole('treeitem',{name:'Extra',exact:true}).count(),1,'Placed artwork is one named group');
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('#hierarchy [role="treeitem"]').count(),layers,'Placing is one undo');
+    // A second board shows the first as a clickable preview beside it.
+    await page.locator('#add-artboard').click();
+    const first = page.locator('[data-artboard-preview]');
+    assert.equal(await first.count(),1);
+    for (let index = 0; index < 4; index++) await page.locator('#zoom-out').click();
+    assert.match(await first.locator('image').getAttribute('href') ?? '',/^data:image\/svg\+xml/);
+    await first.locator('image').click();
+    assert.equal(await page.locator('#artboard-list').inputValue(),'artboard-1');
+    // Drag the corner handle: snapped whole units, one undo, artwork untouched.
+    const width = Number(await page.locator('#artboard-width').inputValue()),height = Number(await page.locator('#artboard-height').inputValue());
+    const corner = (await page.locator('[data-artboard-handle="corner"]').boundingBox())!;
+    const zoom = await page.locator('#stage-camera').evaluate(element => (element as SVGGraphicsElement).getScreenCTM()!.a);
+    await page.mouse.move(corner.x+corner.width/2,corner.y+corner.height/2); await page.mouse.down();
+    await page.mouse.move(corner.x+corner.width/2+40*zoom,corner.y+corner.height/2+20*zoom,{steps:4}); await page.mouse.up();
+    assert.equal(Number(await page.locator('#artboard-width').inputValue()),width+40);
+    assert.equal(Number(await page.locator('#artboard-height').inputValue()),height+20);
+    assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Resize artboard');
+    await page.locator('#undo').click();
+    assert.equal(Number(await page.locator('#artboard-width').inputValue()),width);
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); await server.close(); }
 });

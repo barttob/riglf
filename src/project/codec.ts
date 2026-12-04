@@ -7,7 +7,7 @@ import type { PathCommand } from '../import/path.ts';
 import { inverse } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import { evaluateRig } from '../rig/authoring.ts';
-import type { RigState } from '../rig/authoring.ts';
+import type { RigBone, RigState } from '../rig/authoring.ts';
 import { evaluateRigid } from '../rig/binding.ts';
 import type { RigidBinding } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
@@ -301,8 +301,13 @@ class Reader {
     const values = array(obj.bones, `${path}.bones`, PROJECT_LIMITS.bones);
     this.budget.add('bones', values.length, `${path}.bones`, 'bone');
     const bones = values.map((value, i) => {
-      const at = `${path}.bones[${i}]`, b = fields(value, at, ['id','name','parentId','length','restLocal']);
-      return { id: unique(id(b.id, `${at}.id`), this.bones, `${at}.id`), name: nonempty(b.name, `${at}.name`), parentId: nullableId(b.parentId, `${at}.parentId`), length: positive(b.length, `${at}.length`, PROJECT_LIMITS.coordinate), restLocal: matrix(b.restLocal, `${at}.restLocal`) };
+      const at = `${path}.bones[${i}]`, b = fields(value, at, ['id','name','parentId','length','restLocal'], this.legacy ? [] : ['influence']);
+      let influence: RigBone['influence'];
+      if (Object.hasOwn(b, 'influence')) {
+        const loc = `${at}.influence`, inf = fields(b.influence, loc, ['range','softness']);
+        influence = { range: positive(inf.range, `${loc}.range`, PROJECT_LIMITS.coordinate), softness: num(inf.softness, `${loc}.softness`, 0, 1) };
+      }
+      return { id: unique(id(b.id, `${at}.id`), this.bones, `${at}.id`), name: nonempty(b.name, `${at}.name`), parentId: nullableId(b.parentId, `${at}.parentId`), length: positive(b.length, `${at}.length`, PROJECT_LIMITS.coordinate), restLocal: matrix(b.restLocal, `${at}.restLocal`), ...(influence === undefined ? {} : { influence }) };
     });
     const parents = new Map(bones.map(b => [b.id, b.parentId]));
     for (let i = 0; i < bones.length; i++) {
@@ -345,7 +350,7 @@ class Reader {
     const values = array(value, path, PROJECT_LIMITS.bindings);
     this.budget.add('bindings', values.length, path, 'binding');
     return values.map((value, i) => {
-      const at = `${path}[${i}]`, b = fields(value, at, ['nodeId','spacing','boneIds','inverseBinds','parts','warnings'], this.legacy ? [] : ['automatic']);
+      const at = `${path}[${i}]`, b = fields(value, at, ['nodeId','spacing','boneIds','inverseBinds','parts','warnings'], this.legacy ? [] : ['automatic','manual']);
       const nodeId = this.boundNode(b.nodeId, `${at}.nodeId`, scene, true), palette = new Set<string>();
       const boneIds = array(b.boneIds, `${at}.boneIds`, PROJECT_LIMITS.bones).map((v, j) => unique(reference(id(v, `${at}.boneIds[${j}]`), this.bones, `${at}.boneIds[${j}]`), palette, `${at}.boneIds[${j}]`));
       if (!boneIds.length) fail(`${at}.boneIds`, 'Weighted palette must not be empty');
@@ -353,9 +358,10 @@ class Reader {
       if (inverseBinds.length !== boneIds.length) fail(`${at}.inverseBinds`, 'Needs exactly one inverse bind per palette bone');
       let automatic: WeightedBinding['automatic'];
       if (Object.hasOwn(b, 'automatic')) {
-        const loc = `${at}.automatic`, config = fields(b.automatic, loc, ['preset','bones']), settings = new Set<string>();
+        const loc = `${at}.automatic`, config = fields(b.automatic, loc, ['preset','bones'], ['blend']), settings = new Set<string>();
         automatic = {
           preset: choice(config.preset, `${loc}.preset`, ['tight','balanced','smooth']),
+          ...(Object.hasOwn(config, 'blend') ? { blend: num(config.blend, `${loc}.blend`, 0, 1) } : {}),
           bones: array(config.bones, `${loc}.bones`, PROJECT_LIMITS.bones).map((value, j) => {
             const settingAt = `${loc}.bones[${j}]`, setting = fields(value, settingAt, ['boneId','range','softness']);
             return { boneId: unique(reference(id(setting.boneId, `${settingAt}.boneId`), palette, `${settingAt}.boneId`), settings, `${settingAt}.boneId`),
@@ -392,7 +398,16 @@ class Reader {
       });
       if (!parts.length) fail(`${at}.parts`, 'Needs at least one filled part');
       this.budget.add('topologyWork', samples * samples, at, 'quadratic topology work');
-      const result: WeightedBinding = { nodeId, spacing: num(b.spacing, `${at}.spacing`, 1, 128), boneIds, inverseBinds, parts, warnings: array(b.warnings, `${at}.warnings`, 1024).map((v, j) => text(v, `${at}.warnings[${j}]`)), ...(automatic === undefined ? {} : { automatic }) };
+      let manual: string[] | undefined;
+      if (Object.hasOwn(b, 'manual')) {
+        const seen = new Set<string>();
+        manual = array(b.manual, `${at}.manual`, PROJECT_LIMITS.samplesPerBinding).map((v, j) => {
+          const key = text(v, `${at}.manual[${j}]`, 32), match = /^(\d+):(\d+):(\d+)$/.exec(key);
+          if (!match || !parts[Number(match[1])]?.contours[Number(match[2])]?.[Number(match[3])]) fail(`${at}.manual[${j}]`, 'Expected part:contour:vertex of an existing sample');
+          return unique(key, seen, `${at}.manual[${j}]`);
+        });
+      }
+      const result: WeightedBinding = { nodeId, spacing: num(b.spacing, `${at}.spacing`, 1, 128), boneIds, inverseBinds, parts, warnings: array(b.warnings, `${at}.warnings`, 1024).map((v, j) => text(v, `${at}.warnings[${j}]`)), ...(automatic === undefined ? {} : { automatic }), ...(manual === undefined ? {} : { manual }) };
       const setup = checked(`${at} (setup)`, () => evaluateWeighted(result, rig, 'setup'));
       checked(`${at}.parts`, () => assertDisjointParts(setup.parts));
       return result;

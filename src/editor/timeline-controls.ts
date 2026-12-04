@@ -1,5 +1,6 @@
 import { animationDefaults } from '../animation/authoring.ts';
 import type { KeyReference } from '../animation/authoring.ts';
+import { sampleTrack } from '../animation/clips.ts';
 import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../animation/clips.ts';
 import { captureTransformKeys, stageArtworkKeys, stageBoneKeys } from '../animation/stage-authoring.ts';
 import type { Affine } from '../math/affine.ts';
@@ -16,6 +17,8 @@ export interface TimelineControlsOptions {
   readonly prepare: () => boolean;
   readonly onGestureState: (active: boolean) => void;
   readonly onCommit: () => void;
+  /** Clicking an object row in the timeline selects that bone or artwork. */
+  readonly onSelectTarget?: (target: { readonly target: 'bone' | 'artwork'; readonly id: string }) => void;
 }
 
 type Target = { readonly target: 'bone' | 'artwork'; readonly id: string };
@@ -78,10 +81,16 @@ export class TimelineControls {
   private readonly ruler = element('timeline-time-ruler');
   private readonly curve = document.getElementById('timeline-curve') as unknown as SVGSVGElement;
   private pixelsPerSecond = 120;
+  private readonly collapsed = new Set<string>();
+  private graphVisible = false;
+  private readonly graphToggle = element<HTMLButtonElement>('timeline-graph-toggle');
+  private graphEdit: { pointer: number; x: number; y: number; clip: AnimationClip; trackIndex: number; time: number; value: number; handle: 0 | 1 | 2;
+    scale: number; moved: boolean } | null = null;
+  private marquee: { pointer: number; x: number; y: number; additive: boolean; base: Set<string>; box: HTMLDivElement } | null = null;
   private staged: AnimationClip | null = null;
   private stagedBase: AnimationClip | null = null;
   private stageEdit: { clip: AnimationClip; authored: AnimationClip; draft: AnimationClip | null; auto: boolean; ids: readonly string[] } | null = null;
-  private pointerEdit: { pointer: number; x: number; clip: AnimationClip; keys: SelectedKey[]; duplicate: boolean; moved: boolean; valid: boolean; clickSelection: string | null } | null = null;
+  private pointerEdit: { pointer: number; x: number; clip: AnimationClip; keys: SelectedKey[]; duplicate: boolean; moved: boolean; valid: boolean; clickSelection: string | null; clickMembers: readonly string[] } | null = null;
   private scrubbing: number | null = null;
   private curveEdit: { pointer: number; index: number; values: string[]; easing: string; moved: boolean } | null = null;
 
@@ -99,21 +108,7 @@ export class TimelineControls {
       this.options.onAnimate();
       this.render();
     });
-    on('timeline-create', () => {
-      const doc = this.options.getDocument();
-      if (!doc) return;
-      let name = this.name.value.trim();
-      if (!name) {
-        let suffix = 1;
-        while (doc.clips.some(clip => clip.name === 'Clip ' + suffix)) suffix++;
-        name = 'Clip ' + suffix;
-      }
-      this.command('Create animation clip', current => current.createClip(name), () => {
-        this.clipId = doc.clips.find(clip => clip.name === name)?.id ?? null;
-        this.playhead = 0;
-        this.selected.clear();
-      });
-    });
+    on('timeline-create', () => this.createClip(this.name.value.trim(), true));
     on('timeline-rename', () => {
       const id = this.clipId, name = this.name.value;
       if (id) this.command('Rename animation clip', doc => doc.renameClip(id, name));
@@ -197,11 +192,41 @@ export class TimelineControls {
       this.autoKey.closest('label')!.classList.toggle('is-active', this.autoKey.checked);
       this.render();
     });
-    this.tracks.addEventListener('pointerdown', event => this.guard(() => this.beginKeyDrag(event)), { signal });
-    this.tracks.addEventListener('pointermove', event => this.guard(() => this.dragKeys(event)), { signal });
-    this.tracks.addEventListener('pointerup', event => { if (this.pointerEdit?.pointer === event.pointerId) this.guard(() => this.finishKeyDrag(false)); }, { signal });
-    this.tracks.addEventListener('pointercancel', () => this.finishKeyDrag(true), { signal });
-    this.tracks.addEventListener('lostpointercapture', () => this.finishKeyDrag(true), { signal });
+    this.tracks.addEventListener('pointerdown', event => this.guard(() => {
+      const target = event.target as Element;
+      const toggle = target.closest<HTMLElement>('[data-group-toggle]'), name = target.closest<HTMLElement>('[data-group-name]');
+      if (toggle) { const group = toggle.dataset.groupToggle!; if (!this.collapsed.delete(group)) this.collapsed.add(group); this.render(); return; }
+      if (name) {
+        const [kind, ...rest] = name.dataset.groupName!.split('|');
+        this.options.onSelectTarget?.({ target: kind as 'bone' | 'artwork', id: rest.join('|') }); return;
+      }
+      if (target.closest('[data-graph-key],[data-graph-handle]')) this.beginGraphEdit(event);
+      else if (target.closest('[data-key],[data-summary]')) this.beginKeyDrag(event);
+      else if (event.button === 0 && target.closest('.timeline-track-keys') && !target.closest('.timeline-graph-lane')) this.beginMarquee(event);
+    }), { signal });
+    this.tracks.addEventListener('pointermove', event => this.guard(() => {
+      if (this.graphEdit) this.dragGraph(event); else if (this.marquee) this.dragMarquee(event); else this.dragKeys(event);
+    }), { signal });
+    this.tracks.addEventListener('pointerup', event => {
+      if (this.graphEdit?.pointer === event.pointerId) this.guard(() => this.finishGraph(false));
+      else if (this.marquee?.pointer === event.pointerId) this.finishMarquee(false);
+      else if (this.pointerEdit?.pointer === event.pointerId) this.guard(() => this.finishKeyDrag(false));
+    }, { signal });
+    this.tracks.addEventListener('pointercancel', () => { this.finishGraph(true); this.finishMarquee(true); this.finishKeyDrag(true); }, { signal });
+    this.tracks.addEventListener('lostpointercapture', () => { this.finishGraph(true); this.finishMarquee(true); this.finishKeyDrag(true); }, { signal });
+    this.graphToggle.addEventListener('click', () => { this.graphVisible = !this.graphVisible; this.trackContext = ''; this.render(); }, { signal });
+    // Ctrl / Cmd + wheel zooms time around the pointer; plain wheel keeps native scrolling.
+    this.tracks.parentElement!.addEventListener('wheel', event => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const scroller = this.tracks.parentElement!, ticks = this.ruler.querySelector('.timeline-ruler-ticks');
+      if (!ticks) return;
+      const at = (event.clientX - ticks.getBoundingClientRect().left) / this.pixelsPerSecond;
+      const next = Math.max(21, Math.min(2000, this.pixelsPerSecond * Math.exp(-event.deltaY * 0.002)));
+      scroller.scrollLeft += at * (next - this.pixelsPerSecond);
+      this.pixelsPerSecond = next; this.zoom.value = String(Math.round(next));
+      this.render();
+    }, { signal, passive: false });
     this.ruler.addEventListener('pointerdown', event => {
       if (event.button !== 0 || !this.clip()) return;
       this.scrubbing = event.pointerId;
@@ -225,7 +250,7 @@ export class TimelineControls {
       event.stopPropagation();
       if (event.key === 'Escape') {
         event.preventDefault();
-        this.finishKeyDrag(true); this.finishCurve(true);
+        this.finishKeyDrag(true); this.finishCurve(true); this.finishGraph(true); this.finishMarquee(true);
         this.staged = null; this.stagedBase = null;
         this.options.onPreview();
         return;
@@ -310,6 +335,8 @@ export class TimelineControls {
     try {
       if (phase === 'start') {
         if (!this.prepare()) return false;
+        // The first stage drag in Animate starts a clip instead of failing.
+        if (!this.staged && !this.clip()) this.createClip('', false);
         const clip = this.staged ?? this.clip();
         if (!clip) throw new Error('Create a clip before manipulating animation on stage');
         const auto = this.autoKey.checked;
@@ -456,7 +483,8 @@ export class TimelineControls {
     for (const id of ['timeline-rename', 'timeline-delete-clip']) element<HTMLButtonElement>(id).disabled = !clip;
     this.renderTransport();
     this.renderTracks(clip);
-    this.targetOutput.textContent = target ? `${target.target}: ${target.id}` : 'Select a bone or artwork';
+    this.targetOutput.textContent = target ? `${target.target === 'bone' ? 'Bone' : 'Artwork'} · ${(target.target === 'bone'
+      ? doc.rig.bones.find(bone => bone.id === target.id)?.name : doc.nodes.get(target.id)?.name) ?? target.id}` : 'Select a bone or artwork';
     const opacity = this.property.querySelector<HTMLOptionElement>('option[value="opacity"]')!;
     opacity.disabled = target?.target !== 'artwork';
     if (opacity.disabled && this.property.value === 'opacity') this.property.value = 'x';
@@ -474,7 +502,7 @@ export class TimelineControls {
       this.valueEdited = false;
       const selected = keys[0];
       if (selected) {
-        this.value.value = String(displayValue(selected.track.property, selected.key.value));
+        this.value.value = String(Number(displayValue(selected.track.property, selected.key.value).toFixed(4)));
         this.setEasing(selected.key.easing ?? 'linear');
         const earliest = Math.min(...keys.map(entry => entry.key.time));
         this.keyTime.value = String(earliest);
@@ -485,13 +513,15 @@ export class TimelineControls {
           const values = target.target === 'bone' ? defaults.bones[target.id] : defaults.artwork[target.id];
           const property = this.property.value as Property;
           const value = values && property in values ? (values as ArtworkValues)[property] : 0;
-          this.value.value = String(displayValue(property, value));
+          this.value.value = String(Number(displayValue(property, value).toFixed(4)));
         } catch (error) {
           this.value.value = '';
           this.value.title = error instanceof Error ? error.message : String(error);
         }
       }
     }
+    const scrubbed = keys[0]?.track.property ?? this.property.value;
+    this.value.dataset.scrubStep = scrubbed === 'scaleX' || scrubbed === 'scaleY' || scrubbed === 'opacity' ? '0.01' : '1';
     this.value.disabled = (!target && !keys.length) || keys.some(entry => entry.track.property !== keys[0]?.track.property);
     this.renderEasing();
   }
@@ -514,6 +544,21 @@ export class TimelineControls {
     if (doc?.rigSelection) return { target: 'bone', id: doc.rigSelection.id };
     const id = doc?.selection[0];
     return id ? { target: 'artwork', id } : null;
+  }
+  private createClip(requested: string, resetPlayhead: boolean): void {
+    const doc = this.options.getDocument();
+    if (!doc) return;
+    let name = requested;
+    if (!name) {
+      let suffix = 1;
+      while (doc.clips.some(clip => clip.name === 'Clip ' + suffix)) suffix++;
+      name = 'Clip ' + suffix;
+    }
+    this.command('Create animation clip', current => current.createClip(name), () => {
+      this.clipId = doc.clips.find(clip => clip.name === name)?.id ?? null;
+      if (resetPlayhead) this.playhead = 0;
+      this.selected.clear();
+    });
   }
   private guard(action: () => void): void {
     try { action(); } catch (error) { this.pause(); this.options.onError(error); }
@@ -566,9 +611,14 @@ export class TimelineControls {
     this.time.value = number(this.playhead) + ' s';
     element('timeline-stage-state').textContent = this.staged ? 'Unkeyed stage changes · Set key to keep; scrub / Escape to discard' : this.autoKey.checked ? 'Auto-key ON · stage gestures author keys' : 'Auto-key OFF · stage changes need Set key';
     for (const marker of this.panel.querySelectorAll<HTMLElement>('.timeline-playhead')) marker.style.left = `${this.playhead * this.pixelsPerSecond}px`;
+    for (const line of this.panel.querySelectorAll('.timeline-graph-playhead')) {
+      line.setAttribute('x1', String(this.playhead * this.pixelsPerSecond)); line.setAttribute('x2', String(this.playhead * this.pixelsPerSecond));
+    }
   }
   private renderTracks(clip: AnimationClip | null): void {
-    const context = JSON.stringify([clip, this.fps, this.pixelsPerSecond, [...this.selected]]);
+    const names = this.options.getDocument();
+    const context = JSON.stringify([clip, this.fps, this.pixelsPerSecond, [...this.selected], [...this.collapsed], this.graphVisible, this.property.value,
+      names?.rig.bones.map(bone => bone.name), clip?.tracks.map(track => track.target === 'artwork' ? names?.nodes.get(track.id)?.name : '')]);
     if (context === this.trackContext) return;
     this.trackContext = context;
     const width = Math.max(1, (clip?.duration ?? 2) * this.pixelsPerSecond);
@@ -583,33 +633,265 @@ export class TimelineControls {
     }
     const marker = document.createElement('span'); marker.className = 'timeline-playhead'; marker.style.left = `${this.playhead * this.pixelsPerSecond}px`; ticks.append(marker);
     this.ruler.replaceChildren(rulerLabel, ticks);
-    const rows = clip?.tracks.map((track, trackIndex) => {
-      const row = document.createElement('div'); row.className = 'timeline-track';
-      const label = document.createElement('span'); label.className = 'timeline-track-name';
-      label.textContent = `${track.target} ${track.id} · ${track.property}`; label.title = label.textContent;
-      const keys = document.createElement('div'); keys.className = 'timeline-track-keys';
-      keys.style.width = `${width}px`;
+    const doc = this.options.getDocument();
+    const label = (target: Track['target'], id: string): string => (target === 'bone'
+      ? doc?.rig.bones.find(bone => bone.id === id)?.name : doc?.nodes.get(id)?.name) ?? id;
+    const channel: Record<string, string> = { x: 'X', y: 'Y', rotation: 'Rotation °', scaleX: 'Scale X', scaleY: 'Scale Y', opacity: 'Opacity' };
+    const groups = new Map<string, { target: Track['target']; id: string; tracks: { track: Track; index: number }[] }>();
+    clip?.tracks.forEach((track, index) => {
+      const key = `${track.target}|${track.id}`;
+      if (!groups.has(key)) groups.set(key, { target: track.target, id: track.id, tracks: [] });
+      groups.get(key)!.tracks.push({ track, index });
+    });
+    const keyLane = (): HTMLDivElement => {
+      const keys = document.createElement('div'); keys.className = 'timeline-track-keys'; keys.style.width = `${width}px`;
       const playhead = document.createElement('span'); playhead.className = 'timeline-playhead'; playhead.style.left = `${this.playhead * this.pixelsPerSecond}px`; keys.append(playhead);
-      keys.setAttribute('role', 'group'); keys.setAttribute('aria-label', label.textContent);
-      for (const key of track.keys) {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'timeline-key';
-        button.dataset.key = identity(track, key.time);
-        button.dataset.trackIndex = String(trackIndex);
-        button.dataset.keyTime = String(key.time);
-        button.textContent = '◆';
-        button.style.left = `${key.time * this.pixelsPerSecond}px`;
-        button.title = `${label.textContent}, frame ${number(key.time * this.fps)}, ${number(key.time)} s, value ${number(displayValue(track.property, key.value))}`;
-        button.setAttribute('aria-label', button.title);
-        button.setAttribute('aria-pressed', String(this.selected.has(button.dataset.key)));
-        keys.append(button);
+      return keys;
+    };
+    const rows: HTMLElement[] = [];
+    for (const [groupKey, group] of groups) {
+      const name = label(group.target, group.id), expanded = !this.collapsed.has(groupKey);
+      const header = document.createElement('div'); header.className = 'timeline-track timeline-group'; header.dataset.group = groupKey;
+      const title = document.createElement('span'); title.className = 'timeline-track-name timeline-group-label';
+      const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'timeline-group-toggle';
+      toggle.dataset.groupToggle = groupKey; toggle.textContent = expanded ? '▾' : '▸';
+      toggle.setAttribute('aria-expanded', String(expanded)); toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${name}`);
+      const select = document.createElement('button'); select.type = 'button'; select.className = 'timeline-group-name';
+      select.dataset.groupName = groupKey; select.textContent = name; select.title = `Select ${group.target === 'bone' ? 'bone' : 'artwork'} ${name}`;
+      title.append(toggle, select);
+      const summary = keyLane();
+      // One diamond per time on the object row moves every channel keyed at that time.
+      for (const time of [...new Set(group.tracks.flatMap(entry => entry.track.keys.map(key => key.time)))].sort((a, b) => a - b)) {
+        const keysAt = group.tracks.filter(entry => entry.track.keys.some(key => key.time === time)).map(entry => identity(entry.track, time));
+        const diamond = document.createElement('button'); diamond.type = 'button'; diamond.className = 'timeline-summary';
+        diamond.dataset.summary = groupKey; diamond.dataset.summaryTime = String(time); diamond.textContent = '◆';
+        diamond.style.left = `${time * this.pixelsPerSecond}px`;
+        diamond.title = `${name}, frame ${number(time * this.fps)}, ${keysAt.length} channel${keysAt.length === 1 ? '' : 's'}`;
+        diamond.setAttribute('aria-label', diamond.title);
+        diamond.setAttribute('aria-pressed', String(keysAt.every(key => this.selected.has(key))));
+        summary.append(diamond);
       }
-      row.append(label, keys); return row;
-    }) ?? [];
+      header.append(title, summary); rows.push(header);
+      if (!expanded) continue;
+      for (const { track, index: trackIndex } of group.tracks) {
+        const row = document.createElement('div'); row.className = 'timeline-track timeline-channel';
+        const labelElement = document.createElement('span'); labelElement.className = 'timeline-track-name timeline-channel-name';
+        labelElement.textContent = channel[track.property] ?? track.property;
+        const full = `${name} · ${labelElement.textContent}`; labelElement.title = full;
+        const keys = keyLane(); keys.setAttribute('role', 'group'); keys.setAttribute('aria-label', full);
+        track.keys.forEach((key, keyIndex) => {
+          const next = track.keys[keyIndex + 1];
+          if (next) {
+            const segment = document.createElement('span');
+            const easing = key.easing ?? 'linear';
+            segment.className = `timeline-segment is-${typeof easing === 'string' ? easing : 'cubic'}`;
+            segment.style.left = `${key.time * this.pixelsPerSecond}px`; segment.style.width = `${(next.time - key.time) * this.pixelsPerSecond}px`;
+            keys.append(segment);
+          }
+        });
+        for (const key of track.keys) {
+          const button = document.createElement('button'); button.type = 'button'; button.className = 'timeline-key';
+          button.dataset.key = identity(track, key.time);
+          button.dataset.trackIndex = String(trackIndex);
+          button.dataset.keyTime = String(key.time);
+          button.textContent = '◆';
+          button.style.left = `${key.time * this.pixelsPerSecond}px`;
+          button.title = `${full}, frame ${number(key.time * this.fps)}, ${number(key.time)} s, value ${number(displayValue(track.property, key.value))}`;
+          button.setAttribute('aria-label', button.title);
+          button.setAttribute('aria-pressed', String(this.selected.has(button.dataset.key)));
+          keys.append(button);
+        }
+        row.append(labelElement, keys); rows.push(row);
+      }
+    }
     if (!rows.length) {
       const empty = document.createElement('p'); empty.className = 'timeline-note';
-      empty.textContent = clip ? 'No keys. Select a bone or artwork, choose a channel, then Insert key.' : 'Create a named clip to begin animating.';
+      empty.textContent = clip ? 'No keys yet. Drag a bone or artwork on the canvas (Auto-key), or use Set key.' : 'Create a clip, or drag on the canvas to start one.';
       this.tracks.replaceChildren(empty);
     } else this.tracks.replaceChildren(...rows);
+    this.renderGraph(clip);
+  }
+  /** Value-over-time curves for the selected keys' channels (or the chosen channel of the target),
+   * drawn with the playback interpolator; keys and cubic handles are draggable. */
+  private renderGraph(clip: AnimationClip | null): void {
+    this.graphToggle.setAttribute('aria-pressed', String(this.graphVisible));
+    this.tracks.parentElement!.classList.toggle('has-graph', this.graphVisible);
+    if (!this.graphVisible || !clip) return;
+    const selectedTracks = new Set(this.selectedKeys().map(entry => entry.ref.track));
+    const target = this.target();
+    if (!selectedTracks.size && target) clip.tracks.forEach((track, index) => {
+      if (track.target === target.target && track.id === target.id && track.property === this.property.value) selectedTracks.add(index);
+    });
+    const shown = [...selectedTracks].map(index => ({ index, track: clip.tracks[index]! }));
+    const width = Math.max(1, clip.duration * this.pixelsPerSecond), height = 180, pad = 14;
+    const row = document.createElement('div'); row.className = 'timeline-track timeline-graph-row';
+    const legend = document.createElement('span'); legend.className = 'timeline-track-name timeline-graph-legend';
+    const lane = document.createElement('div'); lane.className = 'timeline-track-keys timeline-graph-lane'; lane.style.width = `${width}px`;
+    row.append(legend, lane); this.tracks.append(row);
+    if (!shown.length) { legend.textContent = 'Graph · select keys or a keyed channel'; return; }
+    const values = shown.flatMap(({ track }) => track.keys.map(key => displayValue(track.property, key.value)));
+    let min = Math.min(...values), max = Math.max(...values);
+    if (max - min < 1e-9) { min -= 1; max += 1; }
+    const span = max - min;
+    const x = (time: number): number => time * this.pixelsPerSecond;
+    const y = (value: number): number => pad + (max - value) / span * (height - 2 * pad);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(width)); svg.setAttribute('height', String(height)); svg.setAttribute('class', 'timeline-graph');
+    svg.dataset.graphScale = String(span / (height - 2 * pad));
+    const make = <K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, string>): SVGElementTagNameMap[K] => {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      return node;
+    };
+    for (const value of [min, (min + max) / 2, max]) {
+      svg.append(make('line', { x1: '0', x2: String(width), y1: String(y(value)), y2: String(y(value)), class: 'timeline-graph-grid' }));
+      const text = make('text', { x: '2', y: String(y(value) - 2), class: 'timeline-graph-value' }); text.textContent = number(Number(value.toFixed(2))); svg.append(text);
+    }
+    svg.append(make('line', { x1: String(x(this.playhead)), x2: String(x(this.playhead)), y1: '0', y2: String(height), class: 'timeline-graph-playhead' }));
+    const channel: Record<string, string> = { x: 'X', y: 'Y', rotation: 'Rot°', scaleX: 'Scale X', scaleY: 'Scale Y', opacity: 'Opacity' };
+    legend.replaceChildren(...shown.map(({ track }, order) => {
+      const item = document.createElement('span'); item.className = `timeline-graph-key-${order % 5}`;
+      item.textContent = channel[track.property] ?? track.property; return item;
+    }));
+    shown.forEach(({ index, track }, order) => {
+      let d = '';
+      for (let px = 0; px <= width; px += 2) {
+        const time = Math.min(clip.duration, px / this.pixelsPerSecond);
+        d += `${px ? 'L' : 'M'}${px} ${y(displayValue(track.property, sampleTrack(track.keys, time)))}`;
+      }
+      svg.append(make('path', { d, class: `timeline-graph-curve timeline-graph-key-${order % 5}` }));
+      track.keys.forEach((key, keyIndex) => {
+        const id = identity(track, key.time), next = track.keys[keyIndex + 1];
+        const selected = this.selected.has(id);
+        if (selected && next && typeof key.easing === 'object') {
+          const dt = next.time - key.time, v0 = displayValue(track.property, key.value), dv = displayValue(track.property, next.value) - v0;
+          const handles = [[key.time, v0, key.easing.x1, key.easing.y1], [next.time, v0 + dv, key.easing.x2, key.easing.y2]] as const;
+          handles.forEach(([anchorTime, anchorValue, hx, hy], which) => {
+            const hxTime = key.time + hx * dt, hyValue = v0 + hy * dv;
+            svg.append(make('line', { x1: String(x(anchorTime)), y1: String(y(anchorValue)), x2: String(x(hxTime)), y2: String(y(hyValue)), class: 'timeline-graph-handle-line' }));
+            const handle = make('circle', { cx: String(x(hxTime)), cy: String(y(hyValue)), r: '5', class: 'timeline-graph-handle' });
+            handle.dataset.graphHandle = String(which + 1); handle.dataset.trackIndex = String(index); handle.dataset.keyTime = String(key.time);
+            svg.append(handle);
+          });
+        }
+        const point = make('circle', { cx: String(x(key.time)), cy: String(y(displayValue(track.property, key.value))), r: selected ? '6' : '4.5',
+          class: `timeline-graph-point timeline-graph-key-${order % 5}${selected ? ' is-selected' : ''}` });
+        point.dataset.graphKey = id; point.dataset.trackIndex = String(index); point.dataset.keyTime = String(key.time);
+        svg.append(point);
+      });
+    });
+    lane.append(svg);
+  }
+
+  private beginGraphEdit(event: PointerEvent): void {
+    const element = (event.target as Element).closest<SVGElement>('[data-graph-key],[data-graph-handle]');
+    const clip = this.clip(), svg = (event.target as Element).closest<SVGSVGElement>('svg.timeline-graph');
+    if (event.button !== 0 || !element || !clip || !svg || !this.prepare()) return;
+    const trackIndex = Number(element.dataset.trackIndex), time = Number(element.dataset.keyTime), track = clip.tracks[trackIndex];
+    const key = track?.keys.find(candidate => candidate.time === time);
+    if (!track || !key) return;
+    const handle = element.dataset.graphHandle ? Number(element.dataset.graphHandle) as 1 | 2 : 0;
+    if (!handle) {
+      const id = identity(track, time);
+      if (event.shiftKey || event.ctrlKey || event.metaKey) { if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id); }
+      else if (!this.selected.has(id)) this.selected = new Set([id]);
+    }
+    this.graphEdit = { pointer: event.pointerId, x: event.clientX, y: event.clientY, clip, trackIndex, time, value: displayValue(track.property, key.value), handle,
+      scale: Number(svg.dataset.graphScale), moved: false };
+    this.options.getDocument()!.beginClipGesture(this.clipId!, handle ? 'Edit animation easing' : 'Edit animation key');
+    this.options.onGestureState(true);
+    this.tracks.setPointerCapture(event.pointerId);
+    event.preventDefault(); event.stopPropagation();
+    this.trackContext = ''; this.renderTracks(clip);
+  }
+
+  private dragGraph(event: PointerEvent): void {
+    const edit = this.graphEdit;
+    if (!edit || edit.pointer !== event.pointerId) return;
+    if (!edit.moved && Math.hypot(event.clientX - edit.x, event.clientY - edit.y) < 3) return;
+    const track = edit.clip.tracks[edit.trackIndex]!, keyIndex = track.keys.findIndex(key => key.time === edit.time), key = track.keys[keyIndex]!;
+    let keys: Keyframe[];
+    if (edit.handle) {
+      const next = track.keys[keyIndex + 1];
+      if (!next || typeof key.easing !== 'object') return;
+      const dt = next.time - key.time, v0 = displayValue(track.property, key.value), dv = displayValue(track.property, next.value) - v0;
+      const ticks = this.ruler.querySelector('.timeline-ruler-ticks')!.getBoundingClientRect();
+      const time = (event.clientX - ticks.left) / this.pixelsPerSecond;
+      const anchorY = edit.handle === 1 ? key.easing.y1 : key.easing.y2;
+      const startValue = v0 + anchorY * dv - (event.clientY - edit.y) * edit.scale;
+      const hx = Math.max(0, Math.min(1, (time - key.time) / dt));
+      const hy = Math.abs(dv) < 1e-12 ? anchorY : Math.max(0, Math.min(1, (startValue - v0) / dv));
+      const easing = edit.handle === 1 ? { ...key.easing, x1: hx, y1: hy } : { ...key.easing, x2: hx, y2: hy };
+      keys = track.keys.map((candidate, index) => index === keyIndex ? { ...candidate, easing } : candidate);
+    } else {
+      const time = Math.max(0, Math.min(edit.clip.duration, this.snapped(edit.time + (event.clientX - edit.x) / this.pixelsPerSecond)));
+      const value = authoredValue(track.property, edit.value - (event.clientY - edit.y) * edit.scale);
+      // Keys may not pass through another key of the same channel.
+      if (track.keys.some((candidate, index) => index !== keyIndex && candidate.time === time)) return;
+      keys = track.keys.map((candidate, index) => index === keyIndex ? { ...candidate, time, value } : candidate).sort((a, b) => a.time - b.time);
+    }
+    const clip = { ...edit.clip, tracks: edit.clip.tracks.map((candidate, index) => index === edit.trackIndex ? { ...candidate, keys } as Track : candidate) };
+    try {
+      this.options.getDocument()!.previewClip(clip);
+      edit.moved = true;
+      if (!edit.handle) {
+        const moved = keys.find(candidate => !track.keys.includes(candidate))!;
+        this.selected = new Set([identity(track, moved.time)]);
+      }
+      this.trackContext = ''; this.renderTracks(clip); this.options.onPreview();
+    } catch (error) { this.options.onError(error); }
+  }
+
+  private finishGraph(cancel: boolean): void {
+    const edit = this.graphEdit;
+    if (!edit) return;
+    this.graphEdit = null;
+    const doc = this.options.getDocument()!;
+    try { if (cancel || !edit.moved) doc.cancelGesture(); else doc.commitGesture(); }
+    catch (error) { doc.cancelGesture(); this.options.onError(error); }
+    finally {
+      if (this.tracks.hasPointerCapture(edit.pointer)) this.tracks.releasePointerCapture(edit.pointer);
+      if (cancel) this.selected = new Set([identity(edit.clip.tracks[edit.trackIndex]!, edit.time)]);
+      this.options.onGestureState(false); this.trackContext = ''; this.render(); this.options.onCommit();
+    }
+  }
+
+  private beginMarquee(event: PointerEvent): void {
+    if (!this.prepare() || !this.clip()) return;
+    const box = document.createElement('div'); box.className = 'timeline-marquee';
+    this.tracks.append(box);
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    this.marquee = { pointer: event.pointerId, x: event.clientX, y: event.clientY, additive, base: new Set(additive ? this.selected : []), box };
+    this.tracks.setPointerCapture(event.pointerId);
+    this.dragMarquee(event);
+    event.preventDefault();
+  }
+  private dragMarquee(event: PointerEvent): void {
+    const marquee = this.marquee;
+    if (!marquee || event.pointerId !== marquee.pointer) return;
+    const origin = this.tracks.getBoundingClientRect();
+    const left = Math.min(marquee.x, event.clientX), top = Math.min(marquee.y, event.clientY);
+    const right = Math.max(marquee.x, event.clientX), bottom = Math.max(marquee.y, event.clientY);
+    Object.assign(marquee.box.style, { left: `${left - origin.left}px`, top: `${top - origin.top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+    const hits = new Set(marquee.base);
+    for (const button of this.tracks.querySelectorAll<HTMLButtonElement>('[data-key]')) {
+      const rect = button.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      if (x >= left && x <= right && y >= top && y <= bottom) hits.add(button.dataset.key!);
+    }
+    for (const button of this.tracks.querySelectorAll<HTMLButtonElement>('[data-key]')) button.setAttribute('aria-pressed', String(hits.has(button.dataset.key!)));
+    this.marqueeHits = hits;
+  }
+  private marqueeHits = new Set<string>();
+  private finishMarquee(cancel: boolean): void {
+    const marquee = this.marquee;
+    if (!marquee) return;
+    this.marquee = null;
+    marquee.box.remove();
+    if (this.tracks.hasPointerCapture(marquee.pointer)) this.tracks.releasePointerCapture(marquee.pointer);
+    if (!cancel) this.selected = this.marqueeHits;
+    this.marqueeHits = new Set();
+    this.trackContext = '';
+    this.render();
   }
   private selectedKeys(): SelectedKey[] {
     const result: SelectedKey[] = [];
@@ -638,19 +920,25 @@ export class TimelineControls {
   }
 
   private beginKeyDrag(event: PointerEvent): void {
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-key]');
+    const summary = (event.target as Element).closest<HTMLButtonElement>('[data-summary]');
+    const button = summary ?? (event.target as Element).closest<HTMLButtonElement>('[data-key]');
     if (event.button !== 0 || !button || !this.prepare() || !this.clip()) return;
-    const identity = button.dataset.key!;
+    const time = Number(summary ? summary.dataset.summaryTime : button.dataset.keyTime);
+    // A summary diamond stands for every channel of its object keyed at that time.
+    const members = summary ? this.clip()!.tracks.filter(track => `${track.target}|${track.id}` === summary.dataset.summary && track.keys.some(key => key.time === time))
+      .map(track => identity(track, time)) : [button.dataset.key!];
+    const identityKey = members[0]!;
     if (event.shiftKey || event.ctrlKey || event.metaKey) {
-      if (this.selected.has(identity)) this.selected.delete(identity); else this.selected.add(identity);
-    } else if (!this.selected.has(identity)) { this.selected.clear(); this.selected.add(identity); }
-    const track = this.clip()!.tracks[Number(button.dataset.trackIndex)];
+      const all = members.every(key => this.selected.has(key));
+      for (const key of members) if (all) this.selected.delete(key); else this.selected.add(key);
+    } else if (!members.every(key => this.selected.has(key))) { this.selected = new Set(members); }
+    const track = summary ? undefined : this.clip()!.tracks[Number(button.dataset.trackIndex)];
     if (track) this.property.value = track.property;
     this.render();
     const keys = this.selectedKeys();
     if (!keys.length) return;
     this.pointerEdit = { pointer: event.pointerId, x: event.clientX, clip: this.clip()!, keys, duplicate: event.altKey, moved: false, valid: true,
-      clickSelection: event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ? null : identity };
+      clickSelection: event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ? null : identityKey, clickMembers: members };
     this.options.getDocument()!.beginClipGesture(this.clipId!, event.altKey ? 'Duplicate animation keys' : 'Move animation keys');
     this.options.onGestureState(true);
     this.panel.focus({ preventScroll: true });
@@ -689,7 +977,7 @@ export class TimelineControls {
       if (cancel || !gesture.moved || !gesture.valid) {
         doc.cancelGesture();
         this.selected = new Set(gesture.keys.map(key => identity(key.track, key.key.time)));
-        if (!cancel && !gesture.moved && gesture.clickSelection) this.selected = new Set([gesture.clickSelection]);
+        if (!cancel && !gesture.moved && gesture.clickSelection) this.selected = new Set(gesture.clickMembers);
       } else doc.commitGesture();
     } catch (error) { doc.cancelGesture(); this.options.onError(error); }
     finally {

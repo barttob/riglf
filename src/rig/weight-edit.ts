@@ -47,6 +47,7 @@ function scalar(sample: ContourSample, bone: number): number {
 function editWeights(
   binding: WeightedBinding, rig: RigState, boneId: string,
   target: (sample: ContourSample, part: number, contour: number, vertex: number, bone: number) => number,
+  forced: ReadonlySet<string> = new Set(),
 ): WeightedBinding {
   const bones = evaluateRig(rig, 'setup');
   if (bones.length > MAX_WEIGHTED_BONES) throw new Error(`Weight editing supports at most ${MAX_WEIGHTED_BONES} bones`);
@@ -75,6 +76,8 @@ function editWeights(
     return nearest ? ensureBone(nearest) : undefined;
   };
   let parts: WeightedPart[] | undefined;
+  // Explicitly targeted vertices count as hand-corrected even when their value already matched.
+  const manual = new Set([...(binding.manual ?? []), ...forced]);
   for (let p = 0; p < binding.parts.length; p++) {
     const part = binding.parts[p]!;
     let contours: (readonly ContourSample[])[] | undefined;
@@ -105,6 +108,7 @@ function editWeights(
           influence.bone === influences[index]!.bone && influence.weight === influences[index]!.weight)) continue;
         samples ??= ring.slice();
         samples[v] = Object.freeze({ point: sample.point, influences });
+        manual.add(`${p}:${c}:${v}`);
       }
       if (samples) {
         contours ??= part.contours.slice();
@@ -116,7 +120,8 @@ function editWeights(
       parts[p] = Object.freeze({ ...part, contours: Object.freeze(contours) });
     }
   }
-  return parts ? Object.freeze({ ...binding, boneIds, inverseBinds, parts: Object.freeze(parts) }) : binding;
+  // A no-op edit stays a no-op: targeted vertices are only recorded alongside a real change.
+  return parts ? Object.freeze({ ...binding, boneIds, inverseBinds, parts: Object.freeze(parts), manual: Object.freeze([...manual].sort()) }) : binding;
 }
 
 /** Set the selected bone's absolute scalar; reserve it before pruning the other influences. */
@@ -131,7 +136,7 @@ export function setWeightedVertexWeight(
     selected.add(`${part}:${contour}:${vertex}`);
   }
   return editWeights(binding, rig, boneId, (sample, p, c, v, bone) =>
-    selected.has(`${p}:${c}:${v}`) ? weight : scalar(sample, bone));
+    selected.has(`${p}:${c}:${v}`) ? weight : scalar(sample, bone), selected);
 }
 
 /** Dab spacing as a fraction of the radius; total dabs per stroke are capped to bound preview cost. */

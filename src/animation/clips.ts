@@ -112,6 +112,12 @@ function sample(keys: readonly Keyframe[], time: number): number {
   return (1 - progress) * a.value + progress * b.value;
 }
 
+/** The exact per-track interpolation playback uses, for editors that draw value curves. Keys must be sorted. */
+export function sampleTrack(keys: readonly Keyframe[], time: number): number {
+  if (!keys.length) throw new Error('A track needs at least one key');
+  return sample(keys, time);
+}
+
 /** Validate/copy once; seeking never mutates authored keys, defaults or prior results. */
 export function compileAnimation(animation: ArtboardAnimation): readonly ClipEvaluator[] {
   if (!animation.artboardId.trim()) throw new Error('Animation needs an artboard ID');

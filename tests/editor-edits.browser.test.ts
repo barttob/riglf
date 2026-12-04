@@ -223,6 +223,7 @@ test('vertical numeric drags preview once, support precision, and cancel without
     await row(page, 'left').locator(':scope > .tree-row').click();
     const initial = await matrix(page, id);
     const scrub = async (precise = false, cancel = false): Promise<void> => {
+      await page.locator('#edit-x').scrollIntoViewIfNeeded();
       const box = await page.locator('#edit-x').boundingBox();
       assert.ok(box);
       const x = box.x + box.width / 2, y = box.y + box.height / 2;
@@ -355,8 +356,12 @@ test('multi-selection drives ordering, grouping, safe rename, subtree duplicatio
 
     await page.locator('#svg-file').setInputFiles(fileURLToPath(new URL('../fixtures/stroked-arm.svg', import.meta.url)));
     await row(page, 'Rest arm with two connected bones').waitFor();
-    assert.equal(await page.locator('#undo').isEnabled(), false, 'Successful import starts a fresh document history');
-    assert.equal(await page.locator('#redo').isEnabled(), false);
+    assert.equal(await page.locator('#undo').isEnabled(), true, 'An appended import is undoable without deleting the prior board');
+    await undo(page);
+    assert.deepEqual(new Set(await selection(page)), new Set(clonedIds));
+    for (const id of clonedIds) assert.equal(await node(page, id).count(), 1);
+    await redo(page);
+    await row(page, 'Rest arm with two connected bones').waitFor();
   });
 });
 
@@ -551,5 +556,27 @@ test('Ctrl/Cmd shortcuts duplicate, group, ungroup, reorder, undo and redo throu
     const before = await siblings(page, left);
     await page.keyboard.press('Control+BracketRight');
     assert.equal((await siblings(page, left)).indexOf(left), before.indexOf(left) + 1, 'Ctrl+] brings the layer forward');
+  });
+});
+
+test('drag-scrubbing a percent scale field moves one percent per step; Ctrl is ten times coarser', {timeout: 30000}, async () => {
+  await withEditor(async page => {
+    await page.locator('#svg-file').setInputFiles({name: 'box.svg', mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><path id="box" aria-label="Box" d="M20 20H80V80H20Z"/></svg>')});
+    await page.locator('#hierarchy').getByRole('treeitem', {name: 'Box', exact: true}).locator(':scope > .tree-row').click();
+    const scrub = async (modifier: 'Control' | null, pixels: number): Promise<number> => {
+      const input = page.locator('#edit-scale-x');
+      await input.scrollIntoViewIfNeeded();
+      const box = (await input.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+      if (modifier) await page.keyboard.down(modifier);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - pixels, {steps: 8});
+      const value = Number(await input.inputValue());
+      await page.mouse.up(); if (modifier) await page.keyboard.up(modifier);
+      return value;
+    };
+    assert.equal(await scrub(null, 24), 112, '24 px up previews +12 % (2 px per percent)');
+    assert.equal(await page.locator('#undo').getAttribute('title'), 'Undo Scale artwork');
+    assert.ok(await scrub('Control', 24) >= 190, 'Ctrl scrubs ten times faster');
   });
 });

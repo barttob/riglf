@@ -169,9 +169,9 @@ test('five-bone binds prune to four influences; vertex selection follows topolog
     const art = page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true});
     await art.locator(':scope > .tree-row').click(); await page.locator('#bind-weighted').click();
     await page.locator('#tool-weights').click();
-    await page.locator('#automatic-smooth').click();
+    // Explicit wide bone influence makes all five bones overlap, so the bind must prune to four.
+    for (const id of bones) { await page.locator('#weight-bone').selectOption(id); await numberField(page,'#bone-influence-range',200); }
     assertPruned(await influenceTable(page,bones),true);
-    await page.locator('#automatic-cancel').click();
 
     await page.locator('#weight-bone').selectOption(last);
     const first = await vertexPoint(page,20),second = await vertexPoint(page,22);
@@ -202,6 +202,9 @@ test('five-bone binds prune to four influences; vertex selection follows topolog
     assert.equal(await page.locator('#weight-selection-count').innerText(),'0 selected vertices','Undoing regeneration clears stale vertex references');
 
     await page.locator('#undo').click(); await page.locator('#undo').click();
+    for (let index = 0; index < bones.length; index++) {
+      assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Set bone influence'); await page.locator('#undo').click();
+    }
     assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Bind with automatic weights');
     assert.equal(await page.locator('#tool-weights').getAttribute('aria-pressed'),'true');
     await page.locator('#undo').click();
@@ -294,7 +297,7 @@ test('painting another weighted mesh retargets to it; Pose strokes explain inste
   } finally { await browser.close(); await server.close(); }
 });
 
-test('automatic candidates preserve manual weights and redo, stay unsaved, and test deformation in Pose before one Apply', {timeout:30000}, async () => {
+test('automatic candidates keep manual corrections by default, stay unsaved, and test deformation in Pose before one Apply', {timeout:30000}, async () => {
   const server = await startEditorServer(0),browser = await chromium.launch();
   try {
     const page = await browser.newPage({viewport:{width:1600,height:1040}});
@@ -314,8 +317,6 @@ test('automatic candidates preserve manual weights and redo, stay unsaved, and t
     await page.locator('#weight-bone').selectOption(child);
     const manual = await weights(page),count = manual.length;
     assert.ok(manual.every(item => item.weight === 0));
-    await page.locator('#weight-value').fill('25'); await page.locator('#weight-apply').click(); await page.locator('#undo').click();
-    assert.equal(await page.locator('#redo').isEnabled(),true);
     const savedWeights = async () => {
       const pending = page.waitForEvent('download'); await page.locator('#save-project').click();
       const stream = await (await pending).createReadStream(),chunks:Buffer[] = [];
@@ -325,22 +326,16 @@ test('automatic candidates preserve manual weights and redo, stay unsaved, and t
       return project.artboards.find(board => board.id === project.activeArtboardId)!.document.weightedBindings;
     };
     const saved = await savedWeights();
-    await page.locator('#automatic-smooth').click(); await page.locator('#automatic-bone').selectOption(child);
+    assert.equal(saved.find(binding => binding.nodeId === arm)!.manual!.length,count,'Assign fully records every vertex as hand-corrected');
+    await page.locator('#automatic-smooth').click();
+    assert.deepEqual(await weights(page),manual,'Kept manual corrections are not overwritten by a candidate');
+    await page.locator('#automatic-keep-manual').uncheck();
     assert.equal((await weights(page)).length,count,'Candidates keep fixed topology');
     assert.notDeepEqual(await weights(page),manual,'Candidate colors show changed influences');
     assert.deepEqual(await savedWeights(),saved,'Saving while previewing retains original manual corrections');
     await page.locator('#automatic-cancel').click();
     assert.deepEqual(await weights(page),manual);
-    assert.equal(await page.locator('#redo').isEnabled(),true,'Cancel preserves the redo branch');
-    await page.locator('#redo').click(); assert.ok((await weights(page)).every(item => Math.abs(item.weight-.25) < 1e-9));
-    await page.locator('#undo').click();
-    await page.locator('#automatic-tight').click();
-    for (const id of bones) {
-      await page.locator('#automatic-bone').selectOption(id);
-      await numberField(page,'#automatic-range',0.001);
-    }
-    assert.match(await page.locator('#automatic-weights').innerText(),/uncovered contour samples use the nearest bone/);
-    await page.locator('#automatic-smooth').click(); await page.locator('#automatic-bone').selectOption(child);
+    await page.locator('#automatic-smooth').click();
     await page.locator('#mode-pose').click(); await page.locator('#weight-bone').selectOption(child);
     await numberField(page,'#bone-rotation',60);
     assert.equal(await page.locator('#automatic-preview-status').isVisible(),true,'Pose edits retain candidate preview');
@@ -351,18 +346,84 @@ test('automatic candidates preserve manual weights and redo, stay unsaved, and t
     assert.ok(candidateHeight > await height()+30,'Pose previews deform with candidate weights; Cancel restores shoulder-only corrections');
     assert.deepEqual(await weights(page),manual);
     await page.locator('#mode-setup').click();
-    await page.locator('#automatic-smooth').click(); await page.locator('#automatic-bone').selectOption(child);
-    await numberField(page,'#automatic-range',155); await numberField(page,'#automatic-softness',0.7);
+    await page.locator('#automatic-blend').fill('80'); await page.locator('#automatic-blend').dispatchEvent('change');
+    assert.match(await page.locator('#automatic-preview-status').innerText(),/falloff 80%/);
     const candidate = await weights(page);
     await page.locator('#automatic-apply').click();
     assert.deepEqual(await weights(page),candidate);
     assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Apply automatic weights');
-    const applied = await savedWeights();
-    const config = applied.find(binding => binding.nodeId === arm)!.automatic!;
-    assert.equal(config.preset,'smooth');
-    assert.deepEqual(config.bones.find(bone => bone.boneId === child),{boneId:child,range:155,softness:0.7});
+    const config = (await savedWeights()).find(binding => binding.nodeId === arm)!.automatic!;
+    assert.equal(config.preset,'smooth'); assert.equal(config.blend,0.8);
     await page.locator('#undo').click(); assert.deepEqual(await weights(page),manual,'One Undo restores all manual corrections');
     await page.locator('#redo').click(); assert.deepEqual(await weights(page),candidate);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('bone influence range and softness are bone properties: inspector, canvas capsule drag, reweight and undo', {timeout:30000}, async () => {
+  const server = await startEditorServer(0),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1600,height:1040}});
+    page.setDefaultTimeout(4000);
+    const errors:string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await page.locator('#svg-file').setInputFiles('fixtures/weighted-arm.svg');
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).waitFor();
+    await page.locator('#new-root-bone').click(); await drag(page,await point(page,60,110),await point(page,140,110));
+    await page.locator('#tool-bone').click(); await drag(page,await point(page,140,110),await point(page,220,110));
+    const art = page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true});
+    await art.locator(':scope > .tree-row').click(); await page.locator('#bind-weighted').click();
+    await page.locator('#tool-weights').click();
+    const child = await page.locator('#weight-bone').inputValue();
+    const capsule = page.locator(`#skeleton-overlay [data-influence-bone="${child}"]`);
+    const automatic = Number(await capsule.getAttribute('data-influence-range'));
+    assert.ok(automatic > 14 && automatic < 60,'Automatic range fits the 28-unit-thick arm, not bone length');
+    assert.match(await page.locator('#bone-influence-range').getAttribute('placeholder') ?? '',/^Auto · /);
+    const before = await weights(page);
+    await numberField(page,'#bone-influence-range',6); await numberField(page,'#bone-influence-softness',70);
+    assert.equal(await capsule.getAttribute('data-influence-range'),'6');
+    assert.equal(await capsule.getAttribute('data-influence-softness'),'0.7');
+    assert.notDeepEqual(await weights(page),before,'Changing the range reweights immediately');
+    assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Set bone influence');
+    // Drag the capsule edge outward to 30 units from the forearm segment.
+    const edge = await point(page,180,116),out = await point(page,180,140);
+    await page.locator('#tool-select').click(); await page.locator('#weight-bone').count();
+    await page.mouse.move(edge.x,edge.y); await page.mouse.down(); await page.mouse.move(out.x,out.y,{steps:4}); await page.mouse.up();
+    assert.ok(Math.abs(Number(await capsule.getAttribute('data-influence-range'))-30) < 0.5);
+    await page.locator('#undo').click();
+    assert.equal(await capsule.getAttribute('data-influence-range'),'6');
+    await page.locator('#bone-influence-auto').click();
+    assert.equal(Number(await capsule.getAttribute('data-influence-range')),automatic);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('in Paint mode a click on a bone switches bones without painting; painted edits stay marked and kept', {timeout:30000}, async () => {
+  const server = await startEditorServer(0),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1600,height:1040}});
+    page.setDefaultTimeout(4000);
+    const errors:string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await page.locator('#svg-file').setInputFiles('fixtures/weighted-arm.svg');
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).waitFor();
+    await page.locator('#new-root-bone').click(); await drag(page,await point(page,60,110),await point(page,140,110));
+    await page.locator('#tool-bone').click(); await drag(page,await point(page,140,110),await point(page,220,110));
+    const [root,child] = await page.locator('#skeleton-tree [data-bone-id]').evaluateAll(elements => elements.map(element => element.getAttribute('data-bone-id')!));
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'Continuous arm',exact:true}).locator(':scope > .tree-row').click();
+    await page.locator('#bind-weighted').click();
+    await page.locator('#tool-weights').click(); await page.locator('#weight-bone').selectOption(child!);
+    await page.locator('#weight-operation').selectOption('subtract'); await numberField(page,'#weight-strength',100);
+    await drag(page,await point(page,150,100),await point(page,200,100),8);
+    const painted = await weights(page),history = await page.locator('#undo').getAttribute('title');
+    assert.ok(await page.locator('#mesh-overlay [data-weight-manual="true"]').count() > 0,'Painted vertices are marked as hand-corrected');
+    await page.locator('#weight-bone').selectOption(root!); const rootBefore = await weights(page);
+    await page.locator('#weight-bone').selectOption(child!);
+    // Clicking the root bone (over the mesh) switches bones; a stroke would have subtracted the child near the click.
+    const body = await point(page,80,110); await page.mouse.click(body.x,body.y);
+    assert.equal(await page.locator('#weight-bone').inputValue(),root);
+    assert.deepEqual(await weights(page),rootBefore,'The click painted nothing');
+    assert.equal(await page.locator('#undo').getAttribute('title'),history);
+    await page.locator('#weight-bone').selectOption(child!);
+    assert.deepEqual(await weights(page),painted,'Painted weights are unchanged after switching bones');
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); await server.close(); }
 });

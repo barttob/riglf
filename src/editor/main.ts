@@ -122,6 +122,9 @@ const stage = new ArtworkStage(element('stage-host'),{
   },
   onSelectWeightVertex:(vertex,additive) => weightControls.selectVertex(vertex,additive),
   onWeightTarget:nodeId => weightControls.setTarget(nodeId),
+  onSelectArtboard:id => { if (id !== workspace.active?.id) changeArtboards(() => workspace.switchTo(id)); },
+  onResizeArtboard:(width,height) => runCommand('Artboard resized; artwork and skeleton unchanged.',doc => doc.resizeArtboard(width,height)),
+  onBoneInfluence:(boneId,influence) => runCommand('Bone influence updated; weighted artwork reweighted.',doc => doc.setBoneInfluence(boneId,influence)),
   onWeightStroke:(phase,points,brush) => {
     if (!model) return false;
     try {
@@ -177,6 +180,7 @@ const rigControls = new RigControls({
     else refreshDocument();
   },
   onError:error => showError(error),
+  onInfluencePreview:preview => stage.setInfluencePreview(preview),
 });
 const bindingControls = new BindingControls({
   getDocument:() => model,
@@ -211,6 +215,7 @@ const timeline = new TimelineControls({
   onGestureState:active => { stageGesture = active; },
   onCommit:() => refreshDocument(),
   prepare:() => prepareTimeline(),
+  onSelectTarget:target => { if (target.target === 'bone') selectBone({id:target.id,part:'bone'}); else selectNode(target.id); },
 });
 const localAutosave = new LocalAutosave(createAutosaveStorage(),renderAutosaveStatus);
 
@@ -311,6 +316,7 @@ function refreshScene(): void {
 }
 function refreshDocument(): void {
   if (!model) return;
+  stage.setInfluencePreview(null);
   timeline.render();
   // Undo, detach, path deletion or bone deletion can remove the last weighted target under the Weights tool.
   if (activeTool === 'weights' && !model.weightedBindings.size && !stageGesture && !boneGesture && !weightGesture) setTool('select');
@@ -577,7 +583,9 @@ function transformInput(field: TransformField,label: string,value: number|undefi
   input.id = 'edit-'+field; input.setAttribute('aria-label',label);
   input.value = value === undefined ? '' : String(Number(value.toFixed(5)));
   if (value === undefined) input.placeholder = 'Not visible';
-  input.step = '1'; if (field.startsWith('scale')) input.min = '0.01'; input.disabled = disabled;
+  // Scale fields are percentages, so a whole unit per step suits every transform field.
+  input.step = 'any'; input.dataset.scrubStep = '1';
+  if (field.startsWith('scale')) input.min = '0.01'; input.disabled = disabled;
   input.addEventListener('focus',() => beginField(input,field));
   input.addEventListener('input',() => { if (!fieldGesture) beginField(input,field); previewField(); });
   input.addEventListener('blur',() => finishField());
@@ -843,10 +851,12 @@ function renderArtboards(): void {
     const option = make('option','',board.name); option.value = board.id; return option;
   }));
   list.value = board?.id ?? ''; list.disabled = !board || fileBusy;
+  stage.setBoardPreviews(workspace.artboards.map(entry => ({id:entry.id,name:entry.name,scene:entry.document.scene})),board?.id ?? null);
   const name = element<HTMLInputElement>('artboard-name');
   if (document.activeElement !== name) name.value = board?.name ?? '';
   name.disabled = !board || fileBusy;
   element<HTMLButtonElement>('add-artboard').disabled = fileBusy;
+  element<HTMLButtonElement>('place-svg').disabled = !board || fileBusy || !!model?.animating || model?.mode !== 'setup';
   element<HTMLButtonElement>('duplicate-artboard').disabled = !board || fileBusy;
   element<HTMLButtonElement>('delete-artboard').disabled = workspace.artboards.length < 2 || fileBusy;
   for (const dimension of ['width','height'] as const) {
@@ -1006,7 +1016,9 @@ function showReport(): void {
 }
 reportButton.addEventListener('click',showReport,{signal});
 element('close-report').addEventListener('click',() => reportDialog.close(),{signal});
-importButton.addEventListener('click',() => fileInput.click(),{signal});
+let placeRequested = false;
+importButton.addEventListener('click',() => { placeRequested = false; fileInput.click(); },{signal});
+element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
   recoveryObsolete = true;
@@ -1020,10 +1032,20 @@ fileInput.addEventListener('change',async () => {
     if (result.status === 'blocked') {
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
+    const name = file.name.replace(/\.svg$/i,'') || 'Untitled artboard';
+    // Place SVG adds to the open board; Import fills an empty board, otherwise it opens a new board.
+    const place = placeRequested; placeRequested = false;
+    if (model && workspace.active && (place || model.scene.root.children.length === 0)) {
+      if (model.animating || model.mode !== 'setup') throw new Error('Return to Setup to place SVG artwork into this artboard.');
+      const empty = model.scene.root.children.length === 0;
+      if (runCommand('Placed '+file.name+' into '+workspace.active.name+(lastReport.length ? ' · '+lastReport.length+' import notes' : ''),
+        doc => doc.placeScene(result.scene,name)) && empty) stage.fit();
+      return;
+    }
     const source = {originalSource:result.originalSource,filename:file.name};
     const next = new ArtworkDocument(result.scene);
     rememberBoard();
-    try { workspace.add(next,file.name.replace(/\.svg$/i,'') || 'Untitled artboard',source); }
+    try { workspace.add(next,name,source); }
     catch (error) {
       // Never accept artwork that could be edited but not saved or autosaved.
       lastReport = [...result.report,{severity:'error',code:'project-limit',location:'/',

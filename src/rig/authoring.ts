@@ -1,6 +1,6 @@
 import { IDENTITY, inverse, multiply, transform, transformPoint } from '../math/affine.ts';
 import type { Affine, Point } from '../math/affine.ts';
-import { createSkeleton, forwardKinematics } from './skeleton.ts';
+import { createSkeleton } from './skeleton.ts';
 import type { Skeleton } from './skeleton.ts';
 
 export type RigMode = 'setup' | 'pose';
@@ -10,7 +10,14 @@ export interface RigBone {
   readonly parentId: string | null;
   readonly length: number;
   readonly restLocal: Affine;
+  /** Explicit automatic-weighting reach (artboard units) and outer falloff fraction; absent = automatic. */
+  readonly influence?: BoneInfluence;
 }
+export interface BoneInfluence {
+  readonly range: number;
+  readonly softness: number;
+}
+export const MAX_BONE_INFLUENCE_RANGE = 1e9;
 export interface RigState {
   readonly bones: readonly RigBone[];
   readonly pose: Readonly<Record<string, Affine>>;
@@ -114,13 +121,38 @@ export function rigLocal(rig: RigState, id: string, mode: RigMode): Affine {
   if (!local) throw new Error(`Missing bone pose: ${id}`);
   return local;
 }
+/** Pose scale of a parent relative to its rest world, per local axis. Children do not inherit it. */
+function frameScale(parentWorld: Affine, parentRest: Affine): readonly [number, number] {
+  return [Math.hypot(parentWorld[0], parentWorld[1]) / Math.hypot(parentRest[0], parentRest[1]),
+    Math.hypot(parentWorld[2], parentWorld[3]) / Math.hypot(parentRest[2], parentRest[3])];
+}
+/** Child local → parent-world frame: keep the (stretched) origin, cancel the parent's pose scale. */
+function toFrame(local: Affine, [sx, sy]: readonly [number, number]): Affine {
+  return [local[0] / sx, local[1] / sy, local[2] / sx, local[3] / sy, local[4], local[5]];
+}
+function fromFrame(frame: Affine, [sx, sy]: readonly [number, number]): Affine {
+  return [frame[0] * sx, frame[1] * sy, frame[2] * sx, frame[3] * sy, frame[4], frame[5]];
+}
+function parentScale(rig: RigState, parentId: string | null, mode: RigMode): readonly [number, number] {
+  if (parentId === null || mode === 'setup') return [1, 1];
+  return frameScale(worldFor(rig, parentId, mode), worldFor(rig, parentId, 'setup'));
+}
 export function evaluateRig(rig: RigState, mode: RigMode): readonly EvaluatedRigBone[] {
   const { skeleton } = compile(rig.bones);
-  const world = mode === 'setup' ? skeleton.restWorld : forwardKinematics(skeleton, skeleton.bones.map(bone => {
-    const local = Object.hasOwn(rig.pose, bone.id) ? rig.pose[bone.id] : undefined;
-    if (!local || local.length !== 6) throw new Error(`Missing or invalid bone pose: ${bone.id}`);
-    return local;
-  }));
+  let world: readonly Affine[] = skeleton.restWorld;
+  if (mode === 'pose') {
+    // Stretching or scaling a posed bone moves its children's origins (they stay on the tip)
+    // without stretching, shearing or resizing the children themselves.
+    const posed: Affine[] = [];
+    for (const [index, bone] of skeleton.bones.entries()) {
+      const local = Object.hasOwn(rig.pose, bone.id) ? rig.pose[bone.id] : undefined;
+      if (!local || local.length !== 6) throw new Error(`Missing or invalid bone pose: ${bone.id}`);
+      const parent = bone.parent === null ? null : posed[bone.parent]!;
+      posed[index] = parent === null ? local
+        : multiply(parent, toFrame(local, frameScale(parent, skeleton.restWorld[bone.parent!]!)));
+    }
+    world = posed;
+  }
   return skeleton.bones.map((bone, index) => {
     const localWorld = world[index]!;
     const start = transformPoint(localWorld, { x: 0, y: 0 });
@@ -185,6 +217,18 @@ export function renameRigBone(rig: RigState, id: string, name: string): RigState
   if (!name.trim()) throw new Error('Bone name must not be empty');
   return bone.name === name ? rig : replaceBone(rig, id, { ...bone, name });
 }
+/** Set or clear (null) a bone's explicit influence envelope. */
+export function setRigInfluence(rig: RigState, id: string, influence: BoneInfluence | null): RigState {
+  const bone = boneFor(rig, id);
+  if (influence && (!Number.isFinite(influence.range) || influence.range <= 0 || influence.range > MAX_BONE_INFLUENCE_RANGE
+    || !Number.isFinite(influence.softness) || influence.softness < 0 || influence.softness > 1)) {
+    throw new Error(`Bone range must be positive and at most ${MAX_BONE_INFLUENCE_RANGE}; softness must be between zero and one`);
+  }
+  if (!influence && !bone.influence) return rig;
+  if (influence && bone.influence?.range === influence.range && bone.influence.softness === influence.softness) return rig;
+  const { influence: _previous, ...rest } = bone;
+  return replaceBone(rig, id, influence ? { ...rest, influence: Object.freeze({ range: influence.range, softness: influence.softness }) } : rest);
+}
 export function setRigLocal(rig: RigState, id: string, local: Affine, mode: RigMode): RigState {
   const bone = boneFor(rig, id);
   const oldLocal = rigLocal(rig, id, mode);
@@ -224,7 +268,8 @@ export function reparentRigBone(rig: RigState, id: string, parentId: string | nu
   if (parentId !== null) boneFor(rig, parentId);
   if (bone.parentId === parentId) return rig;
   const restLocal = matrix(multiply(inverse(worldFor(rig, parentId, 'setup')), worldFor(rig, id, 'setup')));
-  const poseLocal = matrix(multiply(inverse(worldFor(rig, parentId, 'pose')), worldFor(rig, id, 'pose')));
+  const poseLocal = matrix(fromFrame(multiply(inverse(worldFor(rig, parentId, 'pose')), worldFor(rig, id, 'pose')),
+    parentScale(rig, parentId, 'pose')));
   return replaceBone(rig, id, { ...bone, parentId, restLocal }, { ...rig.pose, [id]: poseLocal });
 }
 export function deleteRigBone(rig: RigState, id: string): RigState {
@@ -244,12 +289,14 @@ export function editRigBone(rig: RigState, id: string, mode: RigMode, edit: Bone
     return setRigLocal(rig, id, stretchLocal(rigLocal(rig, id, mode), boneFor(rig, id).length, edit.length), mode);
   }
   const bone = boneFor(rig, id);
-  const local = rigLocal(rig, id, mode);
+  // Geometry below works in the parent's world frame; fromFrame restores the stored local.
+  const scale = parentScale(rig, bone.parentId, mode);
+  const local = toFrame(rigLocal(rig, id, mode), scale);
   const parent = worldFor(rig, bone.parentId, mode);
   if (edit.kind === 'delta') {
     matrix(edit.delta);
     if (sameMatrix(edit.delta, IDENTITY)) return rig;
-    return setRigLocal(rig, id, multiply(multiply(multiply(inverse(parent), edit.delta), parent), local), mode);
+    return setRigLocal(rig, id, fromFrame(multiply(multiply(multiply(inverse(parent), edit.delta), parent), local), scale), mode);
   }
   point(edit.point);
   const world = multiply(parent, local);
@@ -263,7 +310,7 @@ export function editRigBone(rig: RigState, id: string, mode: RigMode, edit: Bone
   const rotated = multiply(transform(0, 0, rotation), [local[0], local[1], local[2], local[3], 0, 0]);
   const rotatedLocal: Affine = [rotated[0], rotated[1], rotated[2], rotated[3], local[4], local[5]];
   // Child origins remain in this bone's local frame, so connected children inherit its stretched tip.
-  if (mode === 'pose') return setRigLocal(rig, id, stretchLocal(rotatedLocal, bone.length, distance), mode);
+  if (mode === 'pose') return setRigLocal(rig, id, fromFrame(stretchLocal(rotatedLocal, bone.length, distance), scale), mode);
   const next = setRigLocal(rig, id, rotatedLocal, mode);
   return setRigLength(next, id, distance / Math.hypot(local[0], local[1]));
 }

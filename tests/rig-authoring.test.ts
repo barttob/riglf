@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ArtworkDocument } from '../src/editor/document.ts';
 import { IDENTITY, inverse, multiply, transform, transformPoint } from '../src/math/affine.ts';
 import type { Affine, Point } from '../src/math/affine.ts';
-import { createRigBone, EMPTY_RIG, evaluateRig, reparentRigBone, rigDescendants, rigLocal, setRigLength } from '../src/rig/authoring.ts';
+import { createRigBone, editRigBone, EMPTY_RIG, evaluateRig, reparentRigBone, rigDescendants, rigLocal, setRigLength, setRigLocal } from '../src/rig/authoring.ts';
 import type { RigBone, RigMode, RigState } from '../src/rig/authoring.ts';
 import type { PaintStyle, SvgScene } from '../src/scene/types.ts';
 
@@ -468,19 +468,19 @@ test('unposed setup edits stay exactly unposed and endpoint no-ops preserve redo
   assert.equal(doc.canRedo, true);
 });
 
-test('pose gesture deltas conjugate through the posed rather than rest parent frame', () => {
+test('pose gesture deltas apply in world space under a posed, scaled parent', () => {
   const doc = document();
   const [root, child] = chain(doc);
   doc.setMode('pose');
   doc.setBoneLocal(root, transform(5, 15, 0.8, 2, 0.5));
   doc.selectBone({ id: child, part: 'joint' });
   const baseline = doc.rig, bones = doc.rig.bones, scene = doc.scene;
-  const parent = worlds(baseline, 'pose').get(root)!;
+  const before = worlds(baseline, 'pose').get(child)!;
   const delta = transform(7, -4, 0.2);
   doc.beginBoneGesture(child, 'Pose drag');
   doc.previewBone({ kind: 'delta', delta });
-  near(rigLocal(doc.rig, child, 'pose'),
-    multiply(multiply(multiply(inverse(parent), delta), parent), rigLocal(baseline, child, 'pose')));
+  // The scaled parent's pose scale is not inherited, so compare worlds rather than raw locals.
+  near(worlds(doc.rig, 'pose').get(child)!, multiply(delta, before));
   assert.equal(doc.rig.bones, bones);
   assert.equal(doc.scene, scene);
   doc.cancelGesture();
@@ -506,4 +506,20 @@ test('reparent undo and redo restore the parent link with unchanged rest and pos
   assert.equal(doc.rig.bones.find(bone => bone.id === child)!.parentId, root);
   assert.equal(doc.redo(), true);
   assert.equal(doc.rig, after, 'Redo restores the exact reparented rig');
+});
+
+test('pose stretch and scale of a parent move children with its tip but never stretch or shear them', () => {
+  let rig = createRigBone(EMPTY_RIG, 'a', null, { x: 0, y: 0 }, { x: 100, y: 0 });
+  rig = createRigBone(rig, 'b', 'a', { x: 100, y: 0 }, { x: 170, y: 70 });
+  const rest = evaluateRig(rig, 'setup').find(bone => bone.id === 'b')!;
+  for (const posed of [editRigBone(rig, 'a', 'pose', { kind: 'endpoint', point: { x: 200, y: 0 } }),
+    setRigLocal(rig, 'a', transform(0, 0, 0.4, 3, 0.5), 'pose')]) {
+    const a = evaluateRig(posed, 'pose').find(bone => bone.id === 'a')!, b = evaluateRig(posed, 'pose').find(bone => bone.id === 'b')!;
+    nearPoint(b.start, a.end);
+    const m = b.world;
+    for (const [actual, expected] of [[Math.hypot(b.end.x - b.start.x, b.end.y - b.start.y), rest.length],
+      [m[0] * m[2] + m[1] * m[3], 0], [Math.hypot(m[0], m[1]), 1], [Math.hypot(m[2], m[3]), 1]] as const) {
+      assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+    }
+  }
 });

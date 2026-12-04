@@ -9,10 +9,12 @@ import type { SceneNode, SvgScene } from '../scene/types.ts';
 
 const channels = ['x', 'y', 'rotation', 'scaleX', 'scaleY'] as const;
 
-/** Insert a complete local transform atomically, retaining outgoing easing on existing keys. */
-export function keyTransform(clip: AnimationClip, target: 'artwork' | 'bone', id: string, time: number, values: TransformValues): AnimationClip {
+/** Insert a local transform atomically, retaining outgoing easing on existing keys. With `previous`,
+ * only channels whose value actually changed are keyed, so a rotation drag never adds X/Y/scale keys. */
+export function keyTransform(clip: AnimationClip, target: 'artwork' | 'bone', id: string, time: number, values: TransformValues, previous?: TransformValues): AnimationClip {
   const tracks = [...clip.tracks];
   for (const property of channels) {
+    if (previous && Math.abs(values[property] - previous[property]) <= 1e-9 * Math.max(1, Math.abs(previous[property]))) continue;
     const index = tracks.findIndex(track => track.target === target && track.id === id && track.property === property);
     const old = index < 0 ? undefined : tracks[index];
     const easing = old?.keys.find(key => key.time === time)?.easing ?? 'linear';
@@ -64,7 +66,9 @@ export function stageArtworkKeys(scene: SvgScene, rig: RigState, bindings: Rigid
     const world = frame.artwork.get(id)!.world;
     const transport = multiply(world, inverse(local));
     const desired = multiply(multiply(inverse(transport), delta), world);
-    result = keyTransform(result, 'artwork', id, time, localValues(desired, node.transform, local, rotationAt(clip, 'artwork', id, time, defaults.artwork[id]!.rotation)));
+    const rotation = rotationAt(clip, 'artwork', id, time, defaults.artwork[id]!.rotation);
+    result = keyTransform(result, 'artwork', id, time, localValues(desired, node.transform, local, rotation),
+      localValues(local, node.transform, local, rotation, true));
   }
   return result;
 }
@@ -77,7 +81,8 @@ export function stageBoneKeys(scene: SvgScene, rig: RigState, bindings: RigidBin
   const rotation = rotationAt(clip, 'bone', id, time, decomposeTransform(bone.restLocal).values.rotation);
   // Endpoint posing authors QR scale/rotation while retaining the fixed rest residual.
   // The residual's first column is identity, so the tip remains exactly reachable.
-  return keyTransform(clip, 'bone', id, time, localValues(posed.pose[id]!, bone.restLocal, frame.rig.pose[id]!, rotation, edit.kind === 'endpoint'));
+  return keyTransform(clip, 'bone', id, time, localValues(posed.pose[id]!, bone.restLocal, frame.rig.pose[id]!, rotation, edit.kind === 'endpoint'),
+    localValues(frame.rig.pose[id]!, bone.restLocal, frame.rig.pose[id]!, rotation, true));
 }
 
 /** Explicit Set key samples the current absolute frame without losing unwrapped rotations. */

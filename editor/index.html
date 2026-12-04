@@ -37,7 +37,7 @@
           <label class="edit-field">Width<input id="artboard-width" aria-label="Artboard width" type="number" min="0.001" step="1" disabled title="Canvas extent only. Drag up/down or type a value."></label>
           <label class="edit-field">Height<input id="artboard-height" aria-label="Artboard height" type="number" min="0.001" step="1" disabled title="Canvas extent only. Drag up/down or type a value."></label>
         </div>
-        <div class="artboard-actions"><button id="duplicate-artboard" class="quiet-button" type="button" disabled>Duplicate board</button><button id="delete-artboard" class="quiet-button" type="button" disabled>Delete board</button></div>
+        <div class="artboard-actions"><button id="place-svg" class="quiet-button" type="button" disabled title="Add another SVG into this artboard as a new group">Place SVG</button><button id="duplicate-artboard" class="quiet-button" type="button" disabled>Duplicate board</button><button id="delete-artboard" class="quiet-button" type="button" disabled>Delete board</button></div>
       </section>
       <section class="hierarchy-section" aria-labelledby="hierarchy-title"><div class="hierarchy-heading"><h2 id="hierarchy-title" class="section-label">LAYERS</h2><span id="layer-count" class="count">0</span></div>
         <div id="hierarchy" role="tree" aria-label="Artwork hierarchy" aria-multiselectable="true"><p class="sidebar-empty">Your artwork hierarchy will appear here.</p></div>
@@ -110,13 +110,14 @@
           <label>FPS <input id="timeline-fps" type="number" min="1" step="1" value="24"></label>
           <label>Frame <input id="timeline-frame" type="number" min="0" step="1" value="0"></label>
           <output id="timeline-time" aria-label="Playhead seconds">0 s</output>
-          <label class="timeline-check timeline-auto-key"><input id="timeline-auto-key" type="checkbox"> Auto-key</label>
+          <label class="timeline-check timeline-auto-key is-active"><input id="timeline-auto-key" type="checkbox" checked> Auto-key</label>
           <button id="timeline-set-key" type="button">Set key</button>
           <label class="timeline-check"><input id="timeline-snap" type="checkbox" checked> Snap to frames</label>
           <label>Zoom (px/s) <input id="timeline-zoom" type="number" min="21" max="2000" step="20" value="120"></label>
         </div>
         <label class="timeline-ruler">Scrub seconds <input id="timeline-seconds" type="range" min="0" max="2" step="any" value="0"></label>
         <p id="timeline-stage-state" class="timeline-stage-state" role="status">Auto-key OFF · stage changes need Set key</p>
+        <div class="timeline-row timeline-view-row"><button id="timeline-graph-toggle" type="button" aria-pressed="false" title="Show value curves for the selected keys or channel">Graph editor</button><span class="timeline-note">Drag empty lanes to box-select keys · Ctrl / Cmd + wheel zooms time · object rows select and move all channels</span></div>
         <div class="timeline-scroll" aria-label="Scrollable visual timeline">
           <div id="timeline-time-ruler" class="timeline-time-ruler" aria-label="Time ruler · drag to scrub"></div>
           <div id="timeline-tracks" class="timeline-tracks" role="group" aria-label="Animation tracks"></div>

@@ -2,7 +2,7 @@ import type { ArtworkDocument } from './document.ts';
 import type { RigSelection } from '../rig/authoring.ts';
 import { MIN_WEIGHT_BRUSH_RADIUS, MAX_WEIGHT_BRUSH_RADIUS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
 import { automaticWeightSettings, automaticWeightedBinding } from '../rig/weighted.ts';
-import type { AutomaticWeightPreset, AutomaticWeightSettings, BoneWeightEnvelope, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
+import type { AutomaticWeightSettings, BoneWeightEnvelope, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
 import type { WeightEditing } from './stage.ts';
 
 export interface WeightControlsOptions {
@@ -35,6 +35,7 @@ export class WeightControls {
   private nodeId:string|null = null;
   private lastBone:string|null = null;
   private envelopeBone:string|null = null;
+  private keepManual = true;
   private binding:WeightedBinding|undefined;
   private topology = '';
   private selected:readonly WeightVertex[] = [];
@@ -97,17 +98,17 @@ export class WeightControls {
     return this.preview?.settings.bones ?? [];
   }
 
-  private showCandidate(preset?:AutomaticWeightPreset, settings?:AutomaticWeightSettings):void {
+  /** Candidates are centred on the recommended (geometry-fitted) weights; blend 0 = tighter, 1 = smoother. */
+  private showCandidate(blend:number, render = true):void {
     try {
       const model = this.sync();
       if (!model || !this.nodeId) return;
       const source = this.preview?.source ?? model.weightedBindings.get(this.nodeId) ?? model.automaticWeightSource(this.nodeId);
-      const next = settings ?? (preset ? automaticWeightSettings(model.rig,source.spacing,preset)
-        : source.automatic ?? automaticWeightSettings(model.rig,source.spacing));
-      const candidate = automaticWeightedBinding(source,model.rig,next);
+      const next = automaticWeightSettings(model.rig,source.spacing,'balanced',source,blend);
+      const candidate = automaticWeightedBinding(source,model.rig,next,this.keepManual);
       this.preview = {model,nodeId:this.nodeId,source,candidate,settings:next,
         scene:model.scene,bones:model.rig.bones,bindings:model.weightedBindings};
-      this.options.onViewChange(true);
+      this.options.onViewChange(render);
     } catch (error) { this.options.onError(error); }
   }
 
@@ -117,51 +118,35 @@ export class WeightControls {
     const existing = this.nodeId ? model.weightedBindings.get(this.nodeId) : undefined;
     const available = !!this.nodeId && !!model.rig.bones.length && !model.isHidden(this.nodeId)
       && !model.isLocked(this.nodeId) && (model.mode === 'setup' || !!existing);
+    const current = this.preview?.settings.blend ?? existing?.automatic?.blend
+      ?? (existing?.automatic ? {tight:0,balanced:0.5,smooth:1}[existing.automatic.preset] : 0.5);
     const choices = make('div','binding-actions');
-    for (const preset of ['tight','balanced','smooth'] as const) {
-      const button = make('button','quiet-button',preset === 'tight' ? 'Tighter' : preset === 'smooth' ? 'Smoother' : 'Balanced');
-      button.type = 'button'; button.id = `automatic-${preset}`; button.disabled = !available;
-      button.setAttribute('aria-pressed',String(this.preview?.settings.preset === preset));
-      button.addEventListener('click',() => this.showCandidate(preset)); choices.append(button);
-    }
-    if (existing?.automatic) {
-      const saved = make('button','quiet-button','Preview saved settings'); saved.type = 'button'; saved.id = 'automatic-saved'; saved.disabled = !available;
-      saved.addEventListener('click',() => this.showCandidate(undefined,existing.automatic)); choices.append(saved);
+    for (const [label,blend,id] of [['Tighter',0,'automatic-tight'],['Recommended',0.5,'automatic-balanced'],['Smoother',1,'automatic-smooth']] as const) {
+      const button = make('button','quiet-button',label); button.type = 'button'; button.id = id; button.disabled = !available;
+      button.setAttribute('aria-pressed',String(!!this.preview && this.preview.settings.blend === blend));
+      button.addEventListener('click',() => this.showCandidate(blend)); choices.append(button);
     }
     section.append(choices);
+    const sliderLabel = make('label','edit-field','Falloff · tighter ↔ smoother'),slider = make('input');
+    slider.type = 'range'; slider.id = 'automatic-blend'; slider.min = '0'; slider.max = '100'; slider.step = '1';
+    slider.value = String(Math.round(current*100)); slider.disabled = !available;
+    slider.setAttribute('list','automatic-blend-marks');
+    const marks = make('datalist'); marks.id = 'automatic-blend-marks';
+    for (const value of ['0','50','100']) { const option = make('option'); option.value = value; marks.append(option); }
+    // Live candidate while dragging; the inspector re-renders only on release so the slider keeps the pointer.
+    slider.addEventListener('input',() => this.showCandidate(Number(slider.value)/100,false));
+    slider.addEventListener('change',() => this.showCandidate(Number(slider.value)/100));
+    sliderLabel.append(slider,marks); section.append(sliderLabel);
+    const keepLabel = make('label','weight-check'),keep = make('input');
+    keep.type = 'checkbox'; keep.id = 'automatic-keep-manual'; keep.checked = this.keepManual;
+    keep.addEventListener('change',() => { this.keepManual = keep.checked; if (this.preview) this.showCandidate(this.preview.settings.blend ?? 0.5); });
+    keepLabel.append(keep,` Keep manual corrections (${existing?.manual?.length ?? 0} vertices)`); section.append(keepLabel);
     section.append(make('p','selection-note',existing
-      ? 'Preview uses the existing fixed contour samples. Manual corrections stay unchanged until Apply. Compare colors or switch to Pose and bend bones to test the candidate.'
-      : 'Preview a supported selected path before binding. Initial previews sample at 4 artboard units. Curved strokes and clipped artwork remain unsupported.'));
+      ? 'Recommended fits each bone to the artwork nearest it; bones with an explicit Influence range keep it. Preview, switch to Pose and bend to test, then Apply.'
+      : 'Preview a supported selected path before binding. Curved strokes and clipped artwork remain unsupported.'));
     const preview = this.preview;
     if (!preview) return section;
-    const boneLabel = make('label','edit-field','Influence envelope bone'),bone = make('select');
-    bone.id = 'automatic-bone';
-    for (const envelope of preview.settings.bones) {
-      const option = make('option','',model.rig.bones.find(definition => definition.id === envelope.boneId)?.name ?? envelope.boneId);
-      option.value = envelope.boneId; bone.append(option);
-    }
-    bone.value = preview.settings.bones.find(envelope => envelope.boneId === (this.envelopeBone ?? this.lastBone))?.boneId ?? preview.settings.bones[0]?.boneId ?? '';
-    bone.addEventListener('change',() => { this.envelopeBone = bone.value; this.options.onViewChange(true); });
-    boneLabel.append(bone); section.append(boneLabel);
-    const envelope = preview.settings.bones.find(value => value.boneId === bone.value);
-    if (envelope) for (const [property,label,min,max,step] of [
-      ['range','Bone range · artboard units',0,1e9,'any'],
-      ['softness','Bone softness',0,1,'0.05'],
-    ] as const) {
-      const wrapper = make('label','edit-field',label),input = make('input');
-      input.type = 'number'; input.id = `automatic-${property}`; input.min = String(min); input.max = String(max); input.step = step;
-      input.value = String(envelope[property]);
-      input.addEventListener('change',() => {
-        const value = Number(input.value);
-        if (!input.value.trim() || !Number.isFinite(value) || value < min || value > max || (property === 'range' && value === 0)) {
-          input.setAttribute('aria-invalid','true'); this.options.onError(new Error(`${label} must be ${property === 'range' ? 'positive and ' : ''}between ${min} and ${max}`)); return;
-        }
-        this.showCandidate(undefined,{...preview.settings,bones:preview.settings.bones.map(item =>
-          item.boneId === envelope.boneId ? {...item,[property]:value} : item)});
-      });
-      wrapper.append(input); section.append(wrapper);
-    }
-    const status = make('p','selection-note','Unsaved candidate preview — compare influences, then Apply or Cancel.');
+    const status = make('p','selection-note',`Unsaved candidate · falloff ${Math.round((preview.settings.blend ?? 0.5)*100)}% — compare, then Apply or Cancel.`);
     status.id = 'automatic-preview-status'; status.setAttribute('role','status'); section.append(status);
     for (const warning of preview.candidate.warnings) {
       const note = make('p','geometry-warning',warning); note.setAttribute('role','status'); section.append(note);
@@ -172,7 +157,7 @@ export class WeightControls {
     apply.addEventListener('click',() => {
       if (apply.disabled) return;
       this.preview = null;
-      this.options.onCommand('Automatic weights applied.',document => document.applyAutomaticWeights(preview.nodeId,preview.settings,preview.source.spacing));
+      this.options.onCommand('Automatic weights applied.',document => document.applyAutomaticWeights(preview.nodeId,preview.settings,preview.source.spacing,this.keepManual));
       this.options.onViewChange(true);
     });
     const cancel = make('button','quiet-button','Cancel preview'); cancel.type = 'button'; cancel.id = 'automatic-cancel';
@@ -316,15 +301,18 @@ export class WeightControls {
     ] as const) {
       const wrapper = make('label','edit-field',label),input = make('input'); input.type = 'number'; input.id = id;
       input.min = String(min); input.max = String(max); input.step = '1'; input.value = String(value); input.disabled = !editable;
-      input.addEventListener('change',() => {
+      // Live on input (typing or drag-scrubbing) so the brush circle follows; report errors on commit only.
+      const update = (report:boolean) => {
         const next = Number(input.value);
         if (!input.value.trim() || !Number.isFinite(next) || next < min || next > max) {
-          input.setAttribute('aria-invalid','true'); this.options.onError(new Error(`${label} must be between ${min} and ${max}`)); return;
+          input.setAttribute('aria-invalid','true'); if (report) this.options.onError(new Error(`${label} must be between ${min} and ${max}`)); return;
         }
         input.removeAttribute('aria-invalid');
         if (id === 'weight-radius') this.radius = next; else this.strength = next/100;
         this.options.onViewChange(false);
-      });
+      };
+      input.addEventListener('input',() => update(false));
+      input.addEventListener('change',() => update(true));
       wrapper.append(input); grid.append(wrapper);
     }
     const smoothLabel = make('label','weight-check'),smooth = make('input');
@@ -333,7 +321,7 @@ export class WeightControls {
     smoothLabel.append(smooth,' Auto-smooth painted weights');
     section.append(grid,smoothLabel,make('p','selection-note',model.mode === 'pose' ? 'Pose inspection only. Switch to Setup to correct weights.'
       : !editable ? 'Choose a bone and show/unlock unclipped artwork before correcting weights.'
-        : 'Click vertices; Shift / Ctrl / Cmd adds or removes. Paint affects the mesh under the brush within the radius, not just selected vertices. Strokes dab along their path, so going over an area again strengthens it; Escape cancels.'));
+        : 'Edits save immediately (Undo reverts them); colors show the selected bone only, and outlined vertices are hand-corrected for some bone. Click a bone to switch bones (in Paint, only a drag paints). Click vertices; Shift / Ctrl / Cmd adds or removes. Paint affects the mesh under the brush within the radius, not just selected vertices. Strokes dab along their path, so going over an area again strengthens it; Escape cancels.'));
     section.append(make('p','selection-note','Other influences scale proportionally; edits retain at most four normalized weights. Smoothing averages neighboring vertices on the same contour. Removing the last influence falls back to another bone when available.'));
     return container;
   }

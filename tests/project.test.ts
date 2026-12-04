@@ -413,6 +413,8 @@ test('v1 migration rejects invalid old scenes, references, weights, counters and
   invalid(project => { project.document.ids.nextNode = 9; }, /nextNode:/);
   invalid(project => { project.document.scene.root.extra = true; }, /Unknown field/);
   invalid(project => { project.document.weightedBindings[0].automatic = { preset: 'balanced', bones: [] }; }, /automatic:.*Unknown field/);
+  invalid(project => { (project.document.rig.bones[0] as Record<string, unknown>).influence = { range: 5, softness: 0.5 }; }, /influence:.*Unknown field|Unknown field/);
+  invalid(project => { (project.document.weightedBindings[0] as Record<string, unknown>).manual = ['0:0:0']; }, /manual:.*Unknown field|Unknown field/);
   const mixed = { ...legacyFixture(), artboards: fixture().artboards };
   assert.throws(() => decodeProject(JSON.stringify(mixed)), /artboards:.*Unknown field/);
 });
@@ -458,4 +460,25 @@ test('automatic settings may reference only the binding palette, not merely a kn
   board.document.weightedBindings[0].automatic = { preset: 'tight', bones: [{ boneId: 'outside-palette', range: 20, softness: 0.5 }] };
   assert.throws(() => decodeProject(JSON.stringify(project)), /automatic\.bones\[0\]\.boneId:.*Unknown/);
   assert.throws(() => encodeProject(project), /automatic\.bones\[0\]\.boneId:.*Unknown/);
+});
+
+test('bone influence, manual corrections and automatic blend roundtrip and reject invalid values', () => {
+  const project = editable(), document = project.artboards[0].document, binding = document.weightedBindings[0];
+  document.rig.bones[0].influence = { range: 12.5, softness: 0.3 };
+  binding.manual = ['0:0:0', '0:0:1'];
+  binding.automatic = { preset: 'smooth', blend: 0.8, bones: [{ boneId: binding.boneIds[0], range: 20, softness: 0.5 }] };
+  const restored = decodeProject(encodeProject(project)).artboards[0]!.document;
+  assert.deepEqual(restored.rig.bones[0]!.influence, { range: 12.5, softness: 0.3 });
+  assert.deepEqual(restored.weightedBindings[0]!.manual, ['0:0:0', '0:0:1']);
+  assert.equal(restored.weightedBindings[0]!.automatic!.blend, 0.8);
+  for (const [change, expected] of [
+    [(p: typeof project) => { p.artboards[0].document.rig.bones[0].influence = { range: 0, softness: 0.3 }; }, /influence\.range/],
+    [(p: typeof project) => { p.artboards[0].document.rig.bones[0].influence = { range: 5, softness: 2 }; }, /influence\.softness/],
+    [(p: typeof project) => { p.artboards[0].document.weightedBindings[0].manual = ['9:0:0']; }, /manual\[0\]/],
+    [(p: typeof project) => { p.artboards[0].document.weightedBindings[0].manual = ['0:0:0', '0:0:0']; }, /manual\[1\]/],
+    [(p: typeof project) => { p.artboards[0].document.weightedBindings[0].automatic.blend = -1; }, /blend/],
+  ] as const) {
+    const copy = structuredClone(project); change(copy);
+    assert.throws(() => decodeProject(JSON.stringify(copy)), expected);
+  }
 });

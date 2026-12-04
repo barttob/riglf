@@ -7,7 +7,7 @@ import { containsPoint } from '../src/geometry/contours.ts';
 import { MAX_CONTOUR_SAMPLES, samplePathGeometry } from '../src/geometry/deformation.ts';
 import { createRigBone, deleteRigBone, EMPTY_RIG, evaluateRig, renameRigBone, resetRigPose, setRigLocal } from '../src/rig/authoring.ts';
 import type { RigState } from '../src/rig/authoring.ts';
-import { automaticWeightSettings, automaticWeightedBinding, createWeightedBinding, evaluateWeighted, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING,
+import { automaticWeightScale, automaticWeightSettings, automaticWeightedBinding, createWeightedBinding, evaluateWeighted, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING,
   normalizeWeights, rebindWeightedRest, transformWeighted } from '../src/rig/weighted.ts';
 import type { EvaluatedWeightedPart, WeightedBinding } from '../src/rig/weighted.ts';
 import type { PaintStyle, PathNode } from '../src/scene/types.ts';
@@ -257,8 +257,9 @@ test('inside hard envelopes balanced weights follow r²/(d²+r²) using segment 
   // The long bone's joints are ~200 units away, but its segment passes 20–60 units below the square.
   let rig = createRigBone(EMPTY_RIG, 'long', null, { x: -200, y: 60 }, { x: 240, y: 60 });
   rig = createRigBone(rig, 'short', null, { x: 20, y: -20 }, { x: 30, y: -20 });
-  const spacing = 8, radius = Math.max(0.5, spacing / 2);
+  const spacing = 8;
   const source = createWeightedBinding(path('M0 0 H40 V40 H0 Z'), IDENTITY, rig, spacing);
+  const radius = automaticWeightScale(source, rig);
   const binding = automaticWeightedBinding(source, rig, {
     preset: 'balanced', bones: source.boneIds.map(boneId => ({ boneId, range: 1e9, softness: 0 })),
   });
@@ -285,7 +286,7 @@ test('inside hard envelopes balanced weights follow r²/(d²+r²) using segment 
   const corner = binding.parts[0]!.contours[0]!.find(sample => sample.point.x === 0 && sample.point.y === 40)!;
   const long = binding.boneIds.indexOf('long');
   // Joint distances would give the long bone under 10%; segment distance makes it dominant.
-  assert.ok(corner.influences.find(influence => influence.bone === long)!.weight > 0.9);
+  assert.ok(corner.influences.find(influence => influence.bone === long)!.weight > 0.75);
 });
 
 test('automatic presets reweight fixed samples deterministically with normalized top-four influences', () => {
@@ -322,7 +323,7 @@ test('range and smoothstep softness gate influences; uncovered samples warn and 
     { boneId: 'a', range: 20, softness: 1 }, { boneId: 'b', range: 20, softness: 0 },
   ] };
   const candidate = automaticWeightedBinding(source, rig, settings);
-  const sample = candidate.parts[0]!.contours[0]![0]!, radius = 2.5;
+  const sample = candidate.parts[0]!.contours[0]![0]!, radius = automaticWeightScale(source, rig);
   const t = 5 / 20, gate = 1 - t * t * (3 - 2 * t);
   const a = gate * radius ** 2 / (5 ** 2 + radius ** 2), b = radius ** 2 / (15 ** 2 + radius ** 2);
   assert.ok(Math.abs(sample.influences.find(item => item.bone === 0)!.weight - a / (a + b)) < 1e-12);

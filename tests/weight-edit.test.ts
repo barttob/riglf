@@ -439,3 +439,32 @@ test('manual numeric and brush corrections retain automatic envelope settings wi
   assert.notDeepEqual(painted.parts, automatic.parts);
   valid(painted);
 });
+
+test('recommended automatic ranges fit the artwork, explicit bone influence wins, and hand corrections survive reweighting', () => {
+  const { doc, first, second } = documentFixture();
+  const binding = doc.weightedBindings.get('art')!;
+  assert.ok(!binding.warnings.some(warning => warning.includes('uncovered')), 'Recommended ranges cover every sample');
+  const fitted = automaticWeightSettings(doc.rig, binding.spacing, 'balanced', binding);
+  // Both bones run along y=0; the farthest sample of the 40×40 square is ~40 away, not the bone length.
+  for (const envelope of fitted.bones) assert.ok(envelope.range >= 40 && envelope.range < 80, String(envelope.range));
+  doc.setVertexWeight('art', first, [VERTEX], 0.125);
+  const corrected = doc.weightedBindings.get('art')!;
+  assert.deepEqual(corrected.manual, ['0:0:0']);
+  assert.equal(doc.setBoneInfluence(second, { range: 5, softness: 0.25 }), true);
+  const reweighted = doc.weightedBindings.get('art')!;
+  assert.equal(weight(reweighted, first), 0.125, 'Hand-corrected vertex is kept');
+  assert.deepEqual(reweighted.automatic!.bones.find(bone => bone.boneId === second), { boneId: second, range: 5, softness: 0.25 });
+  assert.deepEqual(doc.rig.bones.find(bone => bone.id === second)!.influence, { range: 5, softness: 0.25 });
+  valid(reweighted);
+  doc.undo();
+  assert.equal(doc.weightedBindings.get('art'), corrected);
+  assert.equal(doc.rig.bones.find(bone => bone.id === second)!.influence, undefined);
+  const reset = automaticWeightedBinding(corrected, doc.rig, fitted, false);
+  assert.equal(reset.manual, undefined);
+  assert.notEqual(weight(reset, first), 0.125);
+  assert.throws(() => doc.setBoneInfluence(second, { range: 0, softness: 0.5 }), /range/);
+  assert.throws(() => automaticWeightSettings(doc.rig, 10, 'balanced', binding, 1.5), /blend/);
+  const tighter = automaticWeightSettings(doc.rig, 10, 'balanced', binding, 0), smoother = automaticWeightSettings(doc.rig, 10, 'balanced', binding, 1);
+  assert.equal(tighter.preset, 'tight'); assert.equal(smoother.preset, 'smooth');
+  assert.ok(tighter.bones[0]!.range < fitted.bones[0]!.range && fitted.bones[0]!.range < smoother.bones[0]!.range);
+});

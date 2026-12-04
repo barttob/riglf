@@ -171,3 +171,27 @@ test('length, parenting, safe names, subtree deletion and cancelled drafts share
     assert.deepEqual(await artwork(page),originalArt);
   });
 });
+
+test('a detached child joint dropped near its parent tip snaps back on and follows parent length again', {timeout:30000},async () => {
+  await withRigEditor(async page => {
+    await page.locator('#new-root-bone').click(); await draw(page,{x:60,y:110},{x:140,y:110});
+    await page.locator('#tool-bone').click(); await draw(page,{x:140,y:110},{x:220,y:110});
+    const [parent,child] = await boneIds(page);
+    await page.locator('#tool-select').click();
+    const joint = page.locator(`#skeleton-overlay [data-bone-id="${child}"][data-bone-part="joint"]`);
+    const tip = page.locator(`#skeleton-overlay [data-bone-id="${parent}"][data-bone-part="tip"]`);
+    const position = async (locator: typeof joint) => ({x:Number(await locator.getAttribute('cx')),y:Number(await locator.getAttribute('cy'))});
+    // Detach by 30 units, then drop just off the tip: it snaps exactly onto it.
+    await draw(page,{x:140,y:110},{x:140,y:140});
+    assert.ok(Math.abs((await position(joint)).y-140) < 1e-6);
+    await draw(page,{x:140,y:140},{x:140.6,y:110.5});
+    const snapped = await position(joint),tipPoint = await position(tip);
+    assert.ok(Math.abs(snapped.x-tipPoint.x) < 1e-9 && Math.abs(snapped.y-tipPoint.y) < 1e-9,'Joint lands exactly on the parent tip');
+    const body = await screenPoint(page,100,110); await page.mouse.click(body.x,body.y);
+    assert.equal(await page.locator('#bone-name').inputValue(),'Bone 1');
+    await page.locator('#bone-length').fill('100'); await page.locator('#bone-length').press('Enter');
+    const moved = await position(joint),longer = await position(tip);
+    assert.ok(moved.x > snapped.x+19,'The parent got longer');
+    assert.ok(Math.abs(moved.x-longer.x) < 1e-6 && Math.abs(moved.y-longer.y) < 1e-6,'The reconnected child follows the longer parent');
+  });
+});

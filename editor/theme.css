@@ -12,6 +12,12 @@
   --color-muted: #a4acba;
   --color-subtle: #7d8798;
   --color-accent: #b2c6fc;
+  --color-graph-0: #f28b82;
+  --color-graph-1: #81c995;
+  --color-graph-2: #8ab4f8;
+  --color-graph-3: #fdd663;
+  --color-graph-4: #c58af9;
+  --timeline-graph-height: 180px;
   --color-accent-bg: #29364f;
   --color-accent-ink: #162039;
   --color-selection: #6f9fff;

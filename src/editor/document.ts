@@ -8,12 +8,12 @@ import type { Point } from '../math/affine.ts';
 import type { ProjectArtboard, ProjectDocument } from '../project/types.ts';
 import {
   EMPTY_RIG, createRigBone, deleteRigBone, editRigBone, renameRigBone, reparentRigBone,
-  evaluateRig, resetRigPose, rigLocal, setRigLength, setRigLocal,
+  evaluateRig, resetRigPose, rigLocal, setRigInfluence, setRigLength, setRigLocal,
 } from '../rig/authoring.ts';
-import type { BoneEdit, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
+import type { BoneEdit, BoneInfluence, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.ts';
 import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
-import { automaticWeightedBinding, createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
+import { automaticWeightSettings, automaticWeightedBinding, createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
 import type { AutomaticWeightSettings, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
 import { applyWeightStroke, setWeightedVertexWeight } from '../rig/weight-edit.ts';
 import type { WeightBrush, WeightVertex } from '../rig/weight-edit.ts';
@@ -291,6 +291,31 @@ export class ArtworkDocument {
   }
 
   /** Resize the canvas extent only: root placement, artwork, samples and rig stay untouched. */
+  /** Place another imported scene into this artboard as one new top-level group with fresh IDs.
+   * An empty artboard also adopts the imported canvas size. */
+  placeScene(imported: SvgScene, name: string): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    const clipIds = new Map(imported.clipPaths.map(clip => [clip.id, this.freshId()]));
+    const clone = (node: SceneNode): SceneNode => {
+      const id = this.freshId(), clipPath = node.clipPath === null ? null : clipIds.get(node.clipPath)!;
+      return node.kind === 'group' ? { ...node, id, clipPath, children: node.children.map(clone) } : { ...node, id, clipPath };
+    };
+    const placed = { ...clone(imported.root), name: name.trim() || 'Placed artwork' };
+    const root = this.scene.root, empty = root.children.length === 0;
+    const before = this.snapshot();
+    this.install({
+      ...this.scene,
+      ...(empty ? { width: imported.width, height: imported.height,
+        viewBox: { ...this.scene.viewBox, width: imported.width, height: imported.height } } : {}),
+      root: { ...root, children: [...root.children, placed] },
+      clipPaths: [...this.scene.clipPaths, ...imported.clipPaths.map(clip => ({ ...clip, id: clipIds.get(clip.id)! }))],
+    });
+    this.selected = Object.freeze([placed.id]);
+    this.record('Place SVG', before);
+    return true;
+  }
+
   resizeArtboard(width: number, height: number): boolean {
     this.requireIdle();
     if (![width, height].every(value => Number.isFinite(value) && value > 0 && value <= 1e9)) {
@@ -467,6 +492,24 @@ export class ArtworkDocument {
     return this.replaceRig('Rename bone', renameRigBone(this.rig, id, name));
   }
 
+  /** Explicit bone influence (null = automatic) immediately reweights bound artwork, keeping hand corrections. */
+  setBoneInfluence(id: string, influence: BoneInfluence | null): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    const rig = setRigInfluence(this.rig, id, influence);
+    if (rig === this.rig) return false;
+    const before = this.snapshot();
+    const weighted = new Map<string, WeightedBinding>();
+    for (const [nodeId, binding] of this.weightedBindings) {
+      weighted.set(nodeId, automaticWeightedBinding(binding, rig, automaticWeightSettings(rig, binding.spacing,
+        binding.automatic?.preset ?? 'balanced', binding, binding.automatic?.blend)));
+    }
+    this.currentRig = rig;
+    this.currentWeightedBindings = weighted;
+    this.record('Set bone influence', before);
+    return true;
+  }
+
   setBoneLength(id: string, length: number): boolean {
     this.requireIdle();
     this.requireSetup();
@@ -606,9 +649,9 @@ export class ArtworkDocument {
     return createWeightedBinding(node, evaluation.world(nodeId), this.rig, spacing);
   }
 
-  applyAutomaticWeights(nodeId: string, settings: AutomaticWeightSettings, spacing = 4): boolean {
+  applyAutomaticWeights(nodeId: string, settings: AutomaticWeightSettings, spacing = 4, keepManual = true): boolean {
     const source = this.automaticWeightSource(nodeId, spacing);
-    const candidate = automaticWeightedBinding(source, this.rig, settings);
+    const candidate = automaticWeightedBinding(source, this.rig, settings, keepManual);
     const existing = this.weightedBindings.get(nodeId);
     if (existing && sameWeightedBinding(existing, candidate)) return false;
     const weighted = new Map(this.weightedBindings);

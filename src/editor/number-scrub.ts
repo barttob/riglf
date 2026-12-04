@@ -72,14 +72,18 @@ export function installNumberScrubbing(root: Document | HTMLElement = document):
     const input = pointer.target;
     if (!(input instanceof HTMLInputElement) || !eligible(input)) return;
     const min = bound(input.min, -Infinity), max = bound(input.max, Infinity);
-    const step = bound(input.step, 1);
-    if (min > max) return;
     const value = input.valueAsNumber;
+    // data-scrub-step overrides the validation step; free-form fields scale with the value's magnitude.
+    const declared = input.dataset.scrubStep ?? input.step;
+    const step = declared === 'any' || !declared.trim()
+      ? (Number.isFinite(value) && value !== 0 ? 10 ** (Math.floor(Math.log10(Math.abs(value))) - 1) : 0.1)
+      : bound(declared, 1);
+    if (min > max) return;
     scrub = {
       input, pointerId: pointer.pointerId, startY: pointer.clientY, lastY: pointer.clientY,
       original: input.value, start: Number.isFinite(value) ? value : Math.max(min, Math.min(max, 0)),
       step: step > 0 ? step : 1,
-      continuous: input.step === 'any', min, max, units: 0, active: false,
+      continuous: declared === 'any', min, max, units: 0, active: false,
     };
     // Leave the down event untouched: a click must still focus, place the caret and type.
   }, { signal });
@@ -97,9 +101,9 @@ export function installNumberScrubbing(root: Document | HTMLElement = document):
     }
     event.preventDefault();
     const previousUnits = current.units;
-    current.units += (current.lastY - event.clientY) / PIXELS_PER_STEP * (event.shiftKey ? 0.1 : 1);
+    current.units += (current.lastY - event.clientY) / PIXELS_PER_STEP * (event.shiftKey ? 0.1 : event.ctrlKey || event.metaKey ? 10 : 1);
     current.lastY = event.clientY;
-    // Shift slows the drag tenfold while retaining the field's declared step size.
+    // Shift slows the drag tenfold and Ctrl / Cmd speeds it up tenfold, keeping the step size.
     const units = current.continuous ? current.units : Math.trunc(current.units);
     const next = Math.max(current.min, Math.min(current.max, current.start + units * current.step));
     if (!Number.isFinite(next)) { current.units = previousUnits; return; }

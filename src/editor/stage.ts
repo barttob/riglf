@@ -2,7 +2,7 @@ import type { AnimationPreview } from '../animation/preview.ts';
 import { pathData } from '../import/path.ts';
 import { smoothPath } from '../geometry/svg.ts';
 import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../math/affine.ts';
-import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
+import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type BoneInfluence, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
 import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, type WeightedBinding, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import { MAX_WEIGHT_STROKE_POINTS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
@@ -27,6 +27,12 @@ export interface StageOptions {
   readonly onBoneTransform: (phase: 'start' | 'preview' | 'commit' | 'cancel', selection: RigSelection, edit: BoneEdit) => boolean;
   readonly onSelectWeightVertex?: (vertex: WeightVertex | null, additive: boolean) => void;
   readonly onWeightTarget?: (nodeId: string) => void;
+  /** Dragging the selected bone's influence capsule edge commits an explicit range on release. */
+  readonly onBoneInfluence?: (boneId: string, influence: BoneInfluence) => void;
+  /** Clicking another artboard's preview beside the active board. */
+  readonly onSelectArtboard?: (id: string) => void;
+  /** Dragging the active artboard's right/bottom/corner handle commits a new size on release. */
+  readonly onResizeArtboard?: (width: number, height: number) => void;
   readonly onWeightStroke?: (phase: 'start' | 'preview' | 'commit' | 'cancel', points: readonly Point[], brush: WeightBrush) => boolean;
 }
 
@@ -68,6 +74,49 @@ function paint(element: SVGElement, style: PaintStyle): void {
   element.setAttribute('stroke-miterlimit', String(style.miterLimit));
   element.setAttribute('stroke-dasharray', style.dashArray.length ? style.dashArray.join(' ') : 'none');
   element.setAttribute('stroke-dashoffset', String(style.dashOffset));
+}
+
+const previewImages = new WeakMap<SvgScene, Map<string, string>>();
+/** Normalized scene → isolated SVG image document (own clip ID space, no scripts, no source metadata). */
+function sceneImage(scene: SvgScene, background: string): string {
+  let cached = previewImages.get(scene);
+  const hit = cached?.get(background);
+  if (hit) return hit;
+  const document = globalThis.document.implementation.createDocument(SVG_NS, 'svg', null);
+  const root = document.documentElement as unknown as SVGSVGElement;
+  root.setAttribute('width', String(scene.width)); root.setAttribute('height', String(scene.height));
+  root.setAttribute('viewBox', `0 0 ${scene.width} ${scene.height}`);
+  const fill = svgElement(document, 'rect');
+  fill.setAttribute('width', String(scene.width)); fill.setAttribute('height', String(scene.height)); fill.setAttribute('fill', background);
+  const defs = svgElement(document, 'defs');
+  for (const definition of scene.clipPaths) {
+    const clip = svgElement(document, 'clipPath');
+    clip.setAttribute('id', definition.id); clip.setAttribute('clipPathUnits', definition.units);
+    transform(clip, definition.transform, definition.id);
+    for (const shape of definition.shapes) {
+      const path = svgElement(document, 'path');
+      transform(path, shape.transform, definition.id); path.setAttribute('d', pathData(shape.commands));
+      path.setAttribute('clip-rule', shape.clipRule); if (!shape.visible) path.setAttribute('display', 'none');
+      clip.append(path);
+    }
+    defs.append(clip);
+  }
+  const build = (node: SceneNode): SVGElement => {
+    const element = svgElement(document, node.kind === 'group' ? 'g' : 'path');
+    transform(element, node.transform, node.id);
+    element.setAttribute('opacity', String(node.opacity));
+    if (!node.visible) element.setAttribute('display', 'none');
+    if (node.clipPath !== null) element.setAttribute('clip-path', `url(#${node.clipPath})`);
+    paint(element, node.paint);
+    if (node.kind === 'group') for (const child of node.children) element.append(build(child));
+    else element.setAttribute('d', pathData(node.commands));
+    return element;
+  };
+  root.append(fill, defs, build(scene.root));
+  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(root));
+  if (!cached) previewImages.set(scene, cached = new Map());
+  cached.set(background, url);
+  return url;
 }
 
 interface StageNode {
@@ -142,9 +191,17 @@ export class ArtworkStage {
   private readonly envelopeOverlay: SVGGElement;
   private readonly meshOverlay: SVGGElement;
   private readonly brushOverlay: SVGCircleElement;
+  private readonly boardsLayer: SVGGElement;
+  private readonly boardHandles: SVGGElement;
+  private boards: readonly { readonly id: string; readonly name: string; readonly scene: SvgScene }[] = [];
+  private activeBoard: string | null = null;
+  private boardResize: { pointerId: number; edge: 'right' | 'bottom' | 'corner'; width: number; height: number } | null = null;
   private weighted: WeightedBindings = EMPTY_WEIGHTED_BINDINGS;
   private weightEditing: WeightEditing | null = null;
   private weightStroke: WeightStroke | null = null;
+  private pendingBrush: { event: PointerEvent; bone: RigSelection } | null = null;
+  private influencePreview: { boneId: string; range: number; softness: number } | null = null;
+  private influenceDrag: { pointerId: number; boneId: string; range: number; softness: number } | null = null;
   private pointer: { readonly x: number; readonly y: number } | null = null;
   private meshVisible = false;
   private weightedFrames = new Map<string, WeightedEvaluation>();
@@ -247,6 +304,10 @@ export class ArtworkStage {
     this.envelopeOverlay = svgElement(document, 'g');
     this.envelopeOverlay.id = 'weight-envelope-overlay';
     this.envelopeOverlay.setAttribute('pointer-events', 'none');
+    this.boardsLayer = svgElement(document, 'g');
+    this.boardsLayer.setAttribute('class', 'artboard-previews');
+    this.boardHandles = svgElement(document, 'g');
+    this.boardHandles.setAttribute('class', 'artboard-handles');
     this.brushOverlay = svgElement(document, 'circle');
     this.brushOverlay.setAttribute('class', 'weight-brush');
     this.brushOverlay.setAttribute('fill', 'none');
@@ -255,7 +316,7 @@ export class ArtworkStage {
     this.brushOverlay.setAttribute('vector-effect', 'non-scaling-stroke');
     this.brushOverlay.setAttribute('pointer-events', 'none');
     this.brushOverlay.setAttribute('display', 'none');
-    this.cameraElement.append(this.background, this.artwork, this.meshOverlay, this.envelopeOverlay, this.outline, this.handles, this.skeletonOverlay, this.brushOverlay);
+    this.cameraElement.append(this.background, this.artwork, this.boardsLayer, this.meshOverlay, this.envelopeOverlay, this.outline, this.handles, this.skeletonOverlay, this.brushOverlay, this.boardHandles);
     this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
@@ -444,6 +505,99 @@ export class ArtworkStage {
     this.renderMesh();
   }
 
+  /** Inactive artboards render as clickable static previews in a row beside the active one. */
+  setBoardPreviews(boards: readonly { readonly id: string; readonly name: string; readonly scene: SvgScene }[], activeId: string | null): void {
+    this.boards = boards;
+    this.activeBoard = activeId;
+    this.renderBoards();
+  }
+
+  private renderBoards(): void {
+    const document = this.svg.ownerDocument;
+    this.boardsLayer.replaceChildren();
+    this.boardHandles.replaceChildren();
+    const index = this.boards.findIndex(board => board.id === this.activeBoard);
+    if (index < 0 || !this.scene) return;
+    const gap = 80, label = 13 / this.camera.zoom;
+    const background = this.window.getComputedStyle(this.svg).getPropertyValue('--color-artboard').trim() || '#ffffff';
+    const title = (x: number, text: string, active: boolean): SVGTextElement => {
+      const element = svgElement(document, 'text');
+      element.setAttribute('x', String(x)); element.setAttribute('y', String(-label * 0.6));
+      element.setAttribute('font-size', String(label));
+      element.setAttribute('class', active ? 'artboard-label is-active' : 'artboard-label');
+      element.textContent = text;
+      return element;
+    };
+    // Boards keep their own coordinates; previews are only laid out around the active origin.
+    let left = 0;
+    for (let i = index - 1; i >= 0; i--) { left -= gap + this.boards[i]!.scene.width; this.boardsLayer.append(this.boardPreview(this.boards[i]!, left, background, title)); }
+    let right = this.scene.width + gap;
+    for (let i = index + 1; i < this.boards.length; i++) { this.boardsLayer.append(this.boardPreview(this.boards[i]!, right, background, title)); right += this.boards[i]!.scene.width + gap; }
+    this.boardsLayer.append(title(0, this.boards[index]!.name, true));
+    if (this.animationPreview !== null || !this.options.onResizeArtboard) return;
+    const width = this.boardResize?.width ?? this.scene.width, height = this.boardResize?.height ?? this.scene.height, size = 8 / this.camera.zoom;
+    if (this.boardResize) {
+      const outline = svgElement(document, 'rect');
+      outline.setAttribute('width', String(width)); outline.setAttribute('height', String(height));
+      outline.setAttribute('class', 'artboard-resize-outline');
+      this.boardHandles.append(outline);
+    }
+    for (const [edge, x, y] of [['right', width, height / 2], ['bottom', width / 2, height], ['corner', width, height]] as const) {
+      const handle = svgElement(document, 'rect');
+      handle.setAttribute('x', String(x - size / 2)); handle.setAttribute('y', String(y - size / 2));
+      handle.setAttribute('width', String(size)); handle.setAttribute('height', String(size));
+      handle.setAttribute('class', `artboard-handle is-${edge}`);
+      handle.dataset.artboardHandle = edge;
+      this.boardHandles.append(handle);
+    }
+  }
+
+  private boardPreview(board: { readonly id: string; readonly name: string; readonly scene: SvgScene }, x: number, background: string,
+    title: (x: number, text: string, active: boolean) => SVGTextElement): SVGGElement {
+    const document = this.svg.ownerDocument;
+    const group = svgElement(document, 'g');
+    group.dataset.artboardPreview = board.id;
+    const image = svgElement(document, 'image');
+    image.setAttribute('x', String(x)); image.setAttribute('width', String(board.scene.width)); image.setAttribute('height', String(board.scene.height));
+    image.setAttribute('href', sceneImage(board.scene, background));
+    image.setAttribute('preserveAspectRatio', 'none');
+    const frame = svgElement(document, 'rect');
+    frame.setAttribute('x', String(x)); frame.setAttribute('width', String(board.scene.width)); frame.setAttribute('height', String(board.scene.height));
+    frame.setAttribute('class', 'artboard-preview-frame');
+    const name = title(x, board.name, false);
+    group.append(image, frame, name);
+    return group;
+  }
+
+  /** Inspector scrubbing previews the capsule without touching the document. */
+  setInfluencePreview(preview: { boneId: string; range: number; softness: number } | null): void {
+    this.influencePreview = preview;
+    this.renderRig();
+  }
+
+  /** Explicit bone influence, else the widest stored automatic envelope for the bone. */
+  private selectedInfluence(): { boneId: string; range: number; softness: number; automatic: boolean } | null {
+    const id = this.rigSelection?.id;
+    if (!id || this.rigMode !== 'setup' || this.animationPreview !== null) return null;
+    const live = this.influenceDrag ?? this.influencePreview;
+    if (live?.boneId === id) return { ...live, automatic: false };
+    const explicit = this.rig.bones.find(bone => bone.id === id)?.influence;
+    if (explicit) return { boneId: id, ...explicit, automatic: false };
+    let best: { range: number; softness: number } | null = null;
+    for (const binding of this.weighted.values()) for (const envelope of binding.automatic?.bones ?? []) {
+      if (envelope.boneId === id && (!best || envelope.range > best.range)) best = envelope;
+    }
+    return best ? { boneId: id, range: best.range, softness: best.softness, automatic: true } : null;
+  }
+
+  private capsule(bone: EvaluatedRigBone, radius: number): string {
+    const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y, length = Math.hypot(dx, dy);
+    const ux = length ? dx / length : 1, uy = length ? dy / length : 0, nx = -uy * radius, ny = ux * radius;
+    const { start: a, end: b } = bone;
+    return `M${a.x + nx} ${a.y + ny}L${b.x + nx} ${b.y + ny}A${radius} ${radius} 0 0 0 ${b.x - nx} ${b.y - ny}`
+      + `L${a.x - nx} ${a.y - ny}A${radius} ${radius} 0 0 0 ${a.x + nx} ${a.y + ny}Z`;
+  }
+
   setWeightEditing(editing: WeightEditing | null): void {
     this.assertAlive();
     const stroke = this.weightStroke;
@@ -522,6 +676,7 @@ export class ArtworkStage {
         while (ancestor !== null && !this.selectedIds.includes(ancestor)) ancestor = this.nodes.get(ancestor)?.parentId ?? null;
         if (ancestor === null && !(forceTarget && target)) continue;
       }
+      const manual = new Set(binding.manual ?? []);
       for (let partIndex = 0; partIndex < frame.parts.length; partIndex++) {
         const part = frame.parts[partIndex]!;
         const points = part.contours.flat();
@@ -553,6 +708,8 @@ export class ArtworkStage {
             vertex.dataset.weightVertex = String(index);
             vertex.dataset.weight = String(weight);
             if (selected) vertex.dataset.weightSelected = 'true';
+            // Hand-corrected samples stay marked whichever bone is shown, so edits visibly persist.
+            if (manual.has(`${partIndex}:${contour}:${index}`)) { vertex.dataset.weightManual = 'true'; vertex.classList.add('is-manual'); }
             if (boneId !== undefined) {
               vertex.style.fill = selected ? 'var(--color-weight-selected)'
                 : `color-mix(in srgb, var(--color-weight-high) ${weight * 100}%, var(--color-weight-low))`;
@@ -799,6 +956,7 @@ export class ArtworkStage {
     this.renderCamera();
     this.renderSelection();
     this.renderRig();
+    this.renderBoards();
     this.renderMesh();
     this.renderBrush();
     this.options.onCameraChange({ ...this.camera });
@@ -896,6 +1054,33 @@ export class ArtworkStage {
         decorate(circle, part);
         (selected ? selectedJoints : joints).append(circle);
       }
+    }
+    const influence = this.selectedInfluence();
+    const owner = influence && this.evaluatedRig.find(bone => bone.id === influence.boneId);
+    if (influence && owner) {
+      const group = svgElement(document, 'g');
+      group.dataset.influenceBone = owner.id;
+      group.dataset.influenceRange = String(influence.range);
+      group.dataset.influenceSoftness = String(influence.softness);
+      const outer = svgElement(document, 'path');
+      outer.setAttribute('d', this.capsule(owner, influence.range));
+      outer.setAttribute('class', influence.automatic ? 'influence-range is-automatic' : 'influence-range');
+      outer.setAttribute('pointer-events', 'none');
+      const inner = svgElement(document, 'path');
+      inner.setAttribute('d', this.capsule(owner, Math.max(0, influence.range * (1 - influence.softness))));
+      inner.setAttribute('class', 'influence-core');
+      inner.setAttribute('pointer-events', 'none');
+      // A wide invisible stroke makes the capsule edge easy to grab at any zoom.
+      const handle = svgElement(document, 'path');
+      handle.setAttribute('d', outer.getAttribute('d')!);
+      handle.setAttribute('class', 'influence-handle');
+      handle.dataset.influenceHandle = owner.id;
+      handle.setAttribute('fill', 'none');
+      handle.setAttribute('stroke', 'transparent');
+      handle.setAttribute('stroke-width', String(12 / this.camera.zoom));
+      handle.setAttribute('pointer-events', 'stroke');
+      group.append(outer, inner, handle);
+      this.skeletonOverlay.append(group);
     }
     this.skeletonOverlay.append(bodies, joints, selectedJoints);
     const draft = this.drag?.draft;
@@ -1077,7 +1262,14 @@ export class ArtworkStage {
     if (bone.selection.part === 'tip') {
       edit = { kind: 'endpoint', point };
     } else if (bone.selection.part === 'joint') {
-      edit = { kind: 'delta', delta: [1, 0, 0, 1, point.x - drag.origin.x, point.y - drag.origin.y] };
+      let dx = point.x - drag.origin.x, dy = point.y - drag.origin.y;
+      // Dropping a joint near its parent's tip lands exactly on it, which reconnects the child.
+      const parentId = this.evaluatedRig.find(candidate => candidate.id === bone.selection.id)?.parentId;
+      const tip = this.evaluatedRig.find(candidate => candidate.id === parentId)?.end;
+      if (tip && Math.hypot(bone.start.x + dx - tip.x, bone.start.y + dy - tip.y) * this.camera.zoom < 8) {
+        dx = tip.x - bone.start.x; dy = tip.y - bone.start.y;
+      }
+      edit = { kind: 'delta', delta: [1, 0, 0, 1, dx, dy] };
     } else {
       const pivot = bone.start;
       if ((point.x === pivot.x && point.y === pivot.y) ||
@@ -1200,15 +1392,44 @@ export class ArtworkStage {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (this.drag || this.weightStroke || (event.button !== 0 && event.button !== 1)) return;
+    if (this.drag || this.weightStroke || this.influenceDrag || this.boardResize || this.pendingBrush || (event.button !== 0 && event.button !== 1)) return;
     const pan = event.button === 1 || this.tool === 'pan' || this.space;
     this.pointer = { x: event.clientX, y: event.clientY };
+    const boardTarget = !pan && event.target instanceof this.window.Element ? event.target : null;
+    const preview = boardTarget?.closest<SVGElement>('[data-artboard-preview]')?.dataset.artboardPreview;
+    if (preview && event.button === 0) {
+      event.preventDefault();
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.options.onSelectArtboard?.(preview);
+      return;
+    }
+    const edge = boardTarget?.closest<SVGElement>('[data-artboard-handle]')?.dataset.artboardHandle as 'right' | 'bottom' | 'corner' | undefined;
+    if (edge && this.scene && event.button === 0) {
+      event.preventDefault();
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.boardResize = { pointerId: event.pointerId, edge, width: this.scene.width, height: this.scene.height };
+      this.svg.setPointerCapture(event.pointerId);
+      this.renderBoards();
+      return;
+    }
+    const influenceHandle = !pan && event.target instanceof this.window.Element ? event.target.closest('[data-influence-handle]') : null;
+    const influence = influenceHandle ? this.selectedInfluence() : null;
+    if (influence && this.options.onBoneInfluence) {
+      event.preventDefault();
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.influenceDrag = { pointerId: event.pointerId, boneId: influence.boneId, range: influence.range, softness: influence.softness };
+      this.svg.setPointerCapture(event.pointerId);
+      return;
+    }
     if (!pan && this.tool === 'weights') {
       event.preventDefault();
       this.svg.focus({ preventScroll: true });
       this.pendingClick = { id: null, additive: false, suppress: true };
       if (this.weightEditing?.brush) {
-        this.beginWeightStroke(event);
+        // Over a bone, a click switches bones and only a drag paints, so switching never edits weights.
+        const bone = this.hitBone(event.target);
+        if (bone) this.pendingBrush = { event, bone };
+        else this.beginWeightStroke(event);
       } else {
         const vertex = this.pickWeightVertex(event.clientX, event.clientY);
         const bone = vertex === null ? this.hitBone(event.target) : null;
@@ -1263,6 +1484,36 @@ export class ArtworkStage {
   private readonly onPointerMove = (event: PointerEvent): void => {
     this.pointer = { x: event.clientX, y: event.clientY };
     this.renderBrush();
+    const pending = this.pendingBrush;
+    if (pending && pending.event.pointerId === event.pointerId) {
+      if (Math.hypot(event.clientX - pending.event.clientX, event.clientY - pending.event.clientY) <= 3) return;
+      this.pendingBrush = null;
+      this.beginWeightStroke(pending.event);
+    }
+    const resize = this.boardResize;
+    if (resize) {
+      if (resize.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      const point = this.artboardPoint(event.clientX, event.clientY);
+      // Snap to whole units; extent changes only, artwork stays in place.
+      if (resize.edge !== 'bottom') resize.width = Math.max(1, Math.round(point.x));
+      if (resize.edge !== 'right') resize.height = Math.max(1, Math.round(point.y));
+      this.renderBoards();
+      return;
+    }
+    const influence = this.influenceDrag;
+    if (influence) {
+      if (influence.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      const bone = this.evaluatedRig.find(candidate => candidate.id === influence.boneId);
+      if (!bone) { this.finishInfluence(true); return; }
+      const point = this.artboardPoint(event.clientX, event.clientY);
+      const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y, length = dx * dx + dy * dy;
+      const t = length ? Math.max(0, Math.min(1, ((point.x - bone.start.x) * dx + (point.y - bone.start.y) * dy) / length)) : 0;
+      influence.range = Math.max(0.5, Math.hypot(point.x - bone.start.x - t * dx, point.y - bone.start.y - t * dy));
+      this.renderRig();
+      return;
+    }
     if (this.weightStroke) {
       if (this.weightStroke.pointerId === event.pointerId) {
         event.preventDefault();
@@ -1300,7 +1551,35 @@ export class ArtworkStage {
     if (this.drag === drag) this.previewTransform(drag, event);
   };
 
+  private finishBoardResize(cancel: boolean): void {
+    const resize = this.boardResize;
+    if (!resize) return;
+    this.boardResize = null;
+    if (this.svg.hasPointerCapture(resize.pointerId)) this.svg.releasePointerCapture(resize.pointerId);
+    this.renderBoards();
+    if (!cancel && this.scene && (resize.width !== this.scene.width || resize.height !== this.scene.height)) {
+      this.options.onResizeArtboard?.(resize.width, resize.height);
+    }
+  }
+
+  private finishInfluence(cancel: boolean): void {
+    const influence = this.influenceDrag;
+    if (!influence) return;
+    this.influenceDrag = null;
+    if (this.svg.hasPointerCapture(influence.pointerId)) this.svg.releasePointerCapture(influence.pointerId);
+    this.renderRig();
+    if (!cancel) this.options.onBoneInfluence?.(influence.boneId, { range: influence.range, softness: influence.softness });
+  }
+
   private readonly onPointerUp = (event: PointerEvent): void => {
+    const pending = this.pendingBrush;
+    if (pending?.event.pointerId === event.pointerId) {
+      this.pendingBrush = null;
+      this.options.onSelectBone(pending.bone);
+      return;
+    }
+    if (this.influenceDrag?.pointerId === event.pointerId) { this.onPointerMove(event); this.finishInfluence(false); return; }
+    if (this.boardResize?.pointerId === event.pointerId) { this.onPointerMove(event); this.finishBoardResize(false); return; }
     const stroke = this.weightStroke;
     if (stroke?.pointerId === event.pointerId) {
       this.onPointerMove(event);
@@ -1319,6 +1598,9 @@ export class ArtworkStage {
   };
 
   private readonly onPointerCancel = (event: PointerEvent): void => {
+    if (this.pendingBrush?.event.pointerId === event.pointerId) this.pendingBrush = null;
+    if (this.influenceDrag?.pointerId === event.pointerId) { this.finishInfluence(true); return; }
+    if (this.boardResize?.pointerId === event.pointerId) { this.finishBoardResize(true); return; }
     if (this.drag?.pointerId !== event.pointerId && this.weightStroke?.pointerId !== event.pointerId) return;
     this.pendingClick = { id: null, additive: false, suppress: true };
     this.finishDrag(true);
@@ -1374,6 +1656,8 @@ export class ArtworkStage {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.influenceDrag) { event.preventDefault(); event.stopPropagation(); this.finishInfluence(true); return; }
+    if (event.key === 'Escape' && this.boardResize) { event.preventDefault(); event.stopPropagation(); this.finishBoardResize(true); return; }
     if (event.key === 'Escape' && (this.drag || this.weightStroke)) {
       event.preventDefault();
       event.stopPropagation();

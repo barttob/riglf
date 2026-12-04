@@ -385,7 +385,8 @@ test('stage artwork gestures key absolute local values, selected roots only, wit
   const doc = document(scene([group('g', [leaf('a')], { transform: transform(10, 20, Math.PI / 2) })]));
   const rest = doc.scene, rig = doc.rig, original = doc.clips[0]!;
   const edited = stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, original, 1, ['g', 'a'], transform(12, -8));
-  assert.equal(edited.tracks.length, 5);
+  // A pure translation keys only the channels it changed.
+  assert.deepEqual(edited.tracks.map(track => track.property).sort(), ['x', 'y']);
   assert.ok(edited.tracks.every(track => track.id === 'g' && track.keys[0]!.time === 1));
   const frame = evaluateAnimationPreview(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, edited, 1);
   nearMatrix(frame.artwork.get('g')!.world, multiply(transform(12, -8), rest.root.children[0]!.transform));
@@ -393,7 +394,7 @@ test('stage artwork gestures key absolute local values, selected roots only, wit
   assert.equal(doc.scene, rest); assert.equal(doc.rig, rig);
   assert.equal(doc.undoLabel, 'Set animation keys');
   doc.undo(); assert.equal(doc.clips[0], original);
-  doc.redo(); assert.equal(doc.clips[0]!.tracks.length, 5);
+  doc.redo(); assert.equal(doc.clips[0]!.tracks.length, 2);
 });
 
 test('clip gesture previews are cumulative, unsavable while active, cancel/no-op preserve redo and commits validate atomically', () => {

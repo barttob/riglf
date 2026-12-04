@@ -14,6 +14,8 @@ export interface RigControlsOptions {
   readonly onPreview: () => void;
   readonly onCommit: (preserveInspector?: boolean) => void;
   readonly onError: (error: unknown) => void;
+  /** Live capsule preview while an influence field is being typed or scrubbed; null clears it. */
+  readonly onInfluencePreview?: (preview: { boneId: string; range: number; softness: number } | null) => void;
 }
 
 type BoneField = 'length' | 'x' | 'y' | 'rotation';
@@ -227,8 +229,59 @@ export class RigControls {
     placement.append(make('p', 'selection-note', hidden ? 'Show the skeleton to edit its bones.'
       : 'Coordinates are relative to the parent bone. Enter / blur applies; Escape cancels.'));
     if (doc.mode === 'pose') placement.append(make('p', 'selection-note', 'Pose leaves the rest skeleton unchanged. Rigidly attached artwork follows its bone without bending.'));
-    container.append(identity, structure, placement);
+    container.append(identity, structure, placement, this.influenceSection(doc, bone.id, structural));
     return container;
+  }
+
+  /** Range/softness of the bone's automatic-weighting reach; empty range = recommended automatic value. */
+  private influenceSection(doc: ArtworkDocument, id: string, structural: boolean): HTMLElement {
+    const { signal } = this.inspectorAbort;
+    const section = make('section', 'inspector-section bone-influence'); section.id = 'bone-influence';
+    section.append(make('h3', '', 'Influence'));
+    const explicit = doc.rig.bones.find(bone => bone.id === id)?.influence;
+    let automatic: { range: number; softness: number } | undefined;
+    for (const binding of doc.weightedBindings.values()) for (const envelope of binding.automatic?.bones ?? []) {
+      if (envelope.boneId === id && (!automatic || envelope.range > automatic.range)) automatic = envelope;
+    }
+    const field = (label: string, fieldId: string, value: string, placeholder: string, min: string, max: string, step: string): HTMLInputElement => {
+      const wrapper = make('label', 'edit-field', label), input = make('input');
+      input.type = 'number'; input.id = fieldId; input.value = value; input.placeholder = placeholder;
+      input.min = min; if (max) input.max = max; input.step = 'any'; input.dataset.scrubStep = step; input.disabled = !structural;
+      wrapper.append(input); grid.append(wrapper); return input;
+    };
+    const grid = make('div', 'edit-grid');
+    const autoRange = automatic ? Number(automatic.range.toFixed(2)) : undefined;
+    const range = field('Range', 'bone-influence-range', explicit ? String(Number(explicit.range.toFixed(4))) : '',
+      autoRange === undefined ? 'Auto' : `Auto · ${autoRange}`, '0.5', '', '1');
+    const softness = field('Softness (%)', 'bone-influence-softness', String(Number((((explicit ?? automatic)?.softness ?? 0.5) * 100).toFixed(2))),
+      '', '0', '100', '1');
+    const read = (): { range: number; softness: number } | null => {
+      const r = range.value.trim() ? Number(range.value) : autoRange ?? NaN, soft = Number(softness.value) / 100;
+      return Number.isFinite(r) && r > 0 && softness.value.trim() !== '' && Number.isFinite(soft) && soft >= 0 && soft <= 1 ? { range: r, softness: soft } : null;
+    };
+    for (const input of [range, softness]) {
+      input.addEventListener('input', () => {
+        const value = read();
+        input.setAttribute('aria-invalid', String(!value));
+        if (value) this.options.onInfluencePreview?.({ boneId: id, ...value });
+      }, { signal });
+      input.addEventListener('change', () => {
+        const value = read();
+        this.options.onInfluencePreview?.(null);
+        if (!value) { this.options.onError(new Error('Range must be positive and softness between 0 and 100%')); return; }
+        if (this.structural()) this.options.onCommand('Bone influence updated; weighted artwork reweighted.', current => current.setBoneInfluence(id, value));
+      }, { signal });
+    }
+    section.append(grid);
+    const reset = make('button', 'quiet-button', 'Use automatic range'); reset.type = 'button'; reset.id = 'bone-influence-auto';
+    reset.disabled = !structural || !explicit;
+    reset.addEventListener('click', () => {
+      if (this.structural()) this.options.onCommand('Bone influence set to automatic.', current => current.setBoneInfluence(id, null));
+    }, { signal });
+    section.append(reset, make('p', 'selection-note', explicit
+      ? 'Vertices beyond the range ignore this bone; softness fades its pull toward the edge. Drag the capsule edge on the canvas to resize it. Hand-corrected weights are kept.'
+      : 'Automatic: the bone reaches just past the artwork nearest to it. Type, scrub, or drag the dashed capsule edge to set an explicit range.'));
+    return section;
   }
 
   finishGesture(cancel = false): void {
