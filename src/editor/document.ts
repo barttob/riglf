@@ -10,6 +10,8 @@ import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.t
 import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
 import { createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
 import type { WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
+import { applyWeightStroke, setWeightedVertexWeight } from '../rig/weight-edit.ts';
+import type { WeightBrush, WeightVertex } from '../rig/weight-edit.ts';
 import type { GroupNode, PathNode, SceneNode, SvgScene } from '../scene/types.ts';
 
 type Direction = 'forward' | 'backward' | 'front' | 'back';
@@ -47,6 +49,13 @@ interface BoneGesture {
   readonly before: Snapshot;
   readonly id: string;
   readonly mode: RigMode;
+}
+interface WeightGesture {
+  readonly kind: 'weight';
+  readonly label: string;
+  readonly before: Snapshot;
+  readonly nodeId: string;
+  readonly boneId: string;
 }
 
 const HISTORY_LIMIT = 100;
@@ -105,7 +114,7 @@ export class ArtworkDocument {
   private nextId = 1;
   private readonly past: HistoryEntry[] = [];
   private readonly future: HistoryEntry[] = [];
-  private gesture: Gesture | BoneGesture | null = null;
+  private gesture: Gesture | BoneGesture | WeightGesture | null = null;
 
   constructor(scene: SvgScene) {
     this.currentScene = scene;
@@ -299,6 +308,39 @@ export class ArtworkDocument {
       weighted.delete(node.id);
     }
     return weighted ? this.replace('Detach weighted binding', new Map(), this.selected, this.bindings, weighted) : false;
+  }
+
+  setVertexWeight(nodeId: string, boneId: string, vertices: readonly WeightVertex[], weight: number): boolean {
+    this.requireIdle();
+    const binding = this.weightTarget(nodeId, boneId);
+    const changed = setWeightedVertexWeight(binding, this.rig, boneId, vertices, weight);
+    if (changed === binding) return false;
+    const before = this.snapshot();
+    const weighted = new Map(this.weightedBindings);
+    weighted.set(nodeId, changed);
+    this.currentWeightedBindings = weighted;
+    this.record('Set vertex weight', before);
+    return true;
+  }
+
+  beginWeightGesture(nodeId: string, boneId: string, label: string): void {
+    this.requireIdle();
+    this.weightTarget(nodeId, boneId);
+    this.gesture = { kind: 'weight', label, before: this.snapshot(), nodeId, boneId };
+  }
+
+  previewWeightStroke(points: readonly Point[], brush: WeightBrush): void {
+    const gesture = this.gesture;
+    if (!gesture || gesture.kind !== 'weight') throw new Error('No weight gesture is active');
+    const binding = gesture.before.weightedBindings.get(gesture.nodeId)!;
+    const changed = applyWeightStroke(binding, gesture.before.rig, gesture.boneId, points, brush);
+    if (changed === binding) {
+      this.currentWeightedBindings = gesture.before.weightedBindings;
+    } else {
+      const weighted = new Map(gesture.before.weightedBindings);
+      weighted.set(gesture.nodeId, changed);
+      this.currentWeightedBindings = weighted;
+    }
   }
 
   parentId(id: string): string | null | undefined { return this.parents.get(id); }
@@ -622,6 +664,20 @@ export class ArtworkDocument {
 
   private requireSetup(): void {
     if (this.mode !== 'setup') throw new Error('Artwork and bone structure editing requires Setup mode');
+  }
+
+  private weightTarget(nodeId: string, boneId: string): WeightedBinding {
+    this.requireSetup();
+    rigLocal(this.rig, boneId, 'setup');
+    const node = this.node(nodeId);
+    this.requireEditable([node], false);
+    if (node.kind !== 'path') throw new Error('Weight editing requires a path');
+    if (this.ancestorFlag(nodeId, ancestor => ancestor.clipPath !== null)) {
+      throw new Error(`Cannot deform clipped artwork: ${node.name}`);
+    }
+    const binding = this.weightedBindings.get(nodeId);
+    if (!binding) throw new Error(`Artwork has no weighted binding: ${node.name}`);
+    return binding;
   }
 
   private node(id: string): SceneNode {

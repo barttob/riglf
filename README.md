@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–08 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, and automatic weighted contour deformation with undoable rest rebinding. Manual weight correction, timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–09 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, and manual weight correction. Timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid binding, and automatic weighted binding. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, and both binding modes. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, and manual weight correction. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, and weight correction. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -95,8 +95,23 @@ Import `fixtures/weighted-arm.svg`. Draw a root from shoulder `(60,110)` to elbo
 
 Focused acceptance: `node --test tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/editor-weighted.browser.test.ts`. Numerical coverage includes normalization/pruning/fallback, known skinning, rest identity/rebind, and command history. Browser acceptance imports the arm, draws bones, changes density, bends/resets, combines a rigid hand, inspects mesh topology, rebinds rest length, and detaches/undoes. A bent-stage screenshot is written to `.proof/weighted-arm-bent.png`.
 
-No painting, manual influence assignment/numeric editing, smoothing, timeline, save/load, runtime compilation, or production export was added. Those remain step 09 and later.
+## Weight correction (step 09)
 
+After binding continuous artwork, click **Weights** (**W**) or **Edit weights** in the inspector. Choose **Weighted artwork** and **Selected bone**. The bone dropdown selects the actual skeleton bone; changing the skeleton selection also updates the inspector and influence colors. With **Show mesh** enabled, selecting a bone shows its influenced meshes even outside the Weights tool. Within Weights, the target mesh stays visible, including zero-influence samples. Colors run from blue (0%) to gold (100%); selected vertices have pink outlines. Mesh/influence guides remain independent of skeleton visibility.
+
+- **Select vertices**: click a contour sample; Shift/Ctrl/Cmd-click toggles additional vertices. **Select all** and **Clear** operate on the target mesh. Vertex selection, target mesh and brush settings are view state, not commands.
+- **Set weight** applies the selected bone's absolute percentage to every selected vertex. **Assign fully** sets 100%; **Remove influence** sets zero. The inspector lists mean influences across selected vertices; a mixed numeric value stays blank until supplied. Other influences scale proportionally. Nonzero selected influence is reserved before pruning to the three strongest other influences; zero retains up to four others. All results normalize to one. Assigning a bone created after binding adds its rest inverse to the palette without regenerating geometry.
+- If an edit needs another influence but none survives, the nearest other rest-bone segment is the deterministic fallback (stable-ID tie break). A one-bone rig must retain that bone at 100%, even when asked to remove it. Numeric values outside 0–100% reject rather than silently clamp.
+- **Paint add** moves influence toward 100%; **Paint subtract** moves toward zero. Radius is 1–512 artboard units and strength is 0–100%. The visible brush circle follows the camera. A stroke affects the target mesh's samples within the swept radius, not just selected vertices. Distance falloff is linear; maximum swept coverage applies strength once per vertex per stroke, independent of pointer event density. Repeated strokes accumulate deliberately; holding still does not apply time-based dabs.
+- **Smooth** moves the selected bone's influence toward the mean of the previous, current and next sample on the same closed contour. The brush uses the begin snapshot, radius/falloff and strength. Holes, disjoint parts and nearby unrelated paths do not bleed into each other.
+- Pointer release commits **one history entry** for the whole stroke. Escape, pointer cancellation, lost capture, window blur, or changing the tool/context cancels the entire preview. Empty/zero-strength/no-op strokes preserve redo. Middle/Space-drag pans without painting. Strokes are bounded to 4,096 sampled pointer positions.
+- Corrections are **Setup-only** and reject hidden/locked/clipped targets, including protected ancestors. Pose permits influence/vertex inspection but not corrections: pose the elbow to inspect a defect, return to Setup, correct it, then inspect the same retained pose again. Reset pose does not reset authored corrections. Rest rebinding and artwork transforms retain corrected influences; duplication and shared history retain them too. **Regenerate weights** intentionally replaces manual corrections and is undoable.
+
+`src/rig/weight-edit.ts` owns scalar redistribution, deterministic fallback, swept brush coverage and ring-local smoothing. `ArtworkDocument` publishes immutable weight snapshots using its existing gesture commit/cancel/history boundary. `weight-controls.ts` owns correction view state; the stage only displays influences and reports pointer paths. No painting math is duplicated in the DOM layer.
+
+Focused correction acceptance: `node --test tests/weight-edit.test.ts tests/editor-weights.browser.test.ts`. The browser deliberately creates a shoulder-only bind that cannot bend at the elbow, corrects the forearm with painting, exercises numeric assignment/removal and smoothing, checks one-stroke undo/redo and cancellation, and reads all bone overlays to verify normalization. The corrected Pose screenshot is written to `.proof/weight-correction.png`.
+
+No timeline, clips, save/load, runtime compilation, or production export was added. Those remain step 10 and later.
 
 ## Separate deformation proof
 
@@ -130,7 +145,7 @@ sum(weight[i] * skeletonToWorld * poseWorld[i] * inverseBind[i] * artworkToSkele
 
 `artworkToSkeleton` is the bind-time mapping from artwork-local coordinates to skeleton space, including nested artwork transforms. `skeletonToWorld` places the rig on the stage. At rest the result equals `skeletonToWorld * artworkToSkeleton * p`, even if the two spaces differ. Build the palette once per artwork/pose, then reuse it for points.
 
-The numeric skinning kernel requires 1–4 nonnegative finite influences summing to one (tolerance `1e-8`). It rejects invalid references or weights rather than silently normalizing them. Step 08 supplies automatic assignment, deterministic pruning/normalization, and fallback before invoking the kernel; painting/manual correction remains step 09.
+The numeric skinning kernel requires 1–4 nonnegative finite influences summing to one (tolerance `1e-8`). It rejects invalid references or weights rather than silently normalizing them. Step 08 supplies automatic assignment, deterministic pruning/normalization, and fallback; step 09 adds normalized manual assignment, numeric correction and painting before invoking the same kernel.
 
 ## Shared geometry proof (step 02)
 

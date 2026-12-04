@@ -2,10 +2,18 @@ import { pathData } from '../import/path.ts';
 import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../math/affine.ts';
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
-import { evaluateWeighted, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
+import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
+import type { WeightBrush, WeightVertex } from '../rig/weight-edit.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
-export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone';
+export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone' | 'weights';
+export interface WeightEditing {
+  readonly nodeId: string;
+  readonly boneId: string;
+  readonly vertices: readonly WeightVertex[];
+  /** Null selects vertices instead of painting. */
+  readonly brush: WeightBrush | null;
+}
 export interface Camera { readonly x: number; readonly y: number; readonly zoom: number }
 export interface SelectionBounds { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface StageOptions {
@@ -15,6 +23,8 @@ export interface StageOptions {
   readonly onSelectBone: (selection: RigSelection | null) => void;
   readonly onCreateBone: (parentId: string | null, start: Point, end: Point) => boolean;
   readonly onBoneTransform: (phase: 'start' | 'preview' | 'commit' | 'cancel', selection: RigSelection, edit: BoneEdit) => boolean;
+  readonly onSelectWeightVertex?: (vertex: WeightVertex | null, additive: boolean) => void;
+  readonly onWeightStroke?: (phase: 'start' | 'preview' | 'commit' | 'cancel', points: readonly Point[], brush: WeightBrush) => boolean;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -63,6 +73,8 @@ interface StageNode {
   readonly locked: boolean;
   readonly parentId: string | null;
   readonly transform: Affine;
+  readonly path: boolean;
+  readonly clipped: boolean;
 }
 type TransformMode = 'translate' | 'rotate' | 'scale';
 interface BoneDrag {
@@ -98,6 +110,15 @@ interface Drag {
   moved: boolean;
 }
 
+interface WeightStroke {
+  readonly pointerId: number;
+  readonly nodeId: string;
+  readonly boneId: string;
+  readonly brush: WeightBrush;
+  readonly points: Point[];
+  started: boolean;
+}
+
 /** Artwork and rig overlays share a camera; document state and history remain outside the view. */
 export class ArtworkStage {
   private readonly svg: SVGSVGElement;
@@ -114,6 +135,11 @@ export class ArtworkStage {
   private readonly scaleHandles: readonly SVGRectElement[];
   private readonly skeletonOverlay: SVGGElement;
   private readonly meshOverlay: SVGGElement;
+  private readonly brushOverlay: SVGCircleElement;
+  private weighted: WeightedBindings = EMPTY_WEIGHTED_BINDINGS;
+  private weightEditing: WeightEditing | null = null;
+  private weightStroke: WeightStroke | null = null;
+  private pointer: { readonly x: number; readonly y: number } | null = null;
   private meshVisible = false;
   private weightedFrames = new Map<string, WeightedEvaluation>();
   private readonly originalPaths = new Map<string, SVGGraphicsElement>();
@@ -211,13 +237,22 @@ export class ArtworkStage {
     this.meshOverlay.setAttribute('pointer-events', 'none');
     this.meshOverlay.setAttribute('clip-path', `url(#${clip.id})`);
     this.skeletonOverlay.id = 'skeleton-overlay';
-    this.cameraElement.append(this.background, this.artwork, this.meshOverlay, this.outline, this.handles, this.skeletonOverlay);
+    this.brushOverlay = svgElement(document, 'circle');
+    this.brushOverlay.setAttribute('class', 'weight-brush');
+    this.brushOverlay.setAttribute('fill', 'none');
+    this.brushOverlay.setAttribute('stroke', 'var(--color-weight-selected)');
+    this.brushOverlay.setAttribute('stroke-width', '1');
+    this.brushOverlay.setAttribute('vector-effect', 'non-scaling-stroke');
+    this.brushOverlay.setAttribute('pointer-events', 'none');
+    this.brushOverlay.setAttribute('display', 'none');
+    this.cameraElement.append(this.background, this.artwork, this.meshOverlay, this.outline, this.handles, this.skeletonOverlay, this.brushOverlay);
     this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
     this.svg.addEventListener('pointerdown', this.onPointerDown);
     this.svg.addEventListener('pointermove', this.onPointerMove);
     this.svg.addEventListener('pointerup', this.onPointerUp);
+    this.svg.addEventListener('pointerleave', this.onPointerLeave);
     this.svg.addEventListener('pointercancel', this.onPointerCancel);
     this.svg.addEventListener('lostpointercapture', this.onLostCapture);
     this.svg.addEventListener('click', this.onClick);
@@ -296,6 +331,10 @@ export class ArtworkStage {
           (activeBoneId !== undefined && !evaluated.some(bone => bone.id === activeBoneId)) ||
           (activeParentId != null && !evaluated.some(bone => bone.id === activeParentId)))) ||
       (mode === 'pose' && drag.gesture && drag.bone === null));
+    const stroke = this.weightStroke;
+    const cancelStroke = stroke !== null && (mode !== this.rigMode || mode !== 'setup' ||
+      selection?.id !== stroke.boneId || !evaluated.some(bone => bone.id === stroke.boneId) ||
+      !weighted.has(stroke.nodeId) || !this.editableWeightTarget(stroke.nodeId));
     this.rig = rig;
     this.rigSelection = selection;
     this.rigMode = mode;
@@ -330,9 +369,10 @@ export class ArtworkStage {
       node.element = group;
     }
     this.weightedFrames = weightedFrames;
+    this.weighted = weighted;
     this.renderMesh();
     // Publish overrides before cancellation too: rollback can synchronously refresh scene and rig.
-    if (cancel) {
+    if (cancel || cancelStroke) {
       this.pendingClick = { id: null, additive: false, suppress: true };
       this.finishDrag(true);
     }
@@ -349,20 +389,54 @@ export class ArtworkStage {
     this.renderMesh();
   }
 
+  setWeightEditing(editing: WeightEditing | null): void {
+    this.assertAlive();
+    const stroke = this.weightStroke;
+    const brush = editing?.brush;
+    const cancel = stroke !== null && (editing === null || editing.nodeId !== stroke.nodeId ||
+      editing.boneId !== stroke.boneId || !brush ||
+      brush.operation !== stroke.brush.operation || brush.radius !== stroke.brush.radius ||
+      brush.strength !== stroke.brush.strength || !this.editableWeightTarget(stroke.nodeId));
+    this.weightEditing = editing === null ? null : {
+      nodeId: editing.nodeId, boneId: editing.boneId,
+      vertices: [...editing.vertices], brush: editing.brush === null ? null : { ...editing.brush },
+    };
+    if (cancel) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishWeightStroke(true);
+    }
+    this.renderMesh();
+    this.renderCursor();
+  }
+
   private contourData(contours: readonly (readonly Point[])[]): string {
     return contours.map(ring => ring.map((point, index) => `${index ? 'L' : 'M'}${point.x} ${point.y}`).join(' ') + ' Z').join(' ');
   }
 
   private renderMesh(): void {
     this.meshOverlay.replaceChildren();
-    if (!this.meshVisible) return;
+    const editing = this.weightEditing;
+    const forceTarget = this.tool === 'weights' && editing !== null;
+    if (!this.meshVisible && !forceTarget) return;
+    const boneId = this.rigSelection?.id;
     for (const [id, frame] of this.weightedFrames) {
       const node = this.nodes.get(id);
-      if (!node?.visible) continue;
-      let ancestor: string | null = id;
-      while (ancestor !== null && !this.selectedIds.includes(ancestor)) ancestor = this.nodes.get(ancestor)?.parentId ?? null;
-      if (ancestor === null) continue;
-      for (const part of frame.parts) {
+      const binding = this.weighted.get(id);
+      if (!node?.visible || !binding) continue;
+      const target = editing?.nodeId === id;
+      if (!this.meshVisible && !(forceTarget && target)) continue;
+      const bone = boneId === undefined ? -1 : binding.boneIds.indexOf(boneId);
+      if (boneId !== undefined) {
+        const influenced = bone >= 0 && binding.parts.some(part =>
+          part.contours.some(ring => ring.some(sample => sample.influences.some(influence => influence.bone === bone && influence.weight > 0))));
+        if (!target && !influenced) continue;
+      } else {
+        let ancestor: string | null = id;
+        while (ancestor !== null && !this.selectedIds.includes(ancestor)) ancestor = this.nodes.get(ancestor)?.parentId ?? null;
+        if (ancestor === null && !(forceTarget && target)) continue;
+      }
+      for (let partIndex = 0; partIndex < frame.parts.length; partIndex++) {
+        const part = frame.parts[partIndex]!;
         const points = part.contours.flat();
         const edges: string[] = [];
         for (let index = 0; index < part.triangles.length; index += 3) {
@@ -373,12 +447,31 @@ export class ArtworkStage {
         mesh.setAttribute('d', edges.join(' '));
         mesh.setAttribute('class', 'mesh-edges');
         this.meshOverlay.append(mesh);
-        for (const point of points) {
-          const vertex = svgElement(this.svg.ownerDocument, 'circle');
-          vertex.setAttribute('cx', String(point.x)); vertex.setAttribute('cy', String(point.y));
-          vertex.setAttribute('r', String(2 / this.camera.zoom));
-          vertex.setAttribute('class', 'mesh-vertex');
-          this.meshOverlay.append(vertex);
+        for (let contour = 0; contour < part.contours.length; contour++) {
+          const ring = part.contours[contour]!;
+          for (let index = 0; index < ring.length; index++) {
+            const point = ring[index]!;
+            const sample = binding.parts[partIndex]!.contours[contour]![index]!;
+            const weight = bone < 0 ? 0 : sample.influences.reduce((sum, influence) =>
+              sum + (influence.bone === bone ? influence.weight : 0), 0);
+            const selected = target && !!editing?.vertices.some(vertex =>
+              vertex.part === partIndex && vertex.contour === contour && vertex.vertex === index);
+            const vertex = svgElement(this.svg.ownerDocument, 'circle');
+            vertex.setAttribute('cx', String(point.x)); vertex.setAttribute('cy', String(point.y));
+            vertex.setAttribute('r', String((selected ? 4 : 2.5) / this.camera.zoom));
+            vertex.setAttribute('class', boneId === undefined ? 'mesh-vertex' : 'mesh-vertex weight-vertex');
+            vertex.dataset.weightNode = id;
+            vertex.dataset.weightPart = String(partIndex);
+            vertex.dataset.weightContour = String(contour);
+            vertex.dataset.weightVertex = String(index);
+            vertex.dataset.weight = String(weight);
+            if (selected) vertex.dataset.weightSelected = 'true';
+            if (boneId !== undefined) {
+              vertex.style.fill = selected ? 'var(--color-weight-selected)'
+                : `color-mix(in srgb, var(--color-weight-high) ${weight * 100}%, var(--color-weight-low))`;
+            }
+            this.meshOverlay.append(vertex);
+          }
         }
       }
     }
@@ -415,7 +508,7 @@ export class ArtworkStage {
       }
       definitions.append(clip);
     }
-    const build = (node: SceneNode, parentVisible: boolean, parentLocked: boolean, parentId: string | null): SVGGraphicsElement => {
+    const build = (node: SceneNode, parentVisible: boolean, parentLocked: boolean, parentId: string | null, parentClipped: boolean): SVGGraphicsElement => {
       if (!node.id || nodes.has(node.id)) throw new Error(`Duplicate or empty scene node ID: ${node.id}`);
       if (node.clipPath !== null && !clipIds.has(node.clipPath)) {
         throw new Error(`Unknown clip definition for ${node.id}: ${node.clipPath}`);
@@ -433,18 +526,19 @@ export class ArtworkStage {
       const visible = parentVisible && node.visible;
       const locked = parentLocked || node.locked;
       if (locked) element.setAttribute('pointer-events', 'none');
-      nodes.set(node.id, { element, visible, locked, parentId, transform: node.transform });
+      const clipped = parentClipped || node.clipPath !== null;
+      nodes.set(node.id, { element, visible, locked, parentId, transform: node.transform, path: node.kind === 'path', clipped });
       if (node.kind === 'group') {
-        for (const child of node.children) element.append(build(child, visible, locked, node.id));
+        for (const child of node.children) element.append(build(child, visible, locked, node.id, clipped));
       } else {
         element.setAttribute('d', pathData(node.commands));
       }
       return element;
     };
     // Build off-DOM first: invalid data leaves the previous scene intact.
-    const root = build(scene.root, true, false, null);
+    const root = build(scene.root, true, false, null, false);
     if (reset) {
-      const hadDrag = this.drag !== null;
+      const hadDrag = this.drag !== null || this.weightStroke !== null;
       this.finishDrag(true);
       this.pendingClick = hadDrag ? { id: null, additive: false, suppress: true } : null;
       this.rig = EMPTY_RIG;
@@ -453,6 +547,8 @@ export class ArtworkStage {
       this.evaluatedRig = [];
       this.bindings = EMPTY_BINDINGS;
       this.weightedFrames.clear();
+      this.weighted = EMPTY_WEIGHTED_BINDINGS;
+      this.weightEditing = null;
       this.meshOverlay.replaceChildren();
       this.renderRig();
     }
@@ -462,6 +558,10 @@ export class ArtworkStage {
     this.nodes = nodes;
     this.clipDefinitions.replaceChildren(definitions);
     this.artwork.replaceChildren(root);
+    if (this.weightStroke && !this.editableWeightTarget(this.weightStroke.nodeId)) {
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      this.finishWeightStroke(true);
+    }
     for (const rect of [this.background, this.clipRect]) {
       rect.setAttribute('width', String(scene.width));
       rect.setAttribute('height', String(scene.height));
@@ -484,10 +584,10 @@ export class ArtworkStage {
 
   setTool(tool: EditorTool): void {
     this.assertAlive();
-    if (tool !== 'select' && tool !== 'pan' && tool !== 'rotate' && tool !== 'scale' && tool !== 'bone') {
+    if (tool !== 'select' && tool !== 'pan' && tool !== 'rotate' && tool !== 'scale' && tool !== 'bone' && tool !== 'weights') {
       throw new Error(`Unknown editor tool: ${tool}`);
     }
-    if (this.tool !== tool && this.drag) {
+    if (this.tool !== tool && (this.drag || this.weightStroke)) {
       this.pendingClick = { id: null, additive: false, suppress: true };
       this.finishDrag(true);
     }
@@ -495,6 +595,7 @@ export class ArtworkStage {
     this.svg.dataset.tool = tool;
     this.renderCursor();
     this.renderSelection();
+    this.renderMesh();
   }
 
   fit(): void {
@@ -565,6 +666,7 @@ export class ArtworkStage {
     this.svg.removeEventListener('pointerdown', this.onPointerDown);
     this.svg.removeEventListener('pointermove', this.onPointerMove);
     this.svg.removeEventListener('pointerup', this.onPointerUp);
+    this.svg.removeEventListener('pointerleave', this.onPointerLeave);
     this.svg.removeEventListener('pointercancel', this.onPointerCancel);
     this.svg.removeEventListener('lostpointercapture', this.onLostCapture);
     this.svg.removeEventListener('click', this.onClick);
@@ -597,6 +699,7 @@ export class ArtworkStage {
     this.renderSelection();
     this.renderRig();
     this.renderMesh();
+    this.renderBrush();
     this.options.onCameraChange({ ...this.camera });
   }
 
@@ -622,7 +725,7 @@ export class ArtworkStage {
     this.outline.setAttribute('width', String(bounds.width + 2 * padding));
     this.outline.setAttribute('height', String(bounds.height + 2 * padding));
     this.outline.removeAttribute('display');
-    if (!this.editableSelection() || this.tool === 'pan' || this.tool === 'bone' || this.space) {
+    if (!this.editableSelection() || this.tool === 'pan' || this.tool === 'bone' || this.tool === 'weights' || this.space) {
       this.handles.setAttribute('display', 'none');
       return;
     }
@@ -716,11 +819,57 @@ export class ArtworkStage {
     });
   }
 
+  private editableWeightTarget(id: string): boolean {
+    const node = this.nodes.get(id);
+    return !!node?.path && node.visible && !node.locked && !node.clipped;
+  }
+
+  private pickWeightVertex(clientX: number, clientY: number): WeightVertex | null {
+    const editing = this.weightEditing;
+    if (!editing || !this.editableWeightTarget(editing.nodeId)) return null;
+    const frame = this.weightedFrames.get(editing.nodeId);
+    if (!frame) return null;
+    const point = this.artboardPoint(clientX, clientY);
+    let distance = (8 / this.camera.zoom) ** 2;
+    let nearest: WeightVertex | null = null;
+    for (let part = 0; part < frame.parts.length; part++) {
+      const contours = frame.parts[part]!.contours;
+      for (let contour = 0; contour < contours.length; contour++) {
+        const ring = contours[contour]!;
+        for (let vertex = 0; vertex < ring.length; vertex++) {
+          const sample = ring[vertex]!;
+          const squared = (point.x - sample.x) ** 2 + (point.y - sample.y) ** 2;
+          if (squared <= distance) {
+            distance = squared;
+            nearest = { part, contour, vertex };
+          }
+        }
+      }
+    }
+    return nearest;
+  }
+
+  private renderBrush(): void {
+    const brush = this.weightEditing?.brush;
+    if (this.tool !== 'weights' || !brush || !this.pointer || this.space || this.drag?.pan ||
+      !Number.isFinite(brush.radius) || brush.radius <= 0) {
+      this.brushOverlay.setAttribute('display', 'none');
+      return;
+    }
+    const point = this.artboardPoint(this.pointer.x, this.pointer.y);
+    this.brushOverlay.setAttribute('cx', String(point.x));
+    this.brushOverlay.setAttribute('cy', String(point.y));
+    this.brushOverlay.setAttribute('r', String(brush.radius));
+    this.brushOverlay.dataset.weightRadius = String(brush.radius);
+    this.brushOverlay.removeAttribute('display');
+  }
+
   private renderCursor(): void {
     this.svg.style.cursor = this.drag?.pan ? 'grabbing'
       : this.space || this.tool === 'pan' ? 'grab'
-      : this.tool === 'rotate' || this.tool === 'bone' ? 'crosshair'
+      : this.tool === 'rotate' || this.tool === 'bone' || this.tool === 'weights' ? 'crosshair'
       : this.tool === 'scale' ? 'nwse-resize' : 'default';
+    this.renderBrush();
   }
 
   private hit(target: EventTarget | null): string | null {
@@ -844,7 +993,64 @@ export class ArtworkStage {
     }
   }
 
+  private beginWeightStroke(event: PointerEvent): void {
+    const editing = this.weightEditing;
+    const callback = this.options.onWeightStroke;
+    if (!editing?.brush || !callback || this.rigMode !== 'setup' ||
+      this.rigSelection?.id !== editing.boneId || !this.editableWeightTarget(editing.nodeId) ||
+      !this.weighted.has(editing.nodeId) || !this.evaluatedRig.some(bone => bone.id === editing.boneId)) return;
+    const brush = editing.brush;
+    if (!Number.isFinite(brush.radius) || brush.radius <= 0 ||
+      !Number.isFinite(brush.strength) || brush.strength < 0 || brush.strength > 1) return;
+    const stroke: WeightStroke = {
+      pointerId: event.pointerId, nodeId: editing.nodeId, boneId: editing.boneId,
+      brush: { ...brush }, points: [this.artboardPoint(event.clientX, event.clientY)], started: true,
+    };
+    this.weightStroke = stroke;
+    this.svg.setPointerCapture(event.pointerId);
+    if (!callback('start', [...stroke.points], stroke.brush)) {
+      if (this.weightStroke === stroke) {
+        stroke.started = false;
+        this.finishWeightStroke(true);
+      }
+      return;
+    }
+    if (this.weightStroke === stroke && !callback('preview', [...stroke.points], stroke.brush)) {
+      this.finishWeightStroke(true);
+    }
+  }
+
+  private previewWeightStroke(event: PointerEvent): void {
+    const stroke = this.weightStroke;
+    if (!stroke || stroke.pointerId !== event.pointerId) return;
+    const point = this.artboardPoint(event.clientX, event.clientY);
+    const previous = stroke.points[stroke.points.length - 1]!;
+    if (point.x === previous.x && point.y === previous.y) return;
+    stroke.points.push(point);
+    if (!this.options.onWeightStroke?.('preview', [...stroke.points], stroke.brush)) {
+      this.finishWeightStroke(true);
+    }
+  }
+
+  private finishWeightStroke(cancel: boolean): void {
+    const stroke = this.weightStroke;
+    if (!stroke) return;
+    this.weightStroke = null;
+    this.pendingClick = { id: null, additive: false, suppress: true };
+    try {
+      if (stroke.started) {
+        const callback = this.options.onWeightStroke;
+        const accepted = callback?.(cancel ? 'cancel' : 'commit', [...stroke.points], stroke.brush);
+        if (!cancel && !accepted) callback?.('cancel', [...stroke.points], stroke.brush);
+      }
+    } finally {
+      if (this.svg.hasPointerCapture(stroke.pointerId)) this.svg.releasePointerCapture(stroke.pointerId);
+      this.renderCursor();
+    }
+  }
+
   private finishDrag(cancel: boolean): void {
+    this.finishWeightStroke(cancel);
     const drag = this.drag;
     if (!drag) return;
     this.drag = null;
@@ -875,8 +1081,24 @@ export class ArtworkStage {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
-    if (this.drag || (event.button !== 0 && event.button !== 1)) return;
+    if (this.drag || this.weightStroke || (event.button !== 0 && event.button !== 1)) return;
     const pan = event.button === 1 || this.tool === 'pan' || this.space;
+    this.pointer = { x: event.clientX, y: event.clientY };
+    if (!pan && this.tool === 'weights') {
+      event.preventDefault();
+      this.svg.focus({ preventScroll: true });
+      this.pendingClick = { id: null, additive: false, suppress: true };
+      if (this.weightEditing?.brush) {
+        this.beginWeightStroke(event);
+      } else {
+        const vertex = this.pickWeightVertex(event.clientX, event.clientY);
+        const bone = vertex === null ? this.hitBone(event.target) : null;
+        if (bone) this.options.onSelectBone(bone);
+        else this.options.onSelectWeightVertex?.(vertex, event.shiftKey || event.ctrlKey || event.metaKey);
+      }
+      this.renderCursor();
+      return;
+    }
     const handle = pan ? null : this.transformHandle(event.target);
     const boneHit = pan ? null : this.hitBone(event.target);
     const rigInteraction = !pan && (boneHit !== null || this.tool === 'bone');
@@ -920,6 +1142,15 @@ export class ArtworkStage {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
+    this.pointer = { x: event.clientX, y: event.clientY };
+    this.renderBrush();
+    if (this.weightStroke) {
+      if (this.weightStroke.pointerId === event.pointerId) {
+        event.preventDefault();
+        this.previewWeightStroke(event);
+      }
+      return;
+    }
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const dx = event.clientX - drag.startX;
@@ -951,6 +1182,12 @@ export class ArtworkStage {
   };
 
   private readonly onPointerUp = (event: PointerEvent): void => {
+    const stroke = this.weightStroke;
+    if (stroke?.pointerId === event.pointerId) {
+      this.onPointerMove(event);
+      if (this.weightStroke === stroke) this.finishWeightStroke(false);
+      return;
+    }
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     this.onPointerMove(event);
@@ -963,15 +1200,20 @@ export class ArtworkStage {
   };
 
   private readonly onPointerCancel = (event: PointerEvent): void => {
-    if (this.drag?.pointerId !== event.pointerId) return;
+    if (this.drag?.pointerId !== event.pointerId && this.weightStroke?.pointerId !== event.pointerId) return;
     this.pendingClick = { id: null, additive: false, suppress: true };
     this.finishDrag(true);
   };
 
   private readonly onLostCapture = (event: PointerEvent): void => {
-    if (this.drag?.pointerId !== event.pointerId) return;
+    if (this.drag?.pointerId !== event.pointerId && this.weightStroke?.pointerId !== event.pointerId) return;
     this.pendingClick = { id: null, additive: false, suppress: true };
     this.finishDrag(true);
+  };
+
+  private readonly onPointerLeave = (): void => {
+    this.pointer = null;
+    this.renderBrush();
   };
 
   private readonly onClick = (event: MouseEvent): void => {
@@ -979,6 +1221,14 @@ export class ArtworkStage {
     this.pendingClick = null;
     if (event.button !== 0 || pending?.suppress || this.tool === 'pan' || this.space ||
       this.transformHandle(event.target)) return;
+    if (this.tool === 'weights') {
+      if (this.weightEditing?.brush) return;
+      const vertex = this.pickWeightVertex(event.clientX, event.clientY);
+      const bone = vertex === null ? this.hitBone(event.target) : null;
+      if (bone) this.options.onSelectBone(bone);
+      else this.options.onSelectWeightVertex?.(vertex, event.shiftKey || event.ctrlKey || event.metaKey);
+      return;
+    }
     const bone = this.hitBone(event.target);
     if (bone) {
       this.options.onSelectBone(bone);
@@ -1005,7 +1255,7 @@ export class ArtworkStage {
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && this.drag) {
+    if (event.key === 'Escape' && (this.drag || this.weightStroke)) {
       event.preventDefault();
       event.stopPropagation();
       this.pendingClick = { id: null, additive: false, suppress: true };
@@ -1017,6 +1267,7 @@ export class ArtworkStage {
     if (target instanceof this.window.Element &&
       target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
     if (target === this.svg || target === this.svg.ownerDocument.body) event.preventDefault();
+    if (this.weightStroke) this.finishWeightStroke(true);
     this.space = true;
     this.renderCursor();
     this.renderSelection();
@@ -1031,6 +1282,7 @@ export class ArtworkStage {
 
   private readonly onBlur = (): void => {
     this.space = false;
+    this.pointer = null;
     this.pendingClick = { id: null, additive: false, suppress: true };
     this.finishDrag(true);
     this.renderCursor();

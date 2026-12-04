@@ -117,7 +117,7 @@ export class BindingControls {
       if (!detachWeighted.disabled) this.options.onCommand('Weighted geometry detached.',document => document.unbindWeighted());
     });
     weightedActions.append(auto,detachWeighted); weighted.append(weightedActions);
-    weighted.append(make('p','selection-note','Smaller spacing adds contour samples. Weights use proximity to all rest-bone segments; regeneration replaces automatic weights. Show mesh inspects selected topology. Curved strokes and clipping cannot be weighted.'));
+    weighted.append(make('p','selection-note','Smaller spacing adds contour samples. Weights use proximity to all rest-bone segments; regeneration replaces all weights, including manual corrections. Show mesh inspects selected topology. Curved strokes and clipping cannot be weighted.'));
     for (const warning of new Set(bound.flatMap(binding => binding.warnings))) weighted.append(make('p','geometry-warning',warning));
     container.append(weighted);
     return container;
