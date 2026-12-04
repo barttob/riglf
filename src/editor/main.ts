@@ -12,6 +12,8 @@ import { ArtworkDocument } from './document.ts';
 import { ArtworkStage } from './stage.ts';
 import type { EditorTool, SelectionBounds } from './stage.ts';
 import { installPanelResizers } from './panels.ts';
+import { TimelineControls } from './timeline-controls.ts';
+import { evaluateAnimationPreview } from '../animation/preview.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
@@ -72,7 +74,7 @@ const stage = new ArtworkStage(element('stage-host'),{
   onSelectBone:selection => selectBone(selection),
   onCreateBone:(parentId,start,end) => runCommand('Bone created.',doc => doc.createBone(parentId,start,end)),
   onBoneTransform:(phase,selection,edit) => {
-    if (!model || !rigVisible) return false;
+    if (!model || !rigVisible || model.animating) return false;
     try {
       if (phase === 'start') {
         finishField(); finishNudge(); rigControls.finishGesture();
@@ -158,6 +160,31 @@ const weightControls = new WeightControls({
   onViewChange:render => { refreshScene(); if (render) renderInspector(); },
   onError:error => showError(error),
 });
+const timeline = new TimelineControls({
+  getDocument:() => model,
+  onAnimate:() => {
+    if (!model || !prepareTimeline()) return;
+    try {
+      model.setAnimating(true);
+      setTool('select');
+      refreshDocument();
+      status.textContent = 'Animate · Select a bone or artwork, set a key value, and insert explicitly.';
+    } catch (error) { showError(error); }
+  },
+  onCommand:(label,command) => { runCommand(label,command); },
+  onPreview:() => {
+    try { refreshScene(); }
+    catch (error) { timeline.pause(); showError(error); }
+  },
+  onError:error => showError(error),
+  prepare:() => prepareTimeline(),
+});
+
+function prepareTimeline(): boolean {
+  if (!model || stageGesture || boneGesture || weightGesture) return false;
+  finishField(); finishNudge(); rigControls.finishGesture();
+  return true;
+}
 
 function showError(error: unknown): void { status.textContent = error instanceof Error ? error.message : String(error); }
 function topSelection(): readonly SceneNode[] {
@@ -173,8 +200,18 @@ function refreshScene(): void {
   if (!model) return;
   if (model.scene !== renderedScene) { stage.updateScene(model.scene); renderedScene = model.scene; }
   stage.select(model.selection);
-  stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
-  stage.setWeightEditing(activeTool === 'weights' ? weightControls.context() : null);
+  const preview = timeline.preview;
+  const clip = preview && model.clips.find(candidate => candidate.id === preview.clipId);
+  if (preview && clip) {
+    const frame = evaluateAnimationPreview(model.scene,model.rig,model.bindings,model.weightedBindings,clip,preview.seconds,preview.loop);
+    stage.setRig(frame.rig,model.rigSelection,'pose',rigVisible,model.bindings,model.weightedBindings);
+    stage.setWeightEditing(null);
+    stage.setAnimationPreview(frame);
+  } else {
+    stage.setAnimationPreview(null);
+    stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
+    stage.setWeightEditing(activeTool === 'weights' ? weightControls.context() : null);
+  }
   const warnings = stage.deformationWarnings;
   element('deformation-warning').textContent = warnings.join(' ');
   element('deformation-warning').hidden = warnings.length === 0;
@@ -182,6 +219,7 @@ function refreshScene(): void {
 }
 function refreshDocument(): void {
   if (!model) return;
+  timeline.render();
   // Undo, detach, path deletion or bone deletion can remove the last weighted target under the Weights tool.
   if (activeTool === 'weights' && !model.weightedBindings.size && !stageGesture && !boneGesture && !weightGesture) setTool('select');
   for (const id of model.selection) {
@@ -194,7 +232,7 @@ function refreshDocument(): void {
 }
 function updateActions(): void {
   const editable = model?.canEditSelection() ?? false;
-  element<HTMLButtonElement>('tool-weights').disabled = !model?.weightedBindings.size;
+  element<HTMLButtonElement>('tool-weights').disabled = !model?.weightedBindings.size || model.animating;
   const targets = topSelection();
   for (const id of ['duplicate','delete','bring-forward','send-backward']) element<HTMLButtonElement>(id).disabled = !editable;
   element<HTMLButtonElement>('group').disabled = !editable || !targets.length ||
@@ -209,6 +247,7 @@ function updateActions(): void {
 }
 function runCommand(label: string,command: (document: ArtworkDocument) => boolean): boolean {
   if (!model || stageGesture || boneGesture || weightGesture) return false;
+  timeline.pause();
   finishField(); finishNudge(); rigControls.finishGesture();
   try {
     const changed = command(model);
@@ -223,6 +262,7 @@ function runCommand(label: string,command: (document: ArtworkDocument) => boolea
 }
 function selectNode(id: string | null,mode: 'replace'|'toggle'|'extend' = 'replace',focusTree = false): void {
   if (!model || stageGesture || boneGesture || weightGesture) return;
+  timeline.pause();
   finishField(); finishNudge(); rigControls.finishGesture();
   if (id !== null && !model.nodes.has(id)) return;
   let ids: readonly string[] = id === null ? [] : [id];
@@ -236,7 +276,7 @@ function selectNode(id: string | null,mode: 'replace'|'toggle'|'extend' = 'repla
     let parent = model.parentId(selected);
     while (parent) { expanded.add(parent); parent = model.parentId(parent); }
   }
-  renderTree(); refreshScene(); rigControls.render(); renderInspector(); updateActions();
+  timeline.render(); renderTree(); refreshScene(); rigControls.render(); renderInspector(); updateActions();
   artboardButton.setAttribute('aria-pressed',String(model.selection.length === 1 && model.selection[0] === model.scene.root.id));
   status.textContent = model.selection.length > 1 ? model.selection.length+' layers selected'
     : model.selection.length ? 'Selected '+model.nodes.get(model.selection[0]!)!.name : 'Selection cleared.';
@@ -245,6 +285,7 @@ function selectNode(id: string | null,mode: 'replace'|'toggle'|'extend' = 'repla
 }
 function selectBone(selection: RigSelection | null): void {
   if (!model || stageGesture || boneGesture || weightGesture) return;
+  timeline.pause();
   finishField(); finishNudge(); rigControls.finishGesture();
   try {
     model.selectBone(selection); refreshDocument();
@@ -255,6 +296,7 @@ function selectBone(selection: RigSelection | null): void {
 function setMode(mode: RigMode): void {
   if (weightGesture) setTool('select');
   if (!model || stageGesture || boneGesture) return;
+  timeline.pause();
   finishField(); finishNudge(); rigControls.finishGesture();
   try {
     model.setMode(mode);
@@ -450,6 +492,15 @@ function transformInput(field: TransformField,label: string,value: number|undefi
   wrapper.append(input); return wrapper;
 }
 function renderInspector(): void {
+  if (model?.animating) {
+    const bone = model.rig.bones.find(candidate => candidate.id === model!.rigSelection?.id);
+    const node = model.selection.length === 1 ? model.nodes.get(model.selection[0]!) : null;
+    const panel = section('Animation target'),name = make('h3','',bone?.name ?? node?.name ?? 'Nothing selected');
+    name.id = 'selection-name';
+    panel.append(name,make('p','selection-note','Select a bone or artwork. Use the timeline Key value and Insert key controls; no keys are recorded automatically. Setup/rest and Pose remain unchanged.'));
+    inspector.replaceChildren(panel);
+    return;
+  }
   const correction = weightControls.inspector();
   const boneInspector = rigControls.inspector();
   if (boneInspector) {
@@ -535,6 +586,7 @@ function setTool(value: EditorTool): void {
   if (weightGesture) stage.setTool(value);
   if (stageGesture || boneGesture) return;
   if (value === 'bone' && (!model || model.mode !== 'setup')) { status.textContent = 'Draw bones in Setup mode after importing artwork.'; return; }
+  if (model?.animating && value === 'weights') { status.textContent = 'Return to Setup to correct weights.'; return; }
   if (value === 'weights' && !model?.weightedBindings.size) { status.textContent = 'Bind artwork with weights before correcting it.'; return; }
   finishField(); finishNudge(); rigControls.finishGesture();
   if (value === 'bone') rigVisible = true;
@@ -647,6 +699,7 @@ fileInput.addEventListener('change',async () => {
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
     const next = new ArtworkDocument(result.scene);
+    timeline.pause();
     stage.setScene(result.scene);
     renderedScene = result.scene;
     model = next; documentState = {originalSource:result.originalSource,filename:file.name};
@@ -662,7 +715,7 @@ fileInput.addEventListener('change',async () => {
     element<HTMLButtonElement>('toggle-mesh').disabled = true;
     element<HTMLButtonElement>('tool-weights').disabled = true;
     stage.setWeightEditing(null);
-    renderTree(); rigControls.render(); renderInspector(); updateActions();
+    timeline.render(); renderTree(); rigControls.render(); renderInspector(); updateActions();
     const name = result.scene.title || file.name.replace(/\.svg$/i,'');
     element('document-name').textContent = file.name; document.title = file.name+' · Riglf';
     element('stage-name').textContent = name; element('layer-count').textContent = String(model.nodes.size);
@@ -679,4 +732,4 @@ fileInput.addEventListener('change',async () => {
   } finally { fileInput.value = ''; importButton.disabled = false; }
 },{signal});
 rigControls.render(); updateActions();
-window.addEventListener('pagehide',() => { abort.abort(); removeResizers(); rigControls.destroy(); stage.destroy(); },{once:true});
+window.addEventListener('pagehide',() => { abort.abort(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy(); },{once:true});

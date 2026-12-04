@@ -61,6 +61,7 @@
         <div class="mode-switch" role="group" aria-label="Skeleton mode">
           <button id="mode-setup" type="button" aria-pressed="true" disabled>Setup</button>
           <button id="mode-pose" type="button" aria-pressed="false" disabled>Pose</button>
+          <button id="mode-animate" type="button" aria-pressed="false" disabled>Animate</button>
         </div>
         <button id="reset-pose" type="button" disabled>Reset pose</button>
         <button id="toggle-mesh" type="button" aria-pressed="false" disabled>Show mesh</button>
@@ -81,6 +82,49 @@
         <div id="empty-stage" class="empty-stage"><div class="empty-artboard" aria-hidden="true"><span>SVG</span></div><h2>Bring your artwork in.</h2><p>Import an SVG to explore its layers,<br>inspect its properties, and find your view.</p><span class="empty-caption">VECTOR-FIRST · NO UPLOADS</span></div>
         <p id="deformation-warning" class="deformation-warning" role="status" hidden></p>
       </div>
+      <section id="timeline-panel" class="timeline-panel" aria-label="Animation timeline" hidden>
+        <div class="timeline-row">
+          <label>Clip <select id="timeline-clip" aria-label="Animation clip"></select></label>
+          <label>Name <input id="timeline-clip-name" type="text" maxlength="160" placeholder="Clip name"></label>
+          <button id="timeline-create" type="button">New clip</button>
+          <button id="timeline-rename" type="button">Rename</button>
+          <button id="timeline-delete-clip" type="button">Delete clip</button>
+          <label>Duration (s) <input id="timeline-duration" type="number" min="0.001" step="0.1" value="2"></label>
+        </div>
+        <div class="timeline-row">
+          <button id="timeline-play" type="button" aria-pressed="false">Play</button>
+          <label class="timeline-check"><input id="timeline-loop" type="checkbox" checked> Loop</label>
+          <label>Speed <input id="timeline-speed" type="number" min="0.01" step="0.1" value="1"></label>
+          <label>FPS <input id="timeline-fps" type="number" min="1" step="1" value="24"></label>
+          <label>Frame <input id="timeline-frame" type="number" min="0" step="1" value="0"></label>
+          <output id="timeline-time" aria-label="Playhead seconds">0 s</output>
+        </div>
+        <label class="timeline-ruler">Scrub seconds <input id="timeline-seconds" type="range" min="0" max="2" step="any" value="0"></label>
+        <div id="timeline-tracks" class="timeline-tracks" role="group" aria-label="Animation tracks"></div>
+        <div class="timeline-row">
+          <span>Target: <output id="timeline-target">Select a bone or artwork</output></span>
+          <label>Channel <select id="timeline-property"><option value="x">X</option><option value="y">Y</option><option value="rotation">Rotation (degrees)</option><option value="scaleX">Scale X</option><option value="scaleY">Scale Y</option><option value="opacity">Opacity</option></select></label>
+          <label>Key value <input id="timeline-key-value" type="number" step="any" value="0" aria-describedby="timeline-value-note"></label>
+          <button id="timeline-insert-key" type="button">Insert key</button>
+        </div>
+        <div class="timeline-row">
+          <span id="timeline-selected-count">No keys selected</span>
+          <label>Destination frame <input id="timeline-key-frame" type="number" min="0" step="1" value="0"></label>
+          <label>Destination seconds <input id="timeline-key-time" type="number" min="0" step="any" value="0"></label>
+          <button id="timeline-move-keys" type="button">Move keys</button>
+          <button id="timeline-duplicate-keys" type="button">Duplicate keys</button>
+          <button id="timeline-delete-keys" type="button">Delete keys</button>
+        </div>
+        <div class="timeline-row">
+          <label>Easing <select id="timeline-easing"><option value="linear">Linear</option><option value="stepped">Stepped</option><option value="cubic">Cubic</option></select></label>
+          <label class="timeline-cubic">X1 <input id="timeline-cubic-x1" type="number" min="0" max="1" step="0.05" value="0.25"></label>
+          <label class="timeline-cubic">Y1 <input id="timeline-cubic-y1" type="number" min="0" max="1" step="0.05" value="0.25"></label>
+          <label class="timeline-cubic">X2 <input id="timeline-cubic-x2" type="number" min="0" max="1" step="0.05" value="0.75"></label>
+          <label class="timeline-cubic">Y2 <input id="timeline-cubic-y2" type="number" min="0" max="1" step="0.05" value="0.75"></label>
+          <button id="timeline-apply-keys" type="button">Apply key changes</button>
+        </div>
+        <p id="timeline-value-note" class="timeline-note">Key value starts at rest/default, or the selected key. Rotation is unwrapped degrees. Insert is explicit; no auto key. Shift / Ctrl / Cmd-click selects multiple keys. Move preserves spacing; easing applies to outgoing segments.</p>
+      </section>
       <div class="canvas-caption"><span id="artboard-size">SVG artwork</span><span id="tool-hint">Select / move · Shift / Ctrl / Cmd-click adds layers</span></div>
     </section>
     <div id="inspector-separator" class="panel-separator" role="separator" aria-label="Resize inspector panel" aria-orientation="vertical" tabindex="0"></div>

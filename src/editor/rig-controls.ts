@@ -107,10 +107,10 @@ export class RigControls {
     this.setup.disabled = !doc;
     this.pose.disabled = !doc;
     this.setup.setAttribute('aria-pressed', String(!doc || setup));
-    this.pose.setAttribute('aria-pressed', String(doc?.mode === 'pose'));
+    this.pose.setAttribute('aria-pressed', String(doc?.mode === 'pose' && !doc.animating));
     this.boneTool.disabled = !doc || !setup || !visible;
     this.root.disabled = !doc || !setup || !visible;
-    this.reset.disabled = !doc || setup || !doc.rig.bones.length;
+    this.reset.disabled = !doc || setup || doc.animating || !doc.rig.bones.length;
     this.visibility.disabled = !doc;
     this.visibility.setAttribute('aria-pressed', String(visible));
     this.visibility.textContent = visible ? 'Hide skeleton' : 'Show skeleton';

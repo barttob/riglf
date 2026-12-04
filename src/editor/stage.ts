@@ -1,3 +1,4 @@
+import type { AnimationPreview } from '../animation/preview.ts';
 import { pathData } from '../import/path.ts';
 import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../math/affine.ts';
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
@@ -73,6 +74,7 @@ interface StageNode {
   readonly locked: boolean;
   readonly parentId: string | null;
   readonly transform: Affine;
+  readonly opacity: number;
   readonly path: boolean;
   readonly clipped: boolean;
 }
@@ -143,6 +145,7 @@ export class ArtworkStage {
   private pointer: { readonly x: number; readonly y: number } | null = null;
   private meshVisible = false;
   private weightedFrames = new Map<string, WeightedEvaluation>();
+  private animationPreview: AnimationPreview | null = null;
   private readonly originalPaths = new Map<string, SVGGraphicsElement>();
   private readonly observer: ResizeObserver;
   private readonly window: Window & typeof globalThis;
@@ -381,6 +384,49 @@ export class ArtworkStage {
     this.renderSelection();
   }
 
+  /** Apply a shared read-only frame after setRig/setWeightEditing. */
+  setAnimationPreview(frame: AnimationPreview | null): void {
+    this.assertAlive();
+    const previous = this.animationPreview;
+    this.animationPreview = frame;
+    if (frame === null) {
+      if (previous === null) return;
+      // Rebuild weighted baseline contours and binding overrides, not authored paths.
+      this.setRig(this.rig, this.rigSelection, this.rigMode, this.rigVisible, this.bindings, this.weighted);
+      if (this.scene) {
+        const artwork = evaluateRigid(this.scene, this.rig, this.bindings, this.rigMode);
+        for (const [id, node] of this.nodes) {
+          transform(node.element, artwork.local(id), id);
+          node.element.setAttribute('opacity', String(node.opacity));
+        }
+      }
+    } else {
+      if (previous === null && (this.drag || this.weightStroke)) {
+        this.pendingClick = { id: null, additive: false, suppress: true };
+        this.finishDrag(true);
+      }
+      for (const [id, value] of frame.artwork) {
+        const node = this.nodes.get(id);
+        if (!node) throw new Error(`Unknown animation artwork layer: ${id}`);
+        transform(node.element, value.transform, id);
+        node.element.setAttribute('opacity', String(value.opacity));
+      }
+      for (const [id, evaluation] of frame.weightedLocal) {
+        const element = this.nodes.get(id)?.element;
+        if (!element || element.dataset.weighted !== 'true' || element.children.length !== evaluation.parts.length) {
+          throw new Error(`Invalid animation weighted layer: ${id}`);
+        }
+        for (let index = 0; index < evaluation.parts.length; index++) {
+          element.children[index]!.setAttribute('d', this.contourData(evaluation.parts[index]!.contours));
+        }
+      }
+      this.weightedFrames = new Map(frame.weighted);
+    }
+    this.renderMesh();
+    this.renderSelection();
+    this.renderCursor();
+  }
+
   get deformationWarnings(): readonly string[] {
     return [...new Set([...this.weightedFrames.values()].flatMap(frame => frame.warnings))];
   }
@@ -528,7 +574,7 @@ export class ArtworkStage {
       const locked = parentLocked || node.locked;
       if (locked) element.setAttribute('pointer-events', 'none');
       const clipped = parentClipped || node.clipPath !== null;
-      nodes.set(node.id, { element, visible, locked, parentId, transform: node.transform, path: node.kind === 'path', clipped });
+      nodes.set(node.id, { element, visible, locked, parentId, transform: node.transform, opacity: node.opacity, path: node.kind === 'path', clipped });
       if (node.kind === 'group') {
         for (const child of node.children) element.append(build(child, visible, locked, node.id, clipped));
       } else {
@@ -554,6 +600,7 @@ export class ArtworkStage {
       this.renderRig();
     }
     this.scene = scene;
+    this.animationPreview = null;
     this.selectedIds = reset ? [] : this.selectedIds.filter(id => nodes.has(id));
     this.originalPaths.clear();
     this.nodes = nodes;
@@ -814,7 +861,7 @@ export class ArtworkStage {
   }
 
   private editableSelection(): boolean {
-    return this.rigMode === 'setup' && this.selectedIds.length > 0 && this.selectedIds.every(id => {
+    return this.animationPreview === null && this.rigMode === 'setup' && this.selectedIds.length > 0 && this.selectedIds.every(id => {
       const node = this.nodes.get(id);
       return id !== this.scene?.root.id && node?.visible && !node.locked;
     });
@@ -822,7 +869,7 @@ export class ArtworkStage {
 
   private editableWeightTarget(id: string): boolean {
     const node = this.nodes.get(id);
-    return !!node?.path && node.visible && !node.locked && !node.clipped;
+    return this.animationPreview === null && !!node?.path && node.visible && !node.locked && !node.clipped;
   }
 
   private pickWeightVertex(clientX: number, clientY: number): WeightVertex | null {
@@ -1133,9 +1180,9 @@ export class ArtworkStage {
       camera: this.camera, pan, id, hitId: hit, additive, selectionHandled, handle: !rigInteraction && handle !== null,
       mode: handle ?? (this.tool === 'rotate' || this.tool === 'scale' ? this.tool : 'translate'),
       origin, pivot: null, delta: IDENTITY,
-      bone: rigInteraction && this.tool !== 'bone' && boneHit && hitBone
+      bone: this.animationPreview === null && rigInteraction && this.tool !== 'bone' && boneHit && hitBone
         ? { selection: boneHit, start: hitBone.start, edit: { kind: 'delta', delta: IDENTITY } } : null,
-      draft: !pan && this.tool === 'bone'
+      draft: this.animationPreview === null && !pan && this.tool === 'bone'
         ? { parentId: parent?.id ?? null, start: parent?.end ?? origin, end: origin,
           enabled: this.rigVisible && this.rigMode === 'setup' &&
             (!boneHit || boneHit.part === 'tip' || boneHit.id === previousBone?.id) } : null,

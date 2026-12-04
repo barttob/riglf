@@ -1,3 +1,7 @@
+import { animationDefaults } from '../animation/authoring.ts';
+import type { KeyReference } from '../animation/authoring.ts';
+import { compileAnimation } from '../animation/clips.ts';
+import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../animation/clips.ts';
 import { IDENTITY, inverse, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import type { Point } from '../math/affine.ts';
@@ -22,6 +26,7 @@ interface Snapshot {
   readonly bindings: RigidBindings;
   readonly weightedBindings: WeightedBindings;
   readonly rigSelection: RigSelection | null;
+  readonly clips: readonly AnimationClip[];
 }
 interface HistoryEntry {
   readonly label: string;
@@ -60,6 +65,47 @@ interface WeightGesture {
 
 const HISTORY_LIMIT = 100;
 const EMPTY_SELECTION: readonly string[] = Object.freeze([]);
+const EMPTY_CLIPS: readonly AnimationClip[] = Object.freeze([]);
+
+function sameEasing(a: Easing | undefined, b: Easing | undefined): boolean {
+  a ??= 'linear';
+  b ??= 'linear';
+  return a === b || (typeof a === 'object' && typeof b === 'object'
+    && a.kind === b.kind && a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2);
+}
+
+function sameClip(a: AnimationClip, b: AnimationClip): boolean {
+  return a.id === b.id && a.name === b.name && a.duration === b.duration && a.tracks.length === b.tracks.length
+    && a.tracks.every((track, index) => {
+      const other = b.tracks[index]!;
+      return track.target === other.target && track.id === other.id && track.property === other.property
+        && track.keys.length === other.keys.length && track.keys.every((key, keyIndex) => {
+          const otherKey = other.keys[keyIndex]!;
+          return key.time === otherKey.time && key.value === otherKey.value && sameEasing(key.easing, otherKey.easing);
+        });
+    });
+}
+
+function freezeClip(clip: AnimationClip): AnimationClip {
+  return Object.freeze({ ...clip, tracks: Object.freeze(clip.tracks.map(track => Object.freeze({
+    ...track, keys: Object.freeze(track.keys.map(key => Object.freeze({
+      time: key.time, value: key.value,
+      easing: typeof key.easing === 'object' ? Object.freeze({ ...key.easing }) : key.easing ?? 'linear',
+    }))),
+  }))) });
+}
+
+function referencedKeys(clip: AnimationClip, references: readonly KeyReference[]): Map<number, Set<number>> {
+  const selected = new Map<number, Set<number>>();
+  for (const reference of references) {
+    const track = Number.isInteger(reference.track) ? clip.tracks[reference.track] : undefined;
+    if (!track || !track.keys.some(key => key.time === reference.time)) throw new Error('Unknown animation key');
+    let times = selected.get(reference.track);
+    if (!times) { times = new Set(); selected.set(reference.track, times); }
+    times.add(reference.time);
+  }
+  return selected;
+}
 
 function sameTransform(a: Affine, b: Affine): boolean {
   return a.every((value, index) => value === b[index]);
@@ -107,6 +153,9 @@ export class ArtworkDocument {
   private currentWeightedBindings: WeightedBindings = EMPTY_WEIGHTED_BINDINGS;
   private selectedBone: RigSelection | null = null;
   private currentMode: RigMode = 'setup';
+  private currentClips: readonly AnimationClip[] = EMPTY_CLIPS;
+  private animationActive = false;
+  private nextClipId = 1;
   private nextBoneId = 1;
   private nodeIndex = new Map<string, SceneNode>();
   private parents = new Map<string, string | null>();
@@ -130,6 +179,8 @@ export class ArtworkDocument {
   get weightedBindings(): WeightedBindings { return this.currentWeightedBindings; }
   get rigSelection(): RigSelection | null { return this.selectedBone; }
   get mode(): RigMode { return this.currentMode; }
+  get clips(): readonly AnimationClip[] { return this.currentClips; }
+  get animating(): boolean { return this.animationActive; }
   get nodes(): ReadonlyMap<string, SceneNode> { return this.nodeIndex; }
   get canUndo(): boolean { return this.past.length > 0; }
   get canRedo(): boolean { return this.future.length > 0; }
@@ -159,6 +210,123 @@ export class ArtworkDocument {
     this.requireIdle();
     if (mode !== 'setup' && mode !== 'pose') throw new Error('Unknown rig mode');
     this.currentMode = mode;
+    this.animationActive = false;
+  }
+
+  setAnimating(active: boolean): void {
+    this.requireIdle();
+    this.animationActive = active;
+    if (active) this.currentMode = 'pose';
+  }
+
+  createClip(name: string): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip: AnimationClip = { id: `clip-${this.nextClipId}`, name, duration: 2, tracks: [] };
+    const changed = this.replaceClips('Create clip', [...this.clips, clip]);
+    if (changed) this.nextClipId++;
+    return changed;
+  }
+
+  renameClip(id: string, name: string): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(id);
+    return this.replaceClip('Rename clip', { ...clip, name });
+  }
+
+  deleteClip(id: string): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    this.clip(id);
+    return this.replaceClips('Delete clip', this.clips.filter(clip => clip.id !== id));
+  }
+
+  setClipDuration(id: string, duration: number): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    return this.replaceClip('Change clip duration', { ...this.clip(id), duration });
+  }
+
+  insertKey(
+    clipId: string, target: 'bone' | 'artwork', id: string, property: keyof ArtworkValues,
+    time: number, value: number, easing: Easing = 'linear',
+  ): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(clipId);
+    this.requireKeyTarget(target, id, property);
+    const tracks = [...clip.tracks];
+    const index = tracks.findIndex(track => track.target === target && track.id === id && track.property === property);
+    const key: Keyframe = { time, value, easing };
+    if (index < 0) {
+      if (target === 'bone') {
+        if (property === 'opacity') throw new Error('Bones do not have animation opacity');
+        tracks.push({ target, id, property, keys: [key] });
+      } else {
+        tracks.push({ target, id, property, keys: [key] });
+      }
+    } else {
+      const track = tracks[index]!;
+      tracks[index] = { ...track, keys: [...track.keys.filter(candidate => candidate.time !== time), key]
+        .sort((a, b) => a.time - b.time) };
+    }
+    return this.replaceClip('Insert key', { ...clip, tracks });
+  }
+
+  updateKeys(
+    clipId: string, keys: readonly KeyReference[],
+    change: { time?: number; value?: number; easing?: Easing }, duplicate = false,
+  ): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(clipId);
+    const selected = referencedKeys(clip, keys);
+    if (!selected.size) return false;
+    let first = Infinity;
+    for (const [index, times] of selected) {
+      const track = clip.tracks[index]!;
+      this.requireKeyTarget(track.target, track.id, track.property);
+      for (const time of times) first = Math.min(first, time);
+    }
+    const offset = change.time === undefined ? 0 : change.time - first;
+    if (duplicate && offset === 0) throw new Error('Duplicating keys requires a different time');
+    const tracks = clip.tracks.map((track, index): Track => {
+      const times = selected.get(index);
+      if (!times) return track;
+      const edited: Keyframe[] = [];
+      for (const key of track.keys) {
+        if (!times.has(key.time)) { edited.push(key); continue; }
+        if (duplicate) edited.push(key);
+        edited.push({
+          time: offset === 0 ? key.time : key.time + offset,
+          value: change.value ?? key.value,
+          easing: change.easing ?? key.easing ?? 'linear',
+        });
+      }
+      edited.sort((a, b) => a.time - b.time);
+      return { ...track, keys: edited };
+    });
+    return this.replaceClip(duplicate ? 'Duplicate keys' : 'Edit keys', { ...clip, tracks });
+  }
+
+  deleteKeys(clipId: string, keys: readonly KeyReference[]): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(clipId);
+    const selected = referencedKeys(clip, keys);
+    if (!selected.size) return false;
+    for (const index of selected.keys()) {
+      const track = clip.tracks[index]!;
+      this.requireKeyTarget(track.target, track.id, track.property);
+    }
+    const tracks = clip.tracks.flatMap((track, index): Track[] => {
+      const times = selected.get(index);
+      if (!times) return [track];
+      const remaining = track.keys.filter(key => !times.has(key.time));
+      return remaining.length ? [{ ...track, keys: remaining }] : [];
+    });
+    return this.replaceClip('Delete keys', { ...clip, tracks });
   }
 
   createBone(parentId: string | null, start: Point, end: Point): boolean {
@@ -198,16 +366,19 @@ export class ArtworkDocument {
 
   setBoneLocal(id: string, local: Affine): boolean {
     this.requireIdle();
+    this.requireNotAnimating();
     return this.replaceRig(this.mode === 'setup' ? 'Transform bone' : 'Pose bone', setRigLocal(this.rig, id, local, this.mode));
   }
 
   resetPose(): boolean {
     this.requireIdle();
+    this.requireNotAnimating();
     return this.replaceRig('Reset pose', resetRigPose(this.rig));
   }
 
   beginBoneGesture(id: string, label: string): void {
     this.requireIdle();
+    this.requireNotAnimating();
     rigLocal(this.rig, id, this.mode);
     this.gesture = { kind: 'bone', label, before: this.snapshot(), id, mode: this.mode };
   }
@@ -440,7 +611,8 @@ export class ArtworkDocument {
     if (!gesture) throw new Error('No artwork gesture is active');
     this.gesture = null;
     if (this.scene === gesture.before.scene && this.rig === gesture.before.rig
-      && this.bindings === gesture.before.bindings && this.weightedBindings === gesture.before.weightedBindings) return false;
+      && this.bindings === gesture.before.bindings && this.weightedBindings === gesture.before.weightedBindings
+      && this.clips === gesture.before.clips) return false;
     this.record(gesture.label, gesture.before);
     return true;
   }
@@ -666,6 +838,64 @@ export class ArtworkDocument {
     if (this.mode !== 'setup') throw new Error('Artwork and bone structure editing requires Setup mode');
   }
 
+  private requireAnimating(): void {
+    if (!this.animating) throw new Error('Clip editing requires Animate mode');
+  }
+
+  private requireNotAnimating(): void {
+    if (this.animating) throw new Error('Use timeline keys to edit animation, not the transient Pose');
+  }
+
+  private clip(id: string): AnimationClip {
+    const clip = this.clips.find(candidate => candidate.id === id);
+    if (!clip) throw new Error(`Unknown animation clip: ${id}`);
+    return clip;
+  }
+
+  private requireKeyTarget(target: 'bone' | 'artwork', id: string, property: keyof ArtworkValues): void {
+    if (target === 'bone') {
+      rigLocal(this.rig, id, 'setup');
+      if (property === 'opacity') throw new Error('Bones do not have animation opacity');
+      return;
+    }
+    if (target !== 'artwork') throw new Error('Unknown animation target type');
+    const node = this.node(id);
+    if (id === this.scene.root.id) throw new Error('The artwork root is context, not editable');
+    if (this.isHidden(id)) throw new Error(`Artwork layer is hidden: ${node.name}`);
+    if (this.isLocked(id)) throw new Error(`Artwork layer is locked: ${node.name}`);
+    const checkDescendants = (candidate: SceneNode): void => {
+      if (candidate.locked) throw new Error(`Artwork layer is locked: ${candidate.name}`);
+      if (candidate.kind === 'group') for (const child of candidate.children) checkDescendants(child);
+    };
+    if (property !== 'opacity' && node.kind === 'group') checkDescendants(node);
+  }
+
+  private replaceClip(label: string, clip: AnimationClip): boolean {
+    return this.replaceClips(label, this.clips.map(candidate => candidate.id === clip.id ? clip : candidate));
+  }
+
+  private replaceClips(label: string, clips: readonly AnimationClip[]): boolean {
+    compileAnimation({ artboardId: this.scene.root.id, defaults: animationDefaults(this.scene, this.rig), clips });
+    if (clips.length === this.clips.length && clips.every((clip, index) => sameClip(clip, this.clips[index]!))) return false;
+    const before = this.snapshot();
+    this.currentClips = Object.freeze(clips.map(clip => freezeClip(clip)));
+    this.record(label, before);
+    return true;
+  }
+
+  private pruneClips(): void {
+    if (!this.clips.length) return;
+    const bones = new Set(this.rig.bones.map(bone => bone.id));
+    let changed = false;
+    const clips = this.clips.map(clip => {
+      const tracks = clip.tracks.filter(track => track.target === 'bone' ? bones.has(track.id) : this.nodeIndex.has(track.id));
+      if (tracks.length === clip.tracks.length) return clip;
+      changed = true;
+      return Object.freeze({ ...clip, tracks: Object.freeze(tracks) });
+    });
+    if (changed) this.currentClips = Object.freeze(clips);
+  }
+
   private weightTarget(nodeId: string, boneId: string): WeightedBinding {
     this.requireSetup();
     rigLocal(this.rig, boneId, 'setup');
@@ -774,7 +1004,7 @@ export class ArtworkDocument {
 
   private snapshot(): Snapshot {
     return { scene: this.scene, selection: this.selected, rig: this.rig, bindings: this.bindings,
-      weightedBindings: this.weightedBindings, rigSelection: this.selectedBone };
+      weightedBindings: this.weightedBindings, rigSelection: this.selectedBone, clips: this.clips };
   }
 
   private restore(snapshot: Snapshot): void {
@@ -784,6 +1014,7 @@ export class ArtworkDocument {
     this.currentBindings = snapshot.bindings;
     this.currentWeightedBindings = snapshot.weightedBindings;
     this.selectedBone = snapshot.rigSelection;
+    this.currentClips = snapshot.clips;
   }
 
   private replaceRig(label: string, rig: RigState, selection = this.selectedBone): boolean {
@@ -795,6 +1026,7 @@ export class ArtworkDocument {
     this.currentBindings = compensated.bindings;
     this.currentWeightedBindings = weighted;
     this.currentRig = rig;
+    this.pruneClips();
     this.selectedBone = selection ? Object.freeze({ ...selection }) : null;
     if (selection) this.selected = EMPTY_SELECTION;
     this.record(label, before);
@@ -821,6 +1053,7 @@ export class ArtworkDocument {
     this.currentBindings = bindings;
     this.currentWeightedBindings = weighted;
     this.selected = Object.freeze([...selection]);
+    this.pruneClips();
     this.record(label, before);
     return true;
   }

@@ -139,6 +139,13 @@
   --layer-action-height: 24px;
   --layer-action-icon-size: 15px;
   --history-status-max-width: 180px;
+  --timeline-max-height: 310px;
+  --timeline-tracks-height: 82px;
+  --timeline-field-width: 76px;
+  --timeline-name-width: 120px;
+  --timeline-clip-width: 110px;
+  --timeline-track-label-width: 130px;
+  --timeline-control-height: 25px;
   font: var(--font-body)/1.5 var(--font-ui);
   color: var(--color-fg);
   background: var(--color-bg);

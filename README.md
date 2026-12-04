@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–10 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, and clip evaluation. Timeline authoring, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–11 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, clip evaluation, and timeline authoring. Save/load and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, and manual weight correction. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, and weight correction. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, manual weight correction, and clip/timeline models. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, weight correction, and timeline authoring. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -121,7 +121,21 @@ Focused correction acceptance: `node --test tests/weight-edit.test.ts tests/edit
 - Play-once clamps to `[0, duration]`, retaining the final pose. Looping wraps into `[0, duration)`, including negative pre-roll; an exact multiple returns time zero. No terminal key, hold, or seam blending is inserted. Author matching first/last values for a seamless loop; mismatches deliberately jump.
 - Compilation rejects missing targets, duplicate property tracks, duplicate clip IDs/names per artboard, nonfinite values, invalid opacity/easing, and unordered/out-of-range keys. Results and compiled snapshots do not mutate authored defaults, keys, rest bones, or earlier evaluations.
 
-Focused acceptance: `node --test tests/clips.test.ts` covers channel interpolation, existing FK consumption, intentional full turns, cubic/stepped easing, sparse keys, deterministic seeking, snapshot isolation, and loop/play-once endpoints. This is a data/evaluation API only: timeline UI, clip editing/history, project storage, runtime compilation, and production exports remain step 11 and later.
+Focused evaluator acceptance: `node --test tests/clips.test.ts` covers channel interpolation, existing FK consumption, intentional full turns, cubic/stepped easing, sparse keys, deterministic seeking, snapshot isolation, and loop/play-once endpoints.
+
+## Timeline authoring (step 11)
+
+Import artwork and rig/bind it in Setup, then choose **Animate**. Select a bone or artwork in its hierarchy or on the stage. Create a named clip, choose a property, enter an explicit **Key value**, and click **Insert key** at the playhead. Repeat at another time. No auto-key is enabled: changing the key-value field alone does not change the document.
+
+- Multiple named clips belong to the current artboard. Create, rename, delete, and duration changes share artwork/rig undo history. Duration cannot truncate existing keys; move/delete those keys first.
+- The timeline lists tracks and selectable key buttons. Select several keys with modifier-click; move or duplicate them to the destination frame/time while preserving their relative offsets. Collisions and out-of-range edits reject atomically. Delete keys or apply a value/outgoing easing to the selection explicitly. Linear, stepped, and bounded cubic Bézier control coordinates use the step-10 evaluator.
+- Seconds remain canonical. Configurable FPS changes frame display/entry, not key seconds or clip duration. Rotation key values use unwrapped degrees at the UI boundary, so `0 → 720` authors two intentional turns; the evaluator stores radians. Scale values are scalar factors, opacity is 0–1, and positions are parent-local artwork/bone coordinates.
+- Scrub the ruler or enter a frame; **Play/Pause**, **Loop**, and positive **Speed** control a preview clock derived from absolute elapsed time. Play-once retains the final pose; loop playback wraps without an inserted hold. Paused scrubbing can inspect the terminal pose even with Loop enabled. Navigation and playback never create history entries.
+- Animate previews are separate from Setup/rest and the retained manual Pose. Existing stage transform gestures do not record keys: use explicit timeline values. Playback pauses for authoring, mode/document changes, focus loss, and hidden pages rather than racing an editing gesture.
+- Animation defaults come from authored local rest matrices, not the current Pose. A QR adapter retains affine shear as a residual while animating TRS. Bone deformation is evaluated first; artwork-local animation deltas are then applied to rigid/unbound artwork and weighted contours, including inherited artwork animation without double-inheriting independently attached bone motion. Authored paths, paints, bindings, and rest bones remain unchanged. As with the binding evaluator, authored transforms must be invertible; singular transforms/poses can report an evaluation error rather than a valid deformation preview.
+- Setup structural deletion removes dangling target tracks in the same undoable command. New imports start a fresh in-memory document with no clips. Clips, keys, and all other edits are still lost on reload: project files/autosave and production exports are not implemented.
+
+Focused acceptance: `node --test tests/timeline.test.ts tests/animation-preview.test.ts tests/editor-timeline.browser.test.ts`. The browser imports the weighted arm, draws/binds a chain, authors a straight-to-bent clip, edits/duplicates/deletes keys with undo/redo, and compares actual played/scrubbed geometry. The authored timeline screenshot is written to `.proof/timeline-elbow.png`. No persistence, auto-key, event tracks, blending, or export controls are implied.
 
 ## Separate deformation proof
 
