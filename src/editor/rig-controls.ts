@@ -183,6 +183,7 @@ export class RigControls {
     const rename = () => {
       if (!this.structural() || nameInput.value === doc.rig.bones.find(candidate => candidate.id === bone.id)?.name) return;
       this.options.onCommand('Rename bone', current => current.renameBone(bone.id, nameInput.value));
+      nameInput.value = doc.rig.bones.find(candidate => candidate.id === bone.id)?.name ?? bone.name;
     };
     const { signal } = this.inspectorAbort;
     nameInput.addEventListener('change', rename, { signal });

@@ -66,7 +66,8 @@ Initial supported features:
 
 - Groups, paths, rectangles, ellipses, lines, polygons, and polylines.
 - Solid fills, fill rules, opacity, ordinary strokes, and nested affine transforms.
-- A declared support level for gradients and clipping, verified through both export modes before claiming support.
+- A declared support level for gradients and clipping, verified through both export modes before claiming export support.
+  - Approved exception: static local `clip-path` references (one `clipPath` of supported shapes, `clip-rule`, clip units and transforms) are supported for import and editor display/hit testing before export verification. Clipping is not claimed for JSON or animated SVG output until both export modes verify it.
 
 Convert basic shapes into a consistent path representation when required by the deformation pipeline. Preserve holes and winding behavior. Account for the SVG viewBox and transforms when placing artwork and bones.
 

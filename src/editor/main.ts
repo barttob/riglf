@@ -514,7 +514,7 @@ window.addEventListener('keydown',event => {
     else if (key === 'y') runCommand('Redo.',doc => doc.redo());
     else if (key === 'd') runCommand('Artwork duplicated.',doc => doc.duplicate());
     else if (key === 'g') runCommand(event.shiftKey ? 'Layers ungrouped.' : 'Layers grouped.',doc => event.shiftKey ? doc.ungroup() : doc.group());
-    else if (key === ']' || key === '[') runCommand('Layers reordered.',doc => doc.reorder(key === ']' ? event.shiftKey ? 'front' : 'forward' : event.shiftKey ? 'back' : 'backward'));
+    else if (event.code === 'BracketRight' || event.code === 'BracketLeft') runCommand('Layers reordered.',doc => doc.reorder(event.code === 'BracketRight' ? event.shiftKey ? 'front' : 'forward' : event.shiftKey ? 'back' : 'backward'));
     else return;
     event.preventDefault(); return;
   }
