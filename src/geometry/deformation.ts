@@ -242,6 +242,9 @@ export function samplePathGeometry(node: PathNode, spacing: number): SampledGeom
   if (!Number.isFinite(spacing) || spacing <= 0) throw new Error('Contour spacing must be positive and finite');
   if (node.commands.length > MAX_DEFORMATION_COMMANDS) throw new Error(`Weighted paths are limited to ${MAX_DEFORMATION_COMMANDS} commands`);
   if (node.clipPath !== null) throw new Error('Clipped artwork cannot be weighted; remove or expand the clipping first');
+  if (node.paint.fill?.startsWith('url(') || node.paint.stroke?.startsWith('url(')) {
+    throw new Error('Gradient-painted artwork cannot be weighted or exported as deformed contours; use rigid binding or replace the gradient with solid paint first');
+  }
   for (const command of node.commands) for (const value of Object.values(command)) {
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Path coordinates must be finite');
   }

@@ -13,6 +13,8 @@ import {
 import type { BoneEdit, BoneInfluence, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.ts';
 import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
+import { readRigGuide } from '../rig/guide.ts';
+import type { RigGuideReport } from '../rig/guide.ts';
 import { automaticWeightSettings, automaticWeightedBinding, createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
 import type { AutomaticWeightSettings, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
 import { applyWeightStroke, setWeightedVertexWeight } from '../rig/weight-edit.ts';
@@ -184,6 +186,7 @@ export class ArtworkDocument {
     this.install(scene);
     for (const id of this.nodeIndex.keys()) this.usedIds.add(id);
     for (const clip of scene.clipPaths) this.usedIds.add(clip.id);
+    for (const gradient of scene.linearGradients ?? []) this.usedIds.add(gradient.id);
     for (const id of this.usedIds) {
       const match = /^edit-(\d+)$/.exec(id);
       if (match && Number.isSafeInteger(Number(match[1]))) this.nextId = Math.max(this.nextId,Number(match[1])+1);
@@ -237,7 +240,8 @@ export class ArtworkDocument {
       clips: this.clips,
       ids: Object.freeze({
         nextNode: this.nextId, nextBone: this.nextBoneId, nextClip: this.nextClipId,
-        usedNodeIds: Object.freeze([...this.nodeIndex.keys(), ...this.scene.clipPaths.map(clip => clip.id)]),
+        usedNodeIds: Object.freeze([...this.nodeIndex.keys(), ...this.scene.clipPaths.map(clip => clip.id),
+          ...(this.scene.linearGradients ?? []).map(gradient => gradient.id)]),
       }),
     });
   }
@@ -297,21 +301,32 @@ export class ArtworkDocument {
     this.requireIdle();
     this.requireSetup();
     const clipIds = new Map(imported.clipPaths.map(clip => [clip.id, this.freshId()]));
+    const gradientIds = new Map((imported.linearGradients ?? []).map(gradient => [gradient.id, this.freshId()]));
+    const paintReference = (value: string | null): string | null => {
+      if (value === null) return null;
+      const match = /^url\(#([^)]+)\)$/.exec(value), id = match ? gradientIds.get(match[1]!) : undefined;
+      return id ? `url(#${id})` : value;
+    };
     const clone = (node: SceneNode): SceneNode => {
       const id = this.freshId(), clipPath = node.clipPath === null ? null : clipIds.get(node.clipPath)!;
-      return node.kind === 'group' ? { ...node, id, clipPath, children: node.children.map(clone) } : { ...node, id, clipPath };
+      const paint = { ...node.paint, fill: paintReference(node.paint.fill), stroke: paintReference(node.paint.stroke) };
+      return node.kind === 'group' ? { ...node, id, paint, clipPath, children: node.children.map(clone) } : { ...node, id, paint, clipPath };
     };
-    const placed = { ...clone(imported.root), name: name.trim() || 'Placed artwork' };
     const root = this.scene.root, empty = root.children.length === 0;
+    const placed = { ...clone(imported.root), name: name.trim() || 'Placed artwork',
+      ...(empty ? { transform: IDENTITY } : {}) };
     const before = this.snapshot();
     this.install({
       ...this.scene,
-      ...(empty ? { width: imported.width, height: imported.height,
-        viewBox: { ...this.scene.viewBox, width: imported.width, height: imported.height } } : {}),
-      root: { ...root, children: [...root.children, placed] },
+      ...(empty ? { width: imported.width, height: imported.height, viewBox: imported.viewBox,
+        preserveAspectRatio: imported.preserveAspectRatio } : {}),
+      root: { ...root, ...(empty ? { transform: imported.root.transform } : {}), children: [...root.children, placed] },
       clipPaths: [...this.scene.clipPaths, ...imported.clipPaths.map(clip => ({ ...clip, id: clipIds.get(clip.id)! }))],
+      linearGradients: [...(this.scene.linearGradients ?? []),
+        ...(imported.linearGradients ?? []).map(gradient => ({ ...gradient, id: gradientIds.get(gradient.id)! }))],
     });
     this.selected = Object.freeze([placed.id]);
+    this.selectedBone = null;
     this.record('Place SVG', before);
     return true;
   }
@@ -476,6 +491,55 @@ export class ArtworkDocument {
     try { this.previewClip(clip); return this.commitGesture(); }
     catch (error) { this.cancelGesture(); throw error; }
   }
+  /** Append a validated guide and its rigid attachments as one all-domain command. */
+  importRigGuide(source: string): RigGuideReport {
+    this.requireIdle();
+    this.requireSetup();
+    const guide = readRigGuide(source, this.scene);
+    for (const bone of guide.bones) if (bone.nodeId !== null) {
+      if (this.bindings.has(bone.nodeId) || this.weightedBindings.has(bone.nodeId)) {
+        throw new Error(`Guide target already has a binding: ${this.node(bone.nodeId).name}. Detach it before importing; existing bindings were preserved.`);
+      }
+      this.requireEditable([this.node(bone.nodeId)], true);
+    }
+    const bones = [...this.rig.bones], pose = { ...this.rig.pose };
+    const imported = new Map<string, { id: string; world: Affine }>();
+    let next = this.nextBoneId;
+    const existing = new Set(bones.map(bone => bone.id));
+    const bindings = new Map(this.bindings);
+    const artwork = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
+    let rigidTargets = 0;
+    for (const bone of guide.bones) {
+      let id: string;
+      do { id = `bone-${next++}`; } while (existing.has(id));
+      existing.add(id);
+      const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y;
+      const length = Math.hypot(dx, dy), c = dx / length, s = dy / length;
+      const world: Affine = [c, s, -s, c, bone.start.x, bone.start.y];
+      const parent = bone.parent === null ? null : imported.get(bone.parent)!;
+      const restLocal = Object.freeze(parent ? multiply(inverse(parent.world), world) : world);
+      bones.push(Object.freeze({ id, name: bone.name, parentId: parent?.id ?? null, length, restLocal }));
+      pose[id] = restLocal;
+      imported.set(bone.name, { id, world });
+      if (bone.nodeId !== null) {
+        bindings.set(bone.nodeId, Object.freeze({ nodeId: bone.nodeId, boneId: id,
+          inverseBind: Object.freeze(inverse(world)), bindWorld: Object.freeze(artwork.world(bone.nodeId)) }));
+        rigidTargets++;
+      }
+    }
+    const rig = Object.freeze({ bones: Object.freeze(bones), pose: Object.freeze(pose) });
+    evaluateRig(rig, 'setup'); evaluateRig(rig, 'pose');
+    evaluateRigid(this.scene, rig, bindings, 'setup');
+    const before = this.snapshot(), previousNext = this.nextBoneId;
+    this.currentRig = rig;
+    this.currentBindings = bindings;
+    this.nextBoneId = next;
+    try { this.record('Import rig guide', before); }
+    catch (error) { this.nextBoneId = previousNext; throw error; }
+    return Object.freeze({ bones: guide.bones.length, rigidTargets,
+      skeletonOnly: guide.bones.length - rigidTargets, notes: guide.notes });
+  }
+
 
   createBone(parentId: string | null, start: Point, end: Point): boolean {
     this.requireIdle();

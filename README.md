@@ -20,7 +20,7 @@ npm run check
 npm run dev
 ```
 
-Open `http://127.0.0.1:2137/editor/`, create an empty artboard or click **Import SVG** and choose a supported file such as `fixtures/import-primitives.svg`. There is no hardcoded imported artwork. Each successful import adds an independent artboard; blocked imports show actionable diagnostics and preserve all existing artboards, selection, and view.
+Open `http://127.0.0.1:2137/editor/`, create an empty artboard or click **Import SVG** and choose a supported file such as `fixtures/import-primitives.svg`. There is no hardcoded imported artwork. Import fills an empty active artboard and otherwise adds an independent artboard; **Place SVG** adds artwork to the current board. Blocked imports show actionable diagnostics and preserve all existing artboards, selection, and view.
 
 - Select a layer or painted path to synchronize the hierarchy, outline, and inspector. Shift/Ctrl/Cmd-click toggles multi-selection; tree Shift+arrows extends it. Group disclosure buttons and tree arrows navigate; stage selection opens ancestors. The artboard context selects its canvas settings, not editable artwork.
 - **V** selects Select/Move; drag artwork to translate it. **R** selects Rotate and **S** Scale. Rotation/corner handles also perform real pivot transforms. The inspector edits artboard-space X/Y, rotation by degrees, and independent positive X/Y scale percentages. Rotation/scale pivot around the initial selection center. Numeric fields preview while focused; Enter or blur commits, Escape cancels. Selecting a parent and its child transforms the parent only, never twice.
@@ -69,6 +69,17 @@ Rig edits, pose/reset, and artwork edits share the same 100-entry history. Conti
 `src/rig/authoring.ts` stores stable-ID bone parents and separate pose matrices, compiles parent-first engine bones, and reuses `createSkeleton`/`forwardKinematics`. Rest compilation is cached by immutable bone-array identity so posing does not repeatedly invert unchanged rest data. `ArtworkDocument` owns the rig and shared history; `stage.ts` draws the evaluated overlay and `rig-controls.ts` owns skeleton hierarchy/inspector controls.
 
 Skeleton authoring remains useful without attachments. Unbound artwork stays fixed while posing; rigid attachments follow one bone, while weighted contours bend across several bones.
+
+### Importing the supplied character rigs
+
+Import a matching SVG from `test_assets/characters/`, return to **Setup**, then use **Import rig** beside the skeleton tools to choose its `test_assets/rig-guides/*.rig-guide.json`. The command appends the guide's bones with fresh stable IDs and applies its explicit rigid targets in one undoable edit. Existing unrelated bones, clips, and artwork are retained. The result is ordinary editable rig/binding data, included in project save/reopen and autosave.
+
+The guides use `format: "riglf-rig-guide"`, `version: 1`, `coordinate_system: "svg-user"`, the source `viewBox`, a character identifier, and named bones with `parent`, `start`, `end`, and `target`. Endpoints are absolute SVG-user coordinates after nested artwork transforms; import maps them through the normalized root/viewBox exactly once. Child starts need not coincide with parent tips. This preserves branched shoulder/hip offsets, mirrored robot artwork, and Scribble's negative viewBox origin.
+
+`target` is a unique original SVG element ID for a **rigid attachment**; `null` explicitly means a skeleton-only bone. It does not specify weights or automatically bind nearby artwork. Duplicate torso/dress ownership in the original suggestions is resolved in the supplied guides. Continuous/curved-stroke parts still require supported manual binding or source preparation; importing a skeleton does not extend the weighted deformation feature set.
+
+Rig guides are untrusted JSON: malformed/version-mismatched files, cycles, missing parents, ambiguous/missing artwork targets, incompatible character/viewBox coordinates, invalid endpoints, and resource-limit violations reject atomically. Import never mounts source metadata as markup.
+
 
 ## Rigid binding and rest rebind (step 07)
 
@@ -301,11 +312,14 @@ Groups' `visible` flag represents local display hiding; path flags additionally 
 
 Static local clipping is supported by **import and the editor**, not by the deformation proof or future production exports. `scene.clipPaths` stores normalized definitions; each node's `clipPath` is a validated normalized ID, never a URL. References accept plain local `url(#id)` (including quoted forms). Definitions support direct paths/primitives, `userSpaceOnUse` (default) or `objectBoundingBox`, definition/shape transforms, inherited `clip-rule`, and hidden clip geometry. Clip shape fill/stroke/opacity do not define masking alpha. Nested/chained clipping, groups/text/use inside clips, missing/wrong-type/ambiguous targets, external URLs, and data URLs block import. The stage assigns instance-unique DOM IDs and keeps native clipped hit testing; inspector bounds describe the underlying geometry, not a geometric intersection.
 
+Static local linear gradients are supported by **import/editor display and rigid attachments**, not weighted deformation or production export. Definitions and stops are normalized into scene data; fill/stroke references resolve only validated local IDs and render with instance-unique DOM IDs. External/data URLs, gradient inheritance/references, and unsupported gradient features reject rather than fetching resources or substituting a solid color. The supplied Jelly and Prism characters retain their gradient appearance; Prism retains its static clipping too.
+
+
 Inkscape `label` and `groupmode` metadata are accepted only in `http://www.inkscape.org/namespaces/inkscape`, independent of the chosen XML prefix. Labels supply readable node names after explicit accessibility/title labels. They are never inserted as markup. `fixtures/tuning-fork-layered.svg` preserves the supplied layered character as a regression case for pupil/tongue clipping and layer metadata.
 
 ### Explicit limitations and safety
 
-Gradients, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, general resource/reference attributes, DTD/entity declarations, and processing instructions are rejected; only validated local clip references are resolved. CSS escapes/comments/at-rules, variables/system paints, percentage/relative lengths, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton detection; automatic weighting is a separate explicit Setup command.
+Radial gradients, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, general resource/reference attributes, DTD/entity declarations, and processing instructions are rejected; only validated local clip and supported linear-gradient references resolve. CSS escapes/comments/at-rules, variables/system paints, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton detection; automatic weighting is a separate explicit Setup command.
 
 Title/description become scene metadata; known Inkscape layer labels are normalized into names. Other non-rendering metadata and unused non-clipping definitions remain in `originalSource`, with reports where applicable; unsupported content inside them is still inspected. Other custom metadata namespaces/attributes are not advertised as supported.
 

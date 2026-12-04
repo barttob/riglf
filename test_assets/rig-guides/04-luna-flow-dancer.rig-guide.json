@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "04-luna-flow-dancer",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -19,7 +21,7 @@
         236,
         240
       ],
-      "target": "dress"
+      "target": null
     },
     {
       "name": "spine",
@@ -36,7 +38,7 @@
     },
     {
       "name": "head",
-      "parent": "spine",
+      "parent": "neck",
       "start": [
         230,
         194
@@ -176,7 +178,16 @@
         450
       ],
       "target": null
+    },
+    {
+      "name": "neck", "parent": "spine", "start": [230, 194], "end": [231, 173], "target": "neck"
+    },
+    {
+      "name": "front-foot", "parent": "front-shin", "start": [201, 481], "end": [182, 487], "target": "front-slipper"
+    },
+    {
+      "name": "back-foot", "parent": "back-shin", "start": [305, 450], "end": [322, 457], "target": "back-slipper"
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints include artwork transforms; apply root normalization once. Targets are source IDs for rigid attachment only. Null targets create unbound skeleton-only bones; no weights are generated. Root is a skeleton control; spine alone drives the dress rigidly, not as cloth. Hair, arms and legs span multiple bones and remain unbound. Explicit neck and foot controls rigidly attach the separate neck and slippers."
 }

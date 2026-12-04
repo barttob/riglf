@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "08-kiki-hollow",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -19,7 +21,7 @@
         240,
         302
       ],
-      "target": null
+      "target": "body"
     },
     {
       "name": "ring-left",
@@ -84,7 +86,7 @@
         106,
         297
       ],
-      "target": null
+      "target": "left-arm"
     },
     {
       "name": "right-arm",
@@ -97,7 +99,7 @@
         373,
         296
       ],
-      "target": null
+      "target": "right-arm"
     },
     {
       "name": "left-leg",
@@ -110,7 +112,7 @@
         193,
         457
       ],
-      "target": null
+      "target": "left-leg"
     },
     {
       "name": "right-leg",
@@ -123,8 +125,14 @@
         287,
         457
       ],
-      "target": null
+      "target": "right-leg"
+    },
+    {
+      "name": "left-foot", "parent": "left-leg", "start": [193, 457], "end": [217, 457], "target": "left-foot"
+    },
+    {
+      "name": "right-foot", "parent": "right-leg", "start": [287, 457], "end": [311, 457], "target": "right-foot"
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints include artwork transforms; apply root normalization once. Targets are source IDs for rigid attachment only. Null targets create unbound skeleton-only bones; no weights are generated. Root drives the hollow body rigidly; ring branches are skeleton-only controls, not deformation bindings. Each single-bone arm and leg drives its matching rigid piece; explicit foot controls attach the separate feet."
 }

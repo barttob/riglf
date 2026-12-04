@@ -55,6 +55,22 @@ export interface SceneClipPath {
   readonly transform: Affine;
   readonly shapes: readonly ClipShape[];
 }
+export interface GradientCoordinate {
+  readonly value: number;
+  readonly unit: 'number' | 'percent';
+}
+/** Static local paint server for native editor rendering and rigid attachment only. */
+export interface SceneLinearGradient {
+  readonly id: string;
+  readonly sourceId: string;
+  readonly units: 'userSpaceOnUse' | 'objectBoundingBox';
+  readonly transform: Affine;
+  readonly x1: GradientCoordinate;
+  readonly y1: GradientCoordinate;
+  readonly x2: GradientCoordinate;
+  readonly y2: GradientCoordinate;
+  readonly stops: readonly { readonly offset: number; readonly color: string; readonly opacity: number }[];
+}
 export interface SvgScene {
   readonly width: number;
   readonly height: number;
@@ -64,6 +80,7 @@ export interface SvgScene {
   readonly title: string;
   readonly description: string;
   readonly clipPaths: readonly SceneClipPath[];
+  readonly linearGradients?: readonly SceneLinearGradient[];
 }
 export interface ImportIssue {
   readonly severity: 'error' | 'info';

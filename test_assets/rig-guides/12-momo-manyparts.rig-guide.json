@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "12-momo-manyparts",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -19,7 +21,7 @@
         240,
         223
       ],
-      "target": "body"
+      "target": "12-momo-manyparts-artwork"
     },
     {
       "name": "tentacle-1-1",
@@ -334,5 +336,5 @@
       "target": null
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints include artwork transforms; apply root normalization once. Targets are source IDs for rigid attachment only. Null targets create skeleton-only bones with no direct attachment; no weights are generated. Root drives the whole character group rigidly so sibling mantle spots, face and tentacles stay together. The tentacle chains have no direct bindings and cannot bend their artwork; tentacles and suckers inherit only the whole-character root motion. Author supported weighted bindings explicitly rather than assuming precomputed assignments."
 }

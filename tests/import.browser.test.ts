@@ -9,6 +9,7 @@ import type { SceneNode, SvgImportResult as ImportResult } from '../src/scene/ty
 type ReadyResult = Extract<ImportResult, {status:'ready'}>;
 interface RasterComparison {
   coverageError: number;
+  premultipliedColorError: number;
   opaqueColorErrors: number;
   opaquePixels: number;
   sourceCoverage: number;
@@ -62,6 +63,23 @@ function sceneSvg(scene: SvgScene): string {
     }
     defs.append(clip);
   }
+  const gradients = new Map<string,string>();
+  for (const [index,definition] of (scene.linearGradients ?? []).entries()) {
+    const gradient = document.createElementNS(namespace,'linearGradient');
+    const id = 'test-gradient-'+index; gradients.set(definition.id,id);
+    gradient.setAttribute('id',id); gradient.setAttribute('gradientUnits',definition.units);
+    gradient.setAttribute('gradientTransform','matrix('+definition.transform.join(' ')+')');
+    for (const name of ['x1','y1','x2','y2'] as const) {
+      const coordinate = definition[name];
+      gradient.setAttribute(name,String(coordinate.value)+(coordinate.unit === 'percent' ? '%' : ''));
+    }
+    for (const stop of definition.stops) {
+      const element = document.createElementNS(namespace,'stop');
+      element.setAttribute('offset',String(stop.offset)); element.setAttribute('stop-color',stop.color);
+      element.setAttribute('stop-opacity',String(stop.opacity)); gradient.append(element);
+    }
+    defs.append(gradient);
+  }
   svg.append(defs);
   function append(node: SceneNode, parent: Element): void {
     const element = document.createElementNS(namespace, node.kind === 'group' ? 'g' : 'path');
@@ -74,8 +92,15 @@ function sceneSvg(scene: SvgScene): string {
     }
     if (!node.visible) element.setAttribute('display', 'none');
     const paint = node.paint;
+    const resolve = (value: string | null): string => {
+      if (value === null) return 'none';
+      if (!value.startsWith('url(')) return value;
+      const id = gradients.get(value.slice(5,-1));
+      if (!id) throw new Error('Unresolved normalized gradient reference');
+      return 'url(#'+id+')';
+    };
     for (const [name, value] of [
-      ['fill', paint.fill ?? 'none'], ['stroke', paint.stroke ?? 'none'],
+      ['fill', resolve(paint.fill)], ['stroke', resolve(paint.stroke)],
       ['fill-rule', paint.fillRule], ['fill-opacity', paint.fillOpacity],
       ['stroke-opacity', paint.strokeOpacity], ['stroke-width', paint.strokeWidth],
       ['stroke-linecap', paint.lineCap], ['stroke-linejoin', paint.lineJoin],
@@ -120,19 +145,20 @@ export async function compareSource(source: string, scale: number) {
     raster(new XMLSerializer().serializeToString(reference), scene.width, scene.height, scale),
     raster(sceneSvg(scene), scene.width, scene.height, scale),
   ]);
-  let error = 0, union = 0, opaqueColorErrors = 0, opaquePixels = 0, sourceCoverage = 0;
+  let error = 0, colorError = 0, union = 0, opaqueColorErrors = 0, opaquePixels = 0, sourceCoverage = 0;
   for (let i = 0; i < a.length; i += 4) {
     const aa = a[i + 3]!, ba = b[i + 3]!;
     error += Math.abs(aa - ba);
     union += Math.max(aa, ba);
     sourceCoverage += aa;
+    for (let channel = 0; channel < 3; channel++) colorError += Math.abs(a[i+channel]!*aa-b[i+channel]!*ba);
     if (aa === 255 && ba === 255) {
       opaquePixels++;
       if (Math.max(Math.abs(a[i]! - b[i]!), Math.abs(a[i + 1]! - b[i + 1]!),
         Math.abs(a[i + 2]! - b[i + 2]!)) > 3) opaqueColorErrors++;
     }
   }
-  return {coverageError: union ? error / union : 1, opaqueColorErrors, opaquePixels, sourceCoverage};
+  return {coverageError: union ? error / union : 1, premultipliedColorError: union ? colorError/(3*255*union) : 1, opaqueColorErrors, opaquePixels, sourceCoverage};
 }
 // Browser-owned reference for viewport sizing: lay out the ORIGINAL source inline
 // (no width/height override) and measure its CSS box plus the user-space CTM.
@@ -447,6 +473,31 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
       assert.equal(label.scene.clipPaths[0]!.shapes[1]!.visible,false);
     });
 
+    await t.test('static local linear gradients preserve stops, opacity, coordinates, units and transforms',async () => {
+      const definitions = [
+        '<linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="100%" gradientTransform="translate(.1 0) rotate(5)"><stop offset="0" stop-color="red" stop-opacity=".2"/><stop offset="50%" style="stop-color: blue !important; stop-color: red; stop-opacity: 75%"/><stop offset="1" stop-color="#ffe080"/></linearGradient>',
+        '<linearGradient id="gradient" gradientUnits="userSpaceOnUse" x1="10" y1="5" x2="100" y2="70" gradientTransform="translate(2 3)"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>',
+        '<linearGradient id="gradient" gradientUnits="userSpaceOnUse" color="rebeccapurple" stop-opacity=".7"><stop offset="-.5" stop-color="currentColor"/><stop offset=".8" stop-color="white" stop-opacity="inherit"/><stop offset=".2" stop-color="blue"/><stop offset="200%" stop-color="black"/></linearGradient>',
+      ];
+      for (const definition of definitions) {
+        const source = svg('<defs>'+definition+'</defs><g opacity=".8"><rect id="paint" x="10" y="5" width="100" height="70" fill="url(&quot;#gradient&quot;)" stroke="url(#gradient)" stroke-width="2"/></g>');
+        const result = ready(await importSource(source));
+        assert.equal(result.scene.linearGradients?.length,1);
+        assert.equal(nodeWithId(result,'paint').paint.fill,'url(#gradient-0)');
+        for (const scale of [1,2]) {
+          const comparison = await page.evaluate(({source,scale}) => window.RiglfImport.compareSource(source,scale),{source,scale});
+          assert.ok(comparison.coverageError <= .01,JSON.stringify(comparison));
+          assert.ok(comparison.premultipliedColorError <= .01,JSON.stringify(comparison));
+          assert.ok(comparison.opaquePixels === 0 || comparison.opaqueColorErrors/comparison.opaquePixels <= .005,JSON.stringify(comparison));
+        }
+      }
+      const source = svg('<defs>'+definitions[1]!.replace('x1="10" y1="5" x2="100" y2="70"','x1="0%" y1="0%" x2="100%" y2="100%"')+'</defs><rect x="-20" y="-10" width="60" height="40" fill="url(#gradient)"/>','viewBox="-20 -10 60 40"');
+      const comparison = await page.evaluate(source => window.RiglfImport.compareSource(source,2),source);
+      assert.ok(comparison.coverageError <= .01,JSON.stringify(comparison));
+      assert.ok(comparison.premultipliedColorError <= .01,JSON.stringify(comparison));
+      assert.ok(comparison.opaqueColorErrors/comparison.opaquePixels <= .005,JSON.stringify(comparison));
+    });
+
     await t.test('unsafe or unsupported SVG blocks the complete scene without active content or requests', async () => {
       const payloads: [string,string][] = [
         ['script',svg(`<script>${sentinel}</script>${rect}`)],
@@ -462,7 +513,7 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
         ['data href',svg('<path d="M0 0L10 10" href="data:image/svg+xml,%3Csvg/%3E"/>')],
         ['external base',svg(rect, `xml:base="${remote}"`)],
         ['paint URL',svg(`<rect width="40" height="30" fill="url(${remote})"/>`)],
-        ['local paint URL',svg('<rect width="40" height="30" style="fill: url(#gradient)"/>')],
+        ['missing local paint target',svg('<rect width="40" height="30" style="fill: url(#gradient)"/>')],
         ['data paint',svg('<rect width="40" height="30" fill="url(data:image/svg+xml,%3Csvg/%3E)"/>')],
         ['XML-encoded paint URL',svg(`<rect width="40" height="30" fill="u&#114;l(${remote})"/>`)],
         ['escaped CSS URL',svg(String.raw`<rect width="40" height="30" style="fill: u\72l(https://svg-import.invalid/resource)"/>`)],
@@ -476,7 +527,19 @@ test('safe SVG import preserves geometry and blocks unsupported or active conten
         ['prototype name toString',svg('<toString/>')],
         ['prototype name __proto__',svg('<__proto__/>')],
         ['foreign namespace',svg('<custom:rect xmlns:custom="urn:untrusted" width="40" height="30"/>')],
-        ['gradient',svg('<defs><linearGradient id="gradient"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
+        ['gradient href chain',svg('<defs><linearGradient id="gradient" href="#other"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
+        ['external gradient href',svg(`<defs><linearGradient id="gradient" href="${remote}"><stop offset="0" stop-color="red"/></linearGradient></defs>${rect}`)],
+        ['cross-document paint',svg('<rect width="40" height="30" fill="url(other.svg#gradient)"/>')],
+        ['gradient paint fallback',svg('<rect width="40" height="30" fill="url(#gradient) red"/>')],
+        ['gradient unsafe ID',svg('<defs><linearGradient id="bad)"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
+        ['gradient prototype ID',svg('<defs><linearGradient id="constructor"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
+        ['ambiguous gradient',svg('<defs><linearGradient id="gradient"><stop offset="0" stop-color="red"/></linearGradient><linearGradient id="gradient"><stop offset="0" stop-color="blue"/></linearGradient></defs><rect width="40" height="30" fill="url(#gradient)"/>')],
+        ['gradient wrong target',svg('<path id="gradient" d="M0 0H10V10Z"/><rect width="40" height="30" fill="url(#gradient)"/>')],
+        ['gradient resource stop',svg(`<defs><linearGradient id="gradient"><stop offset="0" stop-color="url(${remote})"/></linearGradient></defs>${rect}`)],
+        ['gradient spread method',svg('<defs><linearGradient id="gradient" spreadMethod="reflect"><stop offset="0" stop-color="red"/></linearGradient></defs>'+rect)],
+        ['gradient nested stop',svg('<defs><linearGradient id="gradient"><g><stop offset="0" stop-color="red"/></g></linearGradient></defs>'+rect)],
+        ['gradient animation',svg('<defs><linearGradient id="gradient"><stop offset="0" stop-color="red"><animate attributeName="stop-color" values="red;blue"/></stop></linearGradient></defs>'+rect)],
+        ['gradient invalid offset',svg('<defs><linearGradient id="gradient"><stop offset="NaN" stop-color="red"/></linearGradient></defs>'+rect)],
         ['radial gradient',svg('<radialGradient id="gradient"/>'+rect)],
         ['missing clip reference',svg('<rect width="40" height="30" clip-path="url(#clip)"/>')],
         ['external clip URL',svg('<rect width="40" height="30" clip-path="url(https://svg-import.invalid/clip.svg#cut)"/>')],

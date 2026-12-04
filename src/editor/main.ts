@@ -6,6 +6,7 @@ import { RigControls } from './rig-controls.ts';
 import { BindingControls } from './binding-controls.ts';
 import { WeightControls } from './weight-controls.ts';
 import { MAX_WEIGHT_STROKE_POINTS } from '../rig/weight-edit.ts';
+import { MAX_RIG_GUIDE_BYTES } from '../rig/guide.ts';
 import { IDENTITY, inverse, multiply, transform } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import { ArtworkDocument } from './document.ts';
@@ -43,6 +44,7 @@ const removeNumberScrubbing = installNumberScrubbing();
 const hierarchy = element('hierarchy'),inspector = element('inspector-content'),status = element('status');
 const fileInput = element<HTMLInputElement>('svg-file'),importButton = element<HTMLButtonElement>('import-svg');
 const projectInput = element<HTMLInputElement>('project-file');
+const guideInput = element<HTMLInputElement>('rig-guide-file'),guideButton = element<HTMLButtonElement>('import-rig-guide');
 const openProjectButton = element<HTMLButtonElement>('open-project'),saveProjectButton = element<HTMLButtonElement>('save-project');
 const projectErrorDialog = element<HTMLDialogElement>('project-error');
 let fileBusy = false;
@@ -50,6 +52,7 @@ let workspaceChanging = false;
 const artboardButton = element<HTMLButtonElement>('artboard-context');
 const reportButton = element<HTMLButtonElement>('report-trigger'),reportDialog = element<HTMLDialogElement>('import-report');
 const rows = new Map<string,HTMLElement>(),expanded = new Set<string>();
+const guideNotes = new WeakMap<ArtworkDocument, string>();
 let model: ArtworkDocument | null = null;
 let workspace = new ArtworkWorkspace();
 let activeBoardId: string | null = null;
@@ -316,6 +319,8 @@ function refreshScene(): void {
 }
 function refreshDocument(): void {
   if (!model) return;
+  element('rig-guide-notes').textContent = guideNotes.get(model) ?? '';
+  element('rig-guide-details').hidden = !guideNotes.has(model);
   stage.setInfluencePreview(null);
   timeline.render();
   // Undo, detach, path deletion or bone deletion can remove the last weighted target under the Weights tool.
@@ -331,6 +336,8 @@ function refreshDocument(): void {
 function updateActions(): void {
   if (!stageGesture && !boneGesture && !weightGesture && !fieldGesture && !nudge) workspace.observe();
   saveProjectButton.disabled = !model || fileBusy;
+  guideButton.disabled = !model || fileBusy || model.mode !== 'setup' || model.animating || model.hasActiveGesture
+    || stageGesture || boneGesture || weightGesture;
   const editable = model?.canEditSelection() ?? false;
   element<HTMLButtonElement>('tool-weights').disabled = !model?.weightedBindings.size || model.animating;
   const targets = topSelection();
@@ -789,6 +796,7 @@ function setFileBusy(busy: boolean): void {
   fileBusy = busy;
   importButton.disabled = busy; openProjectButton.disabled = busy;
   saveProjectButton.disabled = busy || !model;
+  guideButton.disabled = busy || !model || model.mode !== 'setup' || model.hasActiveGesture;
   renderArtboards();
   if (!busy) scheduleCompletedAutosave();
 }
@@ -1016,6 +1024,36 @@ function showReport(): void {
 }
 reportButton.addEventListener('click',showReport,{signal});
 element('close-report').addEventListener('click',() => reportDialog.close(),{signal});
+guideButton.addEventListener('click',() => {
+  if (!model || model.mode !== 'setup' || !prepareProjectAction()) return;
+  guideInput.click();
+},{signal});
+guideInput.addEventListener('change',async () => {
+  const file = guideInput.files?.[0]; if (!file) return;
+  if (!model || model.mode !== 'setup' || model.animating) {
+    status.textContent = 'Import a rig guide into the active artboard in Setup mode.';
+    guideInput.value = ''; return;
+  }
+  if (!prepareProjectAction()) { guideInput.value = ''; return; }
+  const target = model,boardId = activeBoardId;
+  recoveryObsolete = true;
+  setFileBusy(true);
+  status.textContent = 'Reading rig guide '+file.name+'…';
+  try {
+    if (file.size > MAX_RIG_GUIDE_BYTES) throw new Error('Rig guide exceeds the 256 KiB read limit');
+    const source = await file.text();
+    if (model !== target || activeBoardId !== boardId || target.mode !== 'setup' || target.hasActiveGesture
+      || stageGesture || boneGesture || weightGesture) throw new Error('Active artboard or mode changed while reading the guide; retry in Setup.');
+    const report = target.importRigGuide(source);
+    guideNotes.set(target, report.notes);
+    rigVisible = true;
+    refreshDocument();
+    status.textContent = `Imported rig guide · ${report.bones} bones · ${report.rigidTargets} rigid targets · ${report.skeletonOnly} skeleton-only (unbound). No weights generated.`;
+  } catch (error) {
+    status.textContent = 'Rig guide import failed · '+(error instanceof Error ? error.message : String(error));
+  } finally { guideInput.value = ''; setFileBusy(false); updateActions(); }
+},{signal});
+
 let placeRequested = false;
 importButton.addEventListener('click',() => { placeRequested = false; fileInput.click(); },{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});

@@ -6,7 +6,7 @@ import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type BoneInfluen
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
 import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, type WeightedBinding, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import { MAX_WEIGHT_STROKE_POINTS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
-import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
+import type { PaintStyle, SceneLinearGradient, SceneNode, SvgScene } from '../scene/types.ts';
 
 export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone' | 'weights';
 export interface WeightEditing {
@@ -62,9 +62,17 @@ function transform(element: SVGElement, components: readonly number[], label: st
   if (element.getAttribute('transform') !== value) element.setAttribute('transform', value);
 }
 
-function paint(element: SVGElement, style: PaintStyle): void {
-  element.setAttribute('fill', style.fill ?? 'none');
-  element.setAttribute('stroke', style.stroke ?? 'none');
+function paint(element: SVGElement, style: PaintStyle, gradients: ReadonlyMap<string,string>): void {
+  const resolve = (value: string | null): string => {
+    if (value === null) return 'none';
+    if (!value.startsWith('url(')) return value;
+    const match = /^url\(#([A-Za-z_][A-Za-z0-9_.:-]*)\)$/.exec(value);
+    const id = match ? gradients.get(match[1]!) : undefined;
+    if (!id) throw new Error('Unresolved local gradient paint: '+value);
+    return `url(#${id})`;
+  };
+  element.setAttribute('fill', resolve(style.fill));
+  element.setAttribute('stroke', resolve(style.stroke));
   element.setAttribute('fill-rule', style.fillRule);
   element.setAttribute('fill-opacity', String(style.fillOpacity));
   element.setAttribute('stroke-opacity', String(style.strokeOpacity));
@@ -74,6 +82,25 @@ function paint(element: SVGElement, style: PaintStyle): void {
   element.setAttribute('stroke-miterlimit', String(style.miterLimit));
   element.setAttribute('stroke-dasharray', style.dashArray.length ? style.dashArray.join(' ') : 'none');
   element.setAttribute('stroke-dashoffset', String(style.dashOffset));
+}
+
+function gradientElement(document: Document, definition: SceneLinearGradient, id: string): SVGLinearGradientElement {
+  const gradient = svgElement(document, 'linearGradient');
+  gradient.id = id;
+  gradient.setAttribute('gradientUnits', definition.units);
+  gradient.setAttribute('gradientTransform', transformAttribute(definition.transform, definition.id));
+  for (const name of ['x1','y1','x2','y2'] as const) {
+    const coordinate = definition[name];
+    gradient.setAttribute(name, String(finite(coordinate.value, name)) + (coordinate.unit === 'percent' ? '%' : ''));
+  }
+  for (const stop of definition.stops) {
+    const element = svgElement(document, 'stop');
+    element.setAttribute('offset', String(finite(stop.offset, 'Gradient stop offset')));
+    element.setAttribute('stop-color', stop.color);
+    element.setAttribute('stop-opacity', String(finite(stop.opacity, 'Gradient stop opacity')));
+    gradient.append(element);
+  }
+  return gradient;
 }
 
 const previewImages = new WeakMap<SvgScene, Map<string, string>>();
@@ -101,13 +128,19 @@ function sceneImage(scene: SvgScene, background: string): string {
     }
     defs.append(clip);
   }
+  const gradients = new Map<string,string>();
+  for (const definition of scene.linearGradients ?? []) {
+    const id = `preview-gradient-${gradients.size}`;
+    gradients.set(definition.id, id);
+    defs.append(gradientElement(document, definition, id));
+  }
   const build = (node: SceneNode): SVGElement => {
     const element = svgElement(document, node.kind === 'group' ? 'g' : 'path');
     transform(element, node.transform, node.id);
     element.setAttribute('opacity', String(node.opacity));
     if (!node.visible) element.setAttribute('display', 'none');
     if (node.clipPath !== null) element.setAttribute('clip-path', `url(#${node.clipPath})`);
-    paint(element, node.paint);
+    paint(element, node.paint, gradients);
     if (node.kind === 'group') for (const child of node.children) element.append(build(child));
     else element.setAttribute('d', pathData(node.commands));
     return element;
@@ -752,6 +785,13 @@ export class ArtworkStage {
       }
       definitions.append(clip);
     }
+    const gradientIds = new Map<string,string>();
+    for (const definition of scene.linearGradients ?? []) {
+      if (!definition.id || gradientIds.has(definition.id)) throw new Error(`Duplicate or empty gradient definition ID: ${definition.id}`);
+      const id = `${this.clipIdPrefix}gradient-${gradientIds.size}`;
+      gradientIds.set(definition.id, id);
+      definitions.append(gradientElement(this.svg.ownerDocument, definition, id));
+    }
     const build = (node: SceneNode, parentVisible: boolean, parentLocked: boolean, parentId: string | null, parentClipped: boolean): SVGGraphicsElement => {
       if (!node.id || nodes.has(node.id)) throw new Error(`Duplicate or empty scene node ID: ${node.id}`);
       if (node.clipPath !== null && !clipIds.has(node.clipPath)) {
@@ -766,7 +806,7 @@ export class ArtworkStage {
       if (node.clipPath !== null) element.setAttribute('clip-path', `url(#${clipIds.get(node.clipPath)!})`);
       element.setAttribute('opacity', String(node.opacity));
       if (!node.visible) element.setAttribute('display', 'none');
-      paint(element, node.paint);
+      paint(element, node.paint, gradientIds);
       const visible = parentVisible && node.visible;
       const locked = parentLocked || node.locked;
       if (locked) element.setAttribute('pointer-events', 'none');

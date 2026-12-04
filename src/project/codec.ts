@@ -12,7 +12,7 @@ import { evaluateRigid } from '../rig/binding.ts';
 import type { RigidBinding } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
 import type { WeightedBinding, WeightedPart } from '../rig/weighted.ts';
-import type { GroupNode, PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
+import type { GradientCoordinate, GroupNode, PaintStyle, SceneLinearGradient, SceneNode, SvgScene } from '../scene/types.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION } from './types.ts';
 import type { ProjectArtboard, ProjectEditor, ProjectFile } from './types.ts';
 
@@ -209,10 +209,18 @@ function solid(value: unknown, path: string): string {
   }
   return raw;
 }
-function paint(value: unknown, path: string): PaintStyle {
+function paint(value: unknown, path: string, gradients?: ReadonlySet<string>): PaintStyle {
   const p = fields(value, path, ['fill','stroke','fillRule','fillOpacity','strokeOpacity','strokeWidth','lineCap','lineJoin','miterLimit','dashArray','dashOffset']);
   const dashArray = array(p.dashArray, `${path}.dashArray`, 1024).map((v, i) => num(v, `${path}.dashArray[${i}]`, 0, PROJECT_LIMITS.coordinate));
-  return { fill: p.fill === null ? null : solid(p.fill, `${path}.fill`), stroke: p.stroke === null ? null : solid(p.stroke, `${path}.stroke`),
+  const color = (value: unknown, at: string): string | null => {
+    if (value === null) return null;
+    if (gradients && typeof value === 'string') {
+      const match = /^url\(#([A-Za-z_][A-Za-z0-9_.:-]*)\)$/.exec(value);
+      if (match) { reference(id(match[1], at), gradients, at); return value; }
+    }
+    return solid(value, at);
+  };
+  return { fill: color(p.fill, `${path}.fill`), stroke: color(p.stroke, `${path}.stroke`),
     fillRule: choice(p.fillRule, `${path}.fillRule`, ['nonzero','evenodd']), fillOpacity: num(p.fillOpacity, `${path}.fillOpacity`, 0, 1), strokeOpacity: num(p.strokeOpacity, `${path}.strokeOpacity`, 0, 1),
     strokeWidth: num(p.strokeWidth, `${path}.strokeWidth`, 0, PROJECT_LIMITS.coordinate), lineCap: choice(p.lineCap, `${path}.lineCap`, ['butt','round','square']), lineJoin: choice(p.lineJoin, `${path}.lineJoin`, ['miter','round','bevel']),
     miterLimit: num(p.miterLimit, `${path}.miterLimit`, 1, PROJECT_LIMITS.coordinate), dashArray, dashOffset: coordinate(p.dashOffset, `${path}.dashOffset`) };
@@ -238,6 +246,7 @@ class Reader {
   allNodeIds = new Set<string>();
   clippedNodes = new Set<string>();
   clipPaths = new Set<string>();
+  gradients = new Set<string>();
   bones = new Set<string>();
   clipIds = new Set<string>();
   bound = new Set<string>();
@@ -266,7 +275,7 @@ class Reader {
     const obj = record(value, path), kind = choice(obj.kind, `${path}.kind`, ['group','path']);
     fields(obj, path, ['id','sourceId','name','transform','opacity','visible','locked','paint','clipPath','kind', ...(kind === 'group' ? ['children'] : ['sourceKind','commands'])]);
     const nodeId = unique(id(obj.id, `${path}.id`), this.allNodeIds, `${path}.id`);
-    const base = { id: nodeId, sourceId: obj.sourceId === null ? null : text(obj.sourceId, `${path}.sourceId`), name: text(obj.name, `${path}.name`), transform: matrix(obj.transform, `${path}.transform`), opacity: num(obj.opacity, `${path}.opacity`, 0, 1), visible: bool(obj.visible, `${path}.visible`), locked: bool(obj.locked, `${path}.locked`), paint: paint(obj.paint, `${path}.paint`), clipPath: nullableId(obj.clipPath, `${path}.clipPath`) };
+    const base = { id: nodeId, sourceId: obj.sourceId === null ? null : text(obj.sourceId, `${path}.sourceId`), name: text(obj.name, `${path}.name`), transform: matrix(obj.transform, `${path}.transform`), opacity: num(obj.opacity, `${path}.opacity`, 0, 1), visible: bool(obj.visible, `${path}.visible`), locked: bool(obj.locked, `${path}.locked`), paint: paint(obj.paint, `${path}.paint`, this.legacy ? undefined : this.gradients), clipPath: nullableId(obj.clipPath, `${path}.clipPath`) };
     if (base.clipPath !== null) reference(base.clipPath, this.clipPaths, `${path}.clipPath`);
     const clipped = inheritedClip || base.clipPath !== null;
     if (clipped) this.clippedNodes.add(nodeId);
@@ -278,7 +287,7 @@ class Reader {
     this.nodes.set(nodeId, result); return result;
   }
   scene(value: unknown, path: string): SvgScene {
-    const obj = fields(value, path, ['width','height','viewBox','preserveAspectRatio','root','title','description','clipPaths']);
+    const obj = fields(value, path, ['width','height','viewBox','preserveAspectRatio','root','title','description','clipPaths'], this.legacy ? [] : ['linearGradients']);
     const view = fields(obj.viewBox, `${path}.viewBox`, ['minX','minY','width','height']);
     const clipPaths = array(obj.clipPaths, `${path}.clipPaths`, PROJECT_LIMITS.nodes).map((value, i) => {
       const at = `${path}.clipPaths[${i}]`, c = fields(value, at, ['id','sourceId','units','display','transform','shapes']);
@@ -290,11 +299,36 @@ class Reader {
         return { transform: matrix(s.transform, `${loc}.transform`), commands: this.commandsAt(s.commands, `${loc}.commands`), clipRule: choice(s.clipRule, `${loc}.clipRule`, ['nonzero','evenodd']), visible: bool(s.visible, `${loc}.visible`) };
       }) };
     });
+    let linearGradients: SceneLinearGradient[] | undefined;
+    if (Object.hasOwn(obj, 'linearGradients')) {
+      linearGradients = array(obj.linearGradients, `${path}.linearGradients`, PROJECT_LIMITS.nodes).map((value, i) => {
+        const at = `${path}.linearGradients[${i}]`, g = fields(value, at, ['id','sourceId','units','transform','x1','y1','x2','y2','stops']);
+        this.budget.add('nodes', 1, at, 'scene node');
+        const gradientId = unique(id(g.id, `${at}.id`), this.allNodeIds, `${at}.id`); this.gradients.add(gradientId);
+        const coordinateAt = (value: unknown, loc: string): GradientCoordinate => {
+          const c = fields(value, loc, ['value','unit']);
+          return { value: coordinate(c.value, `${loc}.value`), unit: choice(c.unit, `${loc}.unit`, ['number','percent']) };
+        };
+        const components = array(g.transform, `${at}.transform`, 6);
+        if (components.length !== 6) fail(`${at}.transform`, 'A gradient transform needs exactly six finite numbers');
+        const transform: Affine = [num(components[0], `${at}.transform[0]`),num(components[1], `${at}.transform[1]`),num(components[2], `${at}.transform[2]`),num(components[3], `${at}.transform[3]`),num(components[4], `${at}.transform[4]`),num(components[5], `${at}.transform[5]`)];
+        let previous = 0;
+        const stops = array(g.stops, `${at}.stops`, PROJECT_LIMITS.nodes).map((value, j) => {
+          const loc = `${at}.stops[${j}]`, s = fields(value, loc, ['offset','color','opacity']);
+          this.budget.add('nodes', 1, loc, 'scene node');
+          const offset = num(s.offset, `${loc}.offset`, previous, 1); previous = offset;
+          return { offset, color: solid(s.color, `${loc}.color`), opacity: num(s.opacity, `${loc}.opacity`, 0, 1) };
+        });
+        if (!stops.length) fail(`${at}.stops`, 'A static linear gradient requires at least one stop');
+        return { id: gradientId, sourceId: id(g.sourceId, `${at}.sourceId`), units: choice(g.units, `${at}.units`, ['userSpaceOnUse','objectBoundingBox']), transform,
+          x1: coordinateAt(g.x1, `${at}.x1`), y1: coordinateAt(g.y1, `${at}.y1`), x2: coordinateAt(g.x2, `${at}.x2`), y2: coordinateAt(g.y2, `${at}.y2`), stops };
+      });
+    }
     const root = this.node(obj.root, `${path}.root`);
     if (root.kind !== 'group') fail(`${path}.root.kind`, 'Scene root must be a group');
     const aspect = text(obj.preserveAspectRatio, `${path}.preserveAspectRatio`, 64);
     if (!/^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max) (?:meet|slice))$/.test(aspect)) fail(`${path}.preserveAspectRatio`, 'Expected normalized none or xMin/Mid/MaxYMin/Mid/Max meet/slice');
-    return { width: positive(obj.width, `${path}.width`, PROJECT_LIMITS.coordinate), height: positive(obj.height, `${path}.height`, PROJECT_LIMITS.coordinate), viewBox: { minX: coordinate(view.minX, `${path}.viewBox.minX`), minY: coordinate(view.minY, `${path}.viewBox.minY`), width: positive(view.width, `${path}.viewBox.width`, PROJECT_LIMITS.coordinate), height: positive(view.height, `${path}.viewBox.height`, PROJECT_LIMITS.coordinate) }, preserveAspectRatio: aspect, root, title: text(obj.title, `${path}.title`), description: text(obj.description, `${path}.description`), clipPaths };
+    return { width: positive(obj.width, `${path}.width`, PROJECT_LIMITS.coordinate), height: positive(obj.height, `${path}.height`, PROJECT_LIMITS.coordinate), viewBox: { minX: coordinate(view.minX, `${path}.viewBox.minX`), minY: coordinate(view.minY, `${path}.viewBox.minY`), width: positive(view.width, `${path}.viewBox.width`, PROJECT_LIMITS.coordinate), height: positive(view.height, `${path}.viewBox.height`, PROJECT_LIMITS.coordinate) }, preserveAspectRatio: aspect, root, title: text(obj.title, `${path}.title`), description: text(obj.description, `${path}.description`), clipPaths, ...(linearGradients === undefined ? {} : { linearGradients }) };
   }
   rig(value: unknown, path: string): RigState {
     const obj = fields(value, path, ['bones','pose']);
@@ -336,6 +370,10 @@ class Reader {
     if (this.bound.has(nodeId)) fail(path, 'A node may have only one rigid or weighted binding');
     if (weighted && this.nodes.get(nodeId)!.kind !== 'path') fail(path, 'Weighted bindings require a path node');
     if (weighted && this.clippedNodes.has(nodeId)) fail(path, 'Weighted deformation does not support clipped artwork or clipped ancestors');
+    const boundPaint = this.nodes.get(nodeId)!.paint;
+    if (weighted && (boundPaint.fill?.startsWith('url(') || boundPaint.stroke?.startsWith('url('))) {
+      fail(path, 'Gradient-painted artwork supports rigid binding only; replace the gradient with solid paint before weighted deformation or export');
+    }
     this.bound.add(nodeId); return nodeId;
   }
   rigid(value: unknown, path: string, scene: SvgScene): RigidBinding[] {

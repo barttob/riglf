@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "03-bolt-nested-robot",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -19,7 +21,7 @@
         240,
         270
       ],
-      "target": "torso"
+      "target": null
     },
     {
       "name": "spine",
@@ -36,7 +38,7 @@
     },
     {
       "name": "head",
-      "parent": "spine",
+      "parent": "neck",
       "start": [
         240,
         213
@@ -58,7 +60,7 @@
         168,
         282
       ],
-      "target": "left-upper"
+      "target": "left-arm"
     },
     {
       "name": "left-lower",
@@ -97,7 +99,7 @@
         312,
         282
       ],
-      "target": "right-upper"
+      "target": "right-arm"
     },
     {
       "name": "right-lower",
@@ -136,7 +138,7 @@
         204,
         395
       ],
-      "target": "left-thigh"
+      "target": "left-leg"
     },
     {
       "name": "left-shin",
@@ -162,7 +164,7 @@
         276,
         395
       ],
-      "target": "right-thigh"
+      "target": "right-leg"
     },
     {
       "name": "right-shin",
@@ -176,7 +178,16 @@
         461
       ],
       "target": "right-shin"
+    },
+    {
+      "name": "neck", "parent": "spine", "start": [240, 213], "end": [240, 181], "target": "neck"
+    },
+    {
+      "name": "left-foot", "parent": "left-shin", "start": [204, 461], "end": [224, 468], "target": "left-foot"
+    },
+    {
+      "name": "right-foot", "parent": "right-shin", "start": [276, 461], "end": [296, 468], "target": "right-foot"
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints already include nested artwork translations, head rotation and mirrored right-arm placement; do not apply those local transforms to joints again. Apply root normalization once. Targets are source IDs for rigid attachment only. Null targets create unbound skeleton-only bones; no weights are generated. Root is a skeleton control; spine alone drives the torso. Upper bones attach whole arm groups so sibling elbow circles follow; thigh bones attach whole leg groups so knee circles follow. Independent lower, claw, shin and foot attachments avoid double inheritance. Explicit neck and foot controls cover the separate pieces."
 }

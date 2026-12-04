@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "05-nori-noodle",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -113,5 +115,5 @@
       "target": null
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints include artwork transforms; apply root normalization once. All null targets create unbound skeleton-only bones; no weights are generated. This continuous-body chain does not assign the separate head, belly or body to any one rigid bone. Author supported weighted bindings explicitly if desired."
 }

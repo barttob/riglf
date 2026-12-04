@@ -1,6 +1,8 @@
 {
+  "format": "riglf-rig-guide",
+  "version": 1,
   "character": "02-ada-soft-sleeves",
-  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "coordinate_system": "svg-user",
   "viewBox": [
     0.0,
     0.0,
@@ -19,7 +21,7 @@
         237,
         267
       ],
-      "target": "torso"
+      "target": null
     },
     {
       "name": "spine",
@@ -36,7 +38,7 @@
     },
     {
       "name": "head",
-      "parent": "spine",
+      "parent": "neck",
       "start": [
         237,
         207
@@ -176,7 +178,16 @@
         470
       ],
       "target": null
+    },
+    {
+      "name": "neck", "parent": "spine", "start": [237, 207], "end": [237, 181], "target": "neck"
+    },
+    {
+      "name": "left-foot", "parent": "left-shin", "start": [202, 470], "end": [221, 474], "target": "left-shoe"
+    },
+    {
+      "name": "right-foot", "parent": "right-shin", "start": [282, 470], "end": [305, 477], "target": "right-shoe"
     }
   ],
-  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+  "notes": "Absolute SVG-user endpoints include artwork transforms; apply root normalization once. Targets are source IDs for rigid attachment only. Null targets create unbound skeleton-only bones; no weights are generated. Root is a skeleton control; spine alone drives the torso. Continuous sleeves and legs remain unbound: their multi-bone chains do not imply weights. Explicit neck and foot controls rigidly attach the separate neck and shoes."
 }

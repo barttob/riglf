@@ -45,6 +45,9 @@
       <section class="skeleton-section" aria-labelledby="skeleton-title">
         <div class="hierarchy-heading"><h2 id="skeleton-title" class="section-label">SKELETON</h2><span id="skeleton-count" class="count">0</span></div>
         <div class="skeleton-actions"><button id="new-root-bone" class="quiet-button" type="button" disabled>New root</button><span>Draw with B</span></div>
+        <button id="import-rig-guide" class="quiet-button" type="button" disabled>Import rig guide</button>
+        <input id="rig-guide-file" type="file" accept=".rig-guide.json,.json,application/json" aria-label="Choose a Riglf rig guide" hidden>
+        <details id="rig-guide-details" class="rig-scope-note" hidden><summary>Last guide notes</summary><p id="rig-guide-notes"></p></details>
         <div id="skeleton-tree" role="tree" aria-label="Skeleton hierarchy" aria-disabled="true"><p class="sidebar-empty">Import an SVG, then draw your first bone.</p></div>
         <p class="rig-scope-note">Rigid pieces follow one bone. Bind continuous artwork with weights to bend it.</p>
       </section>

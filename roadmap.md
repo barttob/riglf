@@ -8,6 +8,8 @@ To start, prompt **“Implement roadmap step 01 only.”** After each step, stop
 
 **Editor upgrades before step 14:** vertical numeric scrubbing, connected-child stretching in Setup/Pose, spatial keyframe editing with visual easing, and direct Animate stage manipulation with explicit recording/opt-in Auto-key; followed by multi-artboard management and automatic-weight candidates with per-bone range/softness. Multi-artboard projects use editable format v2 with strict v1 migration. These editor passes do not advance runtime/export scope.
 
+**Character compatibility and rig-guide import:** the twelve supplied `test_assets/characters` SVGs exercise normalized import/editor fidelity, including static local linear gradients and clipping. Versioned guides in `test_assets/rig-guides` import editable skeletons and explicit rigid targets; null targets remain skeleton-only. Neither feature expands the weighted deformation or production export support claims.
+
 ## Gate A — Prove deformation and bake compatibility
 
 | Step | Scope | Exit check |

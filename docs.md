@@ -79,6 +79,7 @@ Initial supported features:
 - Solid fills, fill rules, opacity, ordinary strokes, and nested affine transforms.
 - A declared support level for gradients and clipping, verified through both export modes before claiming export support.
   - Approved exception: static local `clip-path` references (one `clipPath` of supported shapes, `clip-rule`, clip units and transforms) are supported for import and editor display/hit testing before export verification. Clipping is not claimed for JSON or animated SVG output until both export modes verify it.
+  - Approved exception for supplied character assets: validated static local linear gradients are supported in import/editor display, editable projects, and rigid attachments before export verification. External resources, gradient inheritance, and unsupported paint features remain blocked; weighted deformation and export support are not implied.
 
 Convert basic shapes into a consistent path representation when required by the deformation pipeline. Preserve holes and winding behavior. Account for the SVG viewBox and transforms when placing artwork and bones.
 
@@ -101,6 +102,8 @@ Support:
 - Forward kinematics and correct parent-to-child transform propagation.
 - Resetting a pose to its rest state.
 - Clear visualization of the active bone and its influences.
+
+Support importing the versioned rig guides supplied with the character test assets. Validate JSON, hierarchy, unique source-ID targets, source coordinate frame, and bounds before publishing any change. Interpret endpoint coordinates globally in SVG-user space, map through root/viewBox normalization once, and preserve intentional parent-child offsets. Explicit targets are rigid attachments; null targets mean skeleton-only, not unspecified automatic weights. Import appends stable-ID bones and attachments as one undoable, savable Setup command and never silently replaces existing manual bindings.
 
 ### Setup versus Pose mode
 

@@ -87,7 +87,16 @@ export function readPresentation(
     const raw = inherited(name);
     if (raw === undefined) return previousCurrent ? [resolvedColor,true] : [previous,false];
     if (raw.toLowerCase() === 'currentcolor') return [resolvedColor,true];
-    return [property(name,previous,value => value.toLowerCase() === 'none' ? null : color(value)),false];
+    return [property(name,previous,value => {
+      if (value.toLowerCase() === 'none') return null;
+      if (/^url\(/i.test(value)) {
+        const match = /^url\(\s*(?:#([A-Za-z_][A-Za-z0-9_.:-]*)|"#([A-Za-z_][A-Za-z0-9_.:-]*)"|'#([A-Za-z_][A-Za-z0-9_.:-]*)')\s*\)$/.exec(value);
+        const id = match?.[1] ?? match?.[2] ?? match?.[3];
+        if (!id || ['__proto__','prototype','constructor'].includes(id)) throw new Error('Expected only a plain local url(#id) linearGradient reference; external/data/cross-document URLs and paint fallbacks are not supported');
+        return 'url(#'+id+')';
+      }
+      return color(value);
+    }),false];
   }
   const [fill,fillCurrentColor] = paintProperty('fill',parent.paint.fill,parent.fillCurrentColor);
   const [stroke,strokeCurrentColor] = paintProperty('stroke',parent.paint.stroke,parent.strokeCurrentColor);

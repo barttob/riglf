@@ -1,6 +1,6 @@
 import { IDENTITY, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
-import type { ClipShape, ImportIssue, SceneClipPath, SceneNode, SvgImportResult, SvgScene } from '../scene/types.ts';
+import type { ClipShape, GradientCoordinate, ImportIssue, SceneClipPath, SceneLinearGradient, SceneNode, SvgImportResult, SvgScene } from '../scene/types.ts';
 import { normalizeShape } from './shapes.ts';
 import { parseLength, parseNumberList, parseTransform } from './transforms.ts';
 import { DEFAULT_PRESENTATION, PAINT_PROPERTIES, readPresentation } from './paint.ts';
@@ -18,9 +18,11 @@ const SHAPE_ATTRIBUTES: Readonly<Record<string,readonly string[]>> = {
 };
 const COMMON = Object.fromEntries(['id','transform','style',...PAINT_PROPERTIES].map(name => [name,true]));
 const ROOT: Readonly<Record<string,true>> = {width:true,height:true,viewBox:true,preserveAspectRatio:true,version:true,baseProfile:true};
-const NON_RENDERING: Readonly<Record<string,true>> = {title:true,desc:true,metadata:true,defs:true,clipPath:true};
+const NON_RENDERING: Readonly<Record<string,true>> = {title:true,desc:true,metadata:true,defs:true,clipPath:true,linearGradient:true,stop:true};
+const GRADIENT_ATTRIBUTES = ['id','style','color','stop-color','stop-opacity','x1','y1','x2','y2','gradientUnits','gradientTransform'];
+const STOP_ATTRIBUTES = ['id','style','color','offset','stop-color','stop-opacity'];
 const FEATURE_HELP: Readonly<Record<string,string>> = {
-  linearGradient:'Replace the gradient with a solid fill in the source; gradients are not verified across both export modes.',
+  linearGradient:'Use a unique safe local ID and direct static stops with solid stop-color/stop-opacity, coordinates, gradientUnits and gradientTransform only; href chains, spreadMethod and animation are not supported. Gradients render natively and can bind rigidly, not deform or export.',
   radialGradient:'Replace the gradient with a solid fill in the source; gradients are not verified across both export modes.',
   clipPath:'Use a static local clipPath containing only supported shape primitives or paths, without nested or chained clipping.',
   mask:'Remove the mask or explicitly convert its visible result to ordinary paths in the source.',
@@ -75,6 +77,7 @@ export function importSvg(source: string): SvgImportResult {
   const locations = new Map<Element,string>();
   const sourceIds = new Map<string,Element[]>();
   const clipElements: Element[] = [];
+  const gradientElements: Element[] = [];
   let count = 0;
   let limited = false;
   const namespace = root.namespaceURI;
@@ -103,6 +106,10 @@ export function importSvg(source: string): SvgImportResult {
         else sourceIds.set(sourceId,[element]);
       }
       if (tag === 'clipPath') clipElements.push(element);
+      if (tag === 'linearGradient') gradientElements.push(element);
+      if (tag === 'stop' && element.parentElement?.localName !== 'linearGradient') {
+        issue('invalid-gradient',location,'Stops must be direct children of a local linearGradient.',FEATURE_HELP.linearGradient!);
+      }
       if (element.namespaceURI !== namespace) {
         issue('unsupported-namespace',location,'Foreign-namespace elements are not SVG artwork.','Replace foreign content with supported SVG groups or paths.');
       }
@@ -125,7 +132,9 @@ export function importSvg(source: string): SvgImportResult {
         } else if (name === 'class' || name === 'role' || name.startsWith('aria-') || name.startsWith('data-')) {
           issue('metadata-only',location+'/@'+name,'Non-rendering metadata '+name+' is retained only in originalSource.',
             'Use explicit presentation attributes for artwork styling; stylesheet rules are not supported.','info');
-        } else if (!Object.hasOwn(COMMON,name) && !(element === root && Object.hasOwn(ROOT,name)) &&
+        } else if (tag === 'linearGradient' ? !GRADIENT_ATTRIBUTES.includes(name) :
+          tag === 'stop' ? !STOP_ATTRIBUTES.includes(name) :
+          !Object.hasOwn(COMMON,name) && !(element === root && Object.hasOwn(ROOT,name)) &&
           !(tag === 'clipPath' && name === 'clipPathUnits') &&
           !(Object.hasOwn(SHAPE_ATTRIBUTES,tag) && SHAPE_ATTRIBUTES[tag]!.includes(name))) {
           issue('unsupported-attribute',location+'/@'+name,'Attribute '+name+' is not supported.',
@@ -154,7 +163,9 @@ export function importSvg(source: string): SvgImportResult {
   let nextId = 0;
   function declarations(element: Element): Record<string,string> {
     const result: Record<string,string> = Object.create(null) as Record<string,string>;
-    for (const name of PAINT_PROPERTIES) {
+    const properties: readonly string[] = element.localName === 'linearGradient' || element.localName === 'stop'
+      ? ['color','stop-color','stop-opacity'] : PAINT_PROPERTIES;
+    for (const name of properties) {
       const value = element.getAttribute(name);
       if (value !== null) result[name] = value;
     }
@@ -171,9 +182,9 @@ export function importSvg(source: string): SvgImportResult {
           const property = declaration.slice(0,colon).trim().toLowerCase();
           const priority = /\s*!important\s*$/i.test(declaration.slice(colon+1));
           const value = declaration.slice(colon+1).trim().replace(/\s*!important\s*$/i,'').trim();
-          if (colon < 1 || !value || !PAINT_PROPERTIES.includes(property as typeof PAINT_PROPERTIES[number])) {
+          if (colon < 1 || !value || !properties.includes(property)) {
             issue('unsupported-css',location,'Unsupported or malformed inline declaration: '+declaration.trim()+'.',
-              'Use only supported solid paint, clipping, opacity, display, and visibility properties.');
+              'Use only supported static paint, clipping, opacity, display, visibility or gradient stop properties.');
           } else if (priority || !important[property]) {
             result[property] = value;
             important[property] = priority;
@@ -184,10 +195,13 @@ export function importSvg(source: string): SvgImportResult {
     return result;
   }
   const presentations = new Map<Element,Presentation>();
+  const declared = new Map<Element,Record<string,string>>();
   function collectPresentations(element: Element,parent: Presentation): void {
     let presentation = parent;
     try {
-      presentation = readPresentation(declarations(element),parent,htmlColorStyle);
+      const values = declarations(element);
+      declared.set(element,values);
+      presentation = readPresentation(values,parent,htmlColorStyle);
       presentations.set(element,presentation);
     } catch (error) {
       issue('invalid-value',locations.get(element)!,message(error),'Correct this element’s supported presentation values in the source.');
@@ -238,6 +252,86 @@ export function importSvg(source: string): SvgImportResult {
       issue('invalid-clip-path',locations.get(element)!,message(error),FEATURE_HELP.clipPath!);
     }
   }
+  let viewport: Viewport;
+  try { viewport = readViewport(root); }
+  catch (error) {
+    issue('invalid-viewport',locations.get(root)!,message(error),'Use positive absolute width/height, a four-number viewBox with positive size, and a valid preserveAspectRatio. Percentage sizes are not supported.');
+    return blocked();
+  }
+  const linearGradients: SceneLinearGradient[] = [];
+  const normalizedGradients = new Map<Element,string>();
+  function scalar(raw: string): number {
+    const values = parseNumberList(raw);
+    if (values.length !== 1) throw new Error('Expected one finite gradient number');
+    return values[0]!;
+  }
+  function coordinate(raw: string, units: SceneLinearGradient['units'], extent: number): GradientCoordinate {
+    const value = raw.trim();
+    if (value.endsWith('%')) {
+      const percent = scalar(value.slice(0,-1));
+      // Resolve viewport-relative percentages before the root viewBox mapping becomes a group.
+      return units === 'userSpaceOnUse' ? {value:percent*extent/100,unit:'number'} : {value:percent,unit:'percent'};
+    }
+    return {value:units === 'objectBoundingBox' ? scalar(value) : parseLength(value),unit:'number'};
+  }
+  function stopProperty(element: Element, name: string, fallback: string): string {
+    const raw = declared.get(element)?.[name]?.trim();
+    // stop-color/stop-opacity are not inherited unless the child explicitly requests it.
+    if (raw === undefined) return fallback;
+    if (raw !== 'inherit') return raw;
+    return element.parentElement ? stopProperty(element.parentElement,name,fallback) : fallback;
+  }
+  for (const element of gradientElements) {
+    try {
+      const sourceId = element.getAttribute('id') ?? '';
+      if (!/^[A-Za-z_][A-Za-z0-9_.:-]*$/.test(sourceId) || ['__proto__','prototype','constructor'].includes(sourceId) ||
+        sourceIds.get(sourceId)?.length !== 1) throw new Error('linearGradient requires a unique safe local ID (letters, digits, _, ., :, -; starting with a letter or _)');
+      const units = element.getAttribute('gradientUnits') ?? 'objectBoundingBox';
+      if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse') throw new Error('gradientUnits must be objectBoundingBox or userSpaceOnUse');
+      const transform = parseTransform(element.getAttribute('gradientTransform') ?? '');
+      if (!transform.every(Number.isFinite)) throw new Error('Gradient transform exceeds numeric range');
+      let previous = 0;
+      const stops: SceneLinearGradient['stops'][number][] = [];
+      for (const child of Array.from(element.children)) {
+        if (child.localName === 'title' || child.localName === 'desc') continue;
+        if (child.localName !== 'stop' || child.children.length) throw new Error('linearGradient accepts direct static stop elements only');
+        const rawOffset = child.getAttribute('offset') ?? '0';
+        const offset = Math.max(previous,Math.min(1,Math.max(0,rawOffset.trim().endsWith('%') ? scalar(rawOffset.trim().slice(0,-1))/100 : scalar(rawOffset))));
+        previous = offset;
+        const rawColor = stopProperty(child,'stop-color','black');
+        const presentation = presentations.get(child);
+        if (!presentation || /^url\(/i.test(rawColor) || rawColor === 'none') throw new Error('Gradient stops require solid colors, not paint servers');
+        const color = readPresentation({fill:rawColor},presentation,htmlColorStyle).paint.fill;
+        if (color === null) throw new Error('Gradient stops require solid colors');
+        const rawOpacity = stopProperty(child,'stop-opacity','1');
+        const opacity = Math.min(1,Math.max(0,rawOpacity.endsWith('%') ? scalar(rawOpacity.slice(0,-1))/100 : scalar(rawOpacity)));
+        stops.push({offset,color,opacity});
+      }
+      if (!stops.length) throw new Error('linearGradient requires at least one static stop');
+      const id = 'gradient-'+linearGradients.length;
+      linearGradients.push({id,sourceId,units,transform,
+        x1:coordinate(element.getAttribute('x1') ?? '0%',units,viewport.viewBox.width),y1:coordinate(element.getAttribute('y1') ?? '0%',units,viewport.viewBox.height),
+        x2:coordinate(element.getAttribute('x2') ?? '100%',units,viewport.viewBox.width),y2:coordinate(element.getAttribute('y2') ?? '0%',units,viewport.viewBox.height),stops});
+      normalizedGradients.set(element,id);
+    } catch (error) {
+      issue('invalid-gradient',locations.get(element)!,message(error),FEATURE_HELP.linearGradient!);
+    }
+  }
+  function resolvePaint(value: string | null): string | null {
+    if (value === null || !value.startsWith('url(')) return value;
+    const sourceId = value.slice(5,-1), targets = sourceIds.get(sourceId);
+    const id = targets?.length === 1 ? normalizedGradients.get(targets[0]!) : undefined;
+    if (id === undefined) throw new Error('Paint reference #'+sourceId+' must identify exactly one supported local linearGradient');
+    return 'url(#'+id+')';
+  }
+  for (const [element,presentation] of presentations) {
+    try {
+      presentations.set(element,{...presentation,paint:{...presentation.paint,
+        fill:resolvePaint(presentation.paint.fill),stroke:resolvePaint(presentation.paint.stroke)}});
+    } catch (error) {
+      issue('invalid-paint-reference',locations.get(element)!,message(error),FEATURE_HELP.linearGradient!);
+    }
+  }
   function resolveClip(sourceId: string | null): string | null {
     if (sourceId === null) return null;
     const targets = sourceIds.get(sourceId);
@@ -280,16 +374,10 @@ export function importSvg(source: string): SvgImportResult {
       return null;
     }
   }
-  let viewport: Viewport;
-  try { viewport = readViewport(root); }
-  catch (error) {
-    issue('invalid-viewport',locations.get(root)!,message(error),'Use positive absolute width/height, a four-number viewBox with positive size, and a valid preserveAspectRatio. Percentage sizes are not supported.');
-    return blocked();
-  }
   const normalized = normalize(root,viewport.transform);
   if (!normalized || normalized.kind !== 'group' || report.some(item => item.severity === 'error')) return blocked();
   const scene: SvgScene = {width:viewport.width,height:viewport.height,viewBox:viewport.viewBox,
-    preserveAspectRatio:viewport.preserveAspectRatio,root:normalized,clipPaths,
+    preserveAspectRatio:viewport.preserveAspectRatio,root:normalized,clipPaths,...(linearGradients.length ? {linearGradients} : {}),
     title:directText(root,'title'),description:directText(root,'desc')};
   return {status:'ready',originalSource:source,scene,report};
 }

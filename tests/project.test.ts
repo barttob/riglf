@@ -482,3 +482,60 @@ test('bone influence, manual corrections and automatic blend roundtrip and rejec
     assert.throws(() => decodeProject(JSON.stringify(copy)), expected);
   }
 });
+
+test('v2 static local gradients roundtrip with exact stops, units, transforms and rigid bindings', () => {
+  const project = editable(), board = project.artboards[0], scene = board.document.scene;
+  scene.linearGradients = [{
+    id: 'gradient-0', sourceId: 'original-gradient', units: 'userSpaceOnUse', transform: [1, .2, -.1, 1, 4, 8],
+    x1: { value: 10, unit: 'number' }, y1: { value: 20, unit: 'number' },
+    x2: { value: 100, unit: 'number' }, y2: { value: 75, unit: 'percent' },
+    stops: [{ offset: 0, color: '#f80', opacity: .2 }, { offset: .4, color: 'rgba(20, 40, 60, .5)', opacity: .7 }, { offset: 1, color: 'rebeccapurple', opacity: 1 }],
+  }];
+  scene.root.children[1].paint.fill = 'url(#gradient-0)';
+  scene.root.children[1].paint.stroke = 'url(#gradient-0)';
+  board.document.ids.usedNodeIds.push('gradient-0');
+  const restored = decodeProject(encodeProject(project));
+  assert.deepEqual(restored, project);
+  assertFrozen(restored);
+  const restoredBoard = restored.artboards[0]!;
+  const frame = evaluateRigid(restoredBoard.document.scene, restoredBoard.document.rig, new Map(restoredBoard.document.bindings.map(binding => [binding.nodeId, binding])), 'pose');
+  assert.equal(frame.world('edit-7').length,6);
+  const gradientPath = { ...restoredBoard.document.scene.root.children[1]!, clipPath: null };
+  assert.equal(gradientPath.kind, 'path');
+  if (gradientPath.kind !== 'path') throw new Error('Expected the rigid path fixture');
+  assert.throws(() => createWeightedBinding(gradientPath, IDENTITY, restoredBoard.document.rig, 8), /Gradient.*rigid binding/);
+  const legacy = { format: project.format, version: 1, name: project.name, source: board.source, document: board.document, editor: board.editor };
+  assert.throws(() => decodeProject(JSON.stringify(legacy)), /linearGradients:.*Unknown field/);
+});
+
+test('gradient codec rejects unsafe resources, noncanonical refs, malformed stops and weighted claims', () => {
+  const base = editable(), board = base.artboards[0], scene = board.document.scene;
+  scene.linearGradients = [{
+    id: 'gradient-0', sourceId: 'safe-source', units: 'objectBoundingBox', transform: [1, 0, 0, 1, 0, 0],
+    x1: { value: 0, unit: 'number' }, y1: { value: 0, unit: 'number' }, x2: { value: 100, unit: 'percent' }, y2: { value: 0, unit: 'number' },
+    stops: [{ offset: 0, color: 'red', opacity: 1 }, { offset: 1, color: 'blue', opacity: .5 }],
+  }];
+  board.document.ids.usedNodeIds.push('gradient-0');
+  scene.root.children[1].paint.fill = 'url(#gradient-0)';
+  const invalid = (change: (project: typeof base) => void, expected: RegExp): void => {
+    const project = structuredClone(base); change(project);
+    assert.throws(() => decodeProject(JSON.stringify(project)), expected);
+    assert.throws(() => encodeProject(project), expected);
+  };
+  for (const reference of ['url(#missing)', 'url(other.svg#gradient-0)', 'url(data:image/svg+xml,x)', 'url(#gradient-0) red', 'url("#gradient-0")']) {
+    invalid(p => { p.artboards[0].document.scene.root.children[1].paint.fill = reference; }, /paint\.fill/);
+  }
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].href = '#other'; }, /href:.*Unknown/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].id = 'node-0'; }, /Duplicate ID/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].sourceId = 'unsafe)'; }, /sourceId/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].units = 'viewport'; }, /units/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].x1.unit = 'px'; }, /x1\.unit/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].x1.value = '10'; }, /x1\.value/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].transform = [1, 0]; }, /transform/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops = []; }, /stops/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].offset = .9; p.artboards[0].document.scene.linearGradients[0].stops[1].offset = .5; }, /offset/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].color = 'url(https://evil.example/x)'; }, /color/);
+  invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].opacity = 2; }, /opacity/);
+  invalid(p => { p.artboards[0].document.scene.root.children[0].paint.fill = 'url(#gradient-0)'; }, /Gradient.*rigid binding/);
+  invalid(p => { p.artboards[0].document.ids.usedNodeIds = p.artboards[0].document.ids.usedNodeIds.filter((id: string) => id !== 'gradient-0'); }, /usedNodeIds/);
+});
