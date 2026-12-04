@@ -25,6 +25,39 @@ export function serializePath(contours: readonly (readonly Point[])[]): string {
   }).join(' ');
 }
 
+/** Rest turn angles above this stay sharp corners instead of being rounded. */
+const SMOOTH_CORNER_ANGLE = Math.PI / 5;
+
+/** Smooth closed contours with uniform Catmull-Rom cubics through every sample.
+ * Fixed command topology: one M, one C per sample, then Z. Corners come from `rest`
+ * (same ring/sample counts) so they cannot pop between poses. */
+export function smoothPath(contours: readonly (readonly Point[])[], rest: readonly (readonly Point[])[] = contours): string {
+  if (contours.length === 0) throw new Error('A shape requires at least one contour');
+  if (rest.length !== contours.length) throw new Error('Rest contours must match evaluated contours');
+  return contours.map((ring, r) => {
+    const n = ring.length, base = rest[r]!;
+    if (n < 3) throw new Error('A contour requires at least 3 points');
+    if (base.length !== n) throw new Error('Rest contours must match evaluated contours');
+    const at = (points: readonly Point[], index: number): Point => points[(index + n) % n]!;
+    const corner = base.map((point, index) => {
+      const a = at(base, index - 1), b = at(base, index + 1);
+      const turn = Math.atan2(b.y - point.y, b.x - point.x) - Math.atan2(point.y - a.y, point.x - a.x);
+      return Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn))) > SMOOTH_CORNER_ANGLE;
+    });
+    const tangent = (index: number): Point => {
+      if (corner[(index + n) % n]) return { x: 0, y: 0 };
+      const a = at(ring, index - 1), b = at(ring, index + 1);
+      return { x: (b.x - a.x) / 6, y: (b.y - a.y) / 6 };
+    };
+    let d = `M${coordinate(ring[0]!.x)} ${coordinate(ring[0]!.y)}`;
+    for (let index = 0; index < n; index++) {
+      const p = ring[index]!, q = at(ring, index + 1), t0 = tangent(index), t1 = tangent(index + 1);
+      d += ` C${coordinate(p.x + t0.x)} ${coordinate(p.y + t0.y)} ${coordinate(q.x - t1.x)} ${coordinate(q.y - t1.y)} ${coordinate(q.x)} ${coordinate(q.y)}`;
+    }
+    return d + ' Z';
+  }).join(' ');
+}
+
 function dimensions(width: number, height: number): void {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error('SVG dimensions must be finite and positive');

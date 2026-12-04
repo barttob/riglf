@@ -1,0 +1,182 @@
+{
+  "character": "04-luna-flow-dancer",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        236,
+        290
+      ],
+      "end": [
+        236,
+        240
+      ],
+      "target": "dress"
+    },
+    {
+      "name": "spine",
+      "parent": "root",
+      "start": [
+        236,
+        240
+      ],
+      "end": [
+        230,
+        194
+      ],
+      "target": "dress"
+    },
+    {
+      "name": "head",
+      "parent": "spine",
+      "start": [
+        230,
+        194
+      ],
+      "end": [
+        232,
+        130
+      ],
+      "target": "head"
+    },
+    {
+      "name": "hair-1",
+      "parent": "head",
+      "start": [
+        263,
+        122
+      ],
+      "end": [
+        308,
+        178
+      ],
+      "target": null
+    },
+    {
+      "name": "hair-2",
+      "parent": "hair-1",
+      "start": [
+        308,
+        178
+      ],
+      "end": [
+        332,
+        244
+      ],
+      "target": null
+    },
+    {
+      "name": "left-upper-arm",
+      "parent": "spine",
+      "start": [
+        205,
+        207
+      ],
+      "end": [
+        156,
+        201
+      ],
+      "target": null
+    },
+    {
+      "name": "left-forearm",
+      "parent": "left-upper-arm",
+      "start": [
+        156,
+        201
+      ],
+      "end": [
+        111,
+        153
+      ],
+      "target": null
+    },
+    {
+      "name": "right-upper-arm",
+      "parent": "spine",
+      "start": [
+        264,
+        216
+      ],
+      "end": [
+        315,
+        167
+      ],
+      "target": null
+    },
+    {
+      "name": "right-forearm",
+      "parent": "right-upper-arm",
+      "start": [
+        315,
+        167
+      ],
+      "end": [
+        313,
+        104
+      ],
+      "target": null
+    },
+    {
+      "name": "front-thigh",
+      "parent": "root",
+      "start": [
+        221,
+        339
+      ],
+      "end": [
+        216,
+        410
+      ],
+      "target": null
+    },
+    {
+      "name": "front-shin",
+      "parent": "front-thigh",
+      "start": [
+        216,
+        410
+      ],
+      "end": [
+        201,
+        481
+      ],
+      "target": null
+    },
+    {
+      "name": "back-thigh",
+      "parent": "root",
+      "start": [
+        255,
+        342
+      ],
+      "end": [
+        254,
+        421
+      ],
+      "target": null
+    },
+    {
+      "name": "back-shin",
+      "parent": "back-thigh",
+      "start": [
+        254,
+        421
+      ],
+      "end": [
+        305,
+        450
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

@@ -1,0 +1,182 @@
+{
+  "character": "02-ada-soft-sleeves",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        237,
+        326
+      ],
+      "end": [
+        237,
+        267
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "spine",
+      "parent": "root",
+      "start": [
+        237,
+        267
+      ],
+      "end": [
+        237,
+        207
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "head",
+      "parent": "spine",
+      "start": [
+        237,
+        207
+      ],
+      "end": [
+        237,
+        118
+      ],
+      "target": "head"
+    },
+    {
+      "name": "left-upper-arm",
+      "parent": "spine",
+      "start": [
+        175,
+        224
+      ],
+      "end": [
+        147,
+        291
+      ],
+      "target": null
+    },
+    {
+      "name": "left-forearm",
+      "parent": "left-upper-arm",
+      "start": [
+        147,
+        291
+      ],
+      "end": [
+        136,
+        355
+      ],
+      "target": null
+    },
+    {
+      "name": "left-hand",
+      "parent": "left-forearm",
+      "start": [
+        136,
+        355
+      ],
+      "end": [
+        136,
+        375
+      ],
+      "target": "left-hand"
+    },
+    {
+      "name": "right-upper-arm",
+      "parent": "spine",
+      "start": [
+        298,
+        224
+      ],
+      "end": [
+        324,
+        291
+      ],
+      "target": null
+    },
+    {
+      "name": "right-forearm",
+      "parent": "right-upper-arm",
+      "start": [
+        324,
+        291
+      ],
+      "end": [
+        334,
+        355
+      ],
+      "target": null
+    },
+    {
+      "name": "right-hand",
+      "parent": "right-forearm",
+      "start": [
+        334,
+        355
+      ],
+      "end": [
+        334,
+        375
+      ],
+      "target": "right-hand"
+    },
+    {
+      "name": "left-thigh",
+      "parent": "root",
+      "start": [
+        211,
+        333
+      ],
+      "end": [
+        205,
+        401
+      ],
+      "target": null
+    },
+    {
+      "name": "left-shin",
+      "parent": "left-thigh",
+      "start": [
+        205,
+        401
+      ],
+      "end": [
+        202,
+        470
+      ],
+      "target": null
+    },
+    {
+      "name": "right-thigh",
+      "parent": "root",
+      "start": [
+        265,
+        333
+      ],
+      "end": [
+        273,
+        401
+      ],
+      "target": null
+    },
+    {
+      "name": "right-shin",
+      "parent": "right-thigh",
+      "start": [
+        273,
+        401
+      ],
+      "end": [
+        282,
+        470
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

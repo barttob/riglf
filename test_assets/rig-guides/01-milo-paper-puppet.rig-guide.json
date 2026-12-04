@@ -1,0 +1,221 @@
+{
+  "character": "01-milo-paper-puppet",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        240,
+        335
+      ],
+      "end": [
+        240,
+        276
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "spine",
+      "parent": "root",
+      "start": [
+        240,
+        276
+      ],
+      "end": [
+        240,
+        208
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "neck",
+      "parent": "spine",
+      "start": [
+        240,
+        208
+      ],
+      "end": [
+        240,
+        181
+      ],
+      "target": "neck"
+    },
+    {
+      "name": "head",
+      "parent": "neck",
+      "start": [
+        240,
+        181
+      ],
+      "end": [
+        240,
+        119
+      ],
+      "target": "head"
+    },
+    {
+      "name": "left-upper-arm",
+      "parent": "spine",
+      "start": [
+        151,
+        228
+      ],
+      "end": [
+        151,
+        286
+      ],
+      "target": "left-upper-arm"
+    },
+    {
+      "name": "left-forearm",
+      "parent": "left-upper-arm",
+      "start": [
+        151,
+        286
+      ],
+      "end": [
+        151,
+        337
+      ],
+      "target": "left-forearm"
+    },
+    {
+      "name": "left-hand",
+      "parent": "left-forearm",
+      "start": [
+        151,
+        337
+      ],
+      "end": [
+        151,
+        365
+      ],
+      "target": "left-hand"
+    },
+    {
+      "name": "right-upper-arm",
+      "parent": "spine",
+      "start": [
+        329,
+        228
+      ],
+      "end": [
+        329,
+        286
+      ],
+      "target": "right-upper-arm"
+    },
+    {
+      "name": "right-forearm",
+      "parent": "right-upper-arm",
+      "start": [
+        329,
+        286
+      ],
+      "end": [
+        329,
+        337
+      ],
+      "target": "right-forearm"
+    },
+    {
+      "name": "right-hand",
+      "parent": "right-forearm",
+      "start": [
+        329,
+        337
+      ],
+      "end": [
+        329,
+        365
+      ],
+      "target": "right-hand"
+    },
+    {
+      "name": "left-thigh",
+      "parent": "root",
+      "start": [
+        203,
+        338
+      ],
+      "end": [
+        203,
+        399
+      ],
+      "target": "left-thigh"
+    },
+    {
+      "name": "left-shin",
+      "parent": "left-thigh",
+      "start": [
+        203,
+        399
+      ],
+      "end": [
+        203,
+        462
+      ],
+      "target": "left-shin"
+    },
+    {
+      "name": "left-foot",
+      "parent": "left-shin",
+      "start": [
+        203,
+        462
+      ],
+      "end": [
+        228,
+        478
+      ],
+      "target": "left-shoe"
+    },
+    {
+      "name": "right-thigh",
+      "parent": "root",
+      "start": [
+        277,
+        338
+      ],
+      "end": [
+        277,
+        399
+      ],
+      "target": "right-thigh"
+    },
+    {
+      "name": "right-shin",
+      "parent": "right-thigh",
+      "start": [
+        277,
+        399
+      ],
+      "end": [
+        277,
+        462
+      ],
+      "target": "right-shin"
+    },
+    {
+      "name": "right-foot",
+      "parent": "right-shin",
+      "start": [
+        277,
+        462
+      ],
+      "end": [
+        302,
+        478
+      ],
+      "target": "right-shoe"
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

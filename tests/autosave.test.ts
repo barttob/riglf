@@ -47,7 +47,8 @@ class DeferredStorage implements AutosaveStorage {
 }
 function fixture(value: number): ProjectFile {
   const project: ProjectFile = {
-    format: PROJECT_FORMAT, version: PROJECT_VERSION, name: `Checkpoint ${value}`,
+    format: PROJECT_FORMAT, version: PROJECT_VERSION, name: `Checkpoint ${value}`, activeArtboardId: 'artboard-1', nextArtboard: 2,
+    artboards: [{ id: 'artboard-1', name: 'Checkpoint',
     source: { filename: 'shape.svg', originalSource: '<svg><script>opaque()</script></svg>' },
     document: {
       scene: {
@@ -70,6 +71,7 @@ function fixture(value: number): ProjectFile {
       expanded: ['root'], camera: { x: value, y: -value, zoom: 1 },
       timeline: { clipId: null, seconds: 0, fps: 24, speed: 1, loop: true },
     },
+    }],
   };
   return decodeProject(encodeProject(project));
 }
@@ -81,7 +83,7 @@ function harness(context: TestContext, record: AutosaveRecord | null = null) {
 }
 function value(record: AutosaveRecord | null): number {
   assert.ok(record);
-  return decodeProject(record.source).editor.camera.x;
+  return decodeProject(record.source).artboards[0]!.editor.camera.x;
 }
 
 test('zero-delay debounce coalesces complete immutable snapshots and timestamps only the actual write', async context => {
@@ -369,4 +371,35 @@ test('dispose suppresses late rejected writes without beginning the retained sna
   await tick(0);
   assert.equal(storage.writes.length, 1);
   assert.equal(statuses.length, count);
+});
+
+test('autosave checkpoints retain every independent artboard and the active board without top-level aliases', async context => {
+  const { storage, autosave } = harness(context);
+  const original = fixture(7), board = original.artboards[0]!;
+  const project: ProjectFile = {
+    ...original, activeArtboardId: 'artboard-4', nextArtboard: 9,
+    artboards: [board, {
+      ...board, id: 'artboard-4', name: 'Alternate board',
+      source: { filename: 'alternate.svg', originalSource: '<svg><!-- alternate --></svg>' },
+      document: { ...board.document, scene: { ...board.document.scene, width: 75, height: 45, viewBox: { minX: -5, minY: 10, width: 75, height: 45 } } },
+      editor: { ...board.editor, camera: { x: -18, y: 30, zoom: 2 } },
+    }],
+  };
+  autosave.schedule(project);
+  const flushed = autosave.flush();
+  await tick(0);
+  assert.equal(storage.writes.length, 1);
+  const captured = decodeProject(storage.writes[0]!.record.source);
+  assert.deepEqual(captured, project);
+  assert.equal(captured.version, 2);
+  assert.equal(captured.activeArtboardId, 'artboard-4');
+  assert.equal(Object.hasOwn(captured, 'document'), false);
+  storage.writes[0]!.completion.resolve(undefined);
+  await flushed;
+  const recovered = autosave.recover();
+  await tick(0);
+  storage.reads[0]!.resolve(storage.record);
+  const checkpoint = await recovered;
+  assert.ok(checkpoint);
+  assert.deepEqual(decodeProject(checkpoint.source), project);
 });

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import type { Page } from 'playwright';
 import { startEditorServer } from '../scripts/editor.ts';
+import type { ProjectFile } from '../src/project/types.ts';
 
 const simple = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="100"><rect aria-label="Original artwork" x="10" y="10" width="80" height="60" fill="#467fcf"/></svg>';
 async function importSimple(page: Page): Promise<void> {
@@ -107,8 +108,10 @@ test('aborted IndexedDB write retains the last completed autosave and explicit d
     await page.locator('#autosave-status[data-state="error"]').waitFor();
     assert.match(await page.locator('#autosave-error').textContent() ?? '', /failed.*Save project/i);
     assert.equal(await page.locator('#save-project').isEnabled(), true);
-    const downloaded = JSON.parse(await downloadText(page));
-    assert.equal(downloaded.document.scene.root.children[0].name, 'Unsaved version');
+    const downloaded = JSON.parse(await downloadText(page)) as ProjectFile;
+    const board = downloaded.artboards.find(board => board.id === downloaded.activeArtboardId);
+    assert.ok(board);
+    assert.equal(board.document.scene.root.children[0]!.name, 'Unsaved version');
     await mkdir('.proof', { recursive: true }); await page.screenshot({ path: '.proof/autosave-failed.png' });
     await page.reload(); await page.locator('#status').filter({ hasText: 'Recovered local autosave' }).waitFor();
     assert.equal(await page.locator('#hierarchy').getByRole('treeitem', { name: 'Original artwork', exact: true }).count(), 1);
@@ -127,8 +130,10 @@ test('denied IndexedDB access shows a clear error without disabling editing or p
     await page.locator('#autosave-status[data-state="error"]').waitFor();
     assert.match(await page.locator('#autosave-error').textContent() ?? '', /denied|unavailable/i);
     await importSimple(page); await page.locator('#autosave-status[data-state="error"]').waitFor();
-    const project = JSON.parse(await downloadText(page));
-    assert.equal(project.source.originalSource, simple);
+    const project = JSON.parse(await downloadText(page)) as ProjectFile;
+    const board = project.artboards.find(board => board.id === project.activeArtboardId);
+    assert.ok(board);
+    assert.equal(board.source.originalSource, simple);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); await server.close(); }
 });

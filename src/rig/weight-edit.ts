@@ -16,6 +16,8 @@ export interface WeightBrush {
   readonly operation: 'add' | 'subtract' | 'smooth';
   readonly radius: number;
   readonly strength: number;
+  /** Blend each vertex a stroke changes with its painted ring neighbours (add/subtract only). */
+  readonly autoSmooth?: boolean;
 }
 export const MIN_WEIGHT_BRUSH_RADIUS = 1;
 export const MAX_WEIGHT_BRUSH_RADIUS = 512;
@@ -132,8 +134,41 @@ export function setWeightedVertexWeight(
     selected.has(`${p}:${c}:${v}`) ? weight : scalar(sample, bone));
 }
 
-/** A swept polyline changes each begin-snapshot scalar once, regardless of event density.
- * Smooth uses only the immediate previous/self/next samples of the same closed ring. */
+/** Dab spacing as a fraction of the radius; total dabs per stroke are capped to bound preview cost. */
+const DAB_SPACING = 0.25;
+const MAX_WEIGHT_DABS = 4096;
+/** Fraction of the way each changed vertex moves toward its painted neighbour average. */
+const AUTO_SMOOTH = 0.5;
+
+/** Resample the polyline at fixed arc length, so dab placement depends on path geometry, not event density. */
+function strokeDabs(points: readonly Point[], radius: number): Point[] {
+  if (!points.length) return [];
+  let total = 0;
+  for (let index = 1; index < points.length; index++) {
+    total += Math.hypot(points[index]!.x - points[index - 1]!.x, points[index]!.y - points[index - 1]!.y);
+  }
+  // Overflowing extreme input degrades to its own vertices instead of an unbounded walk.
+  if (!Number.isFinite(total)) return points.slice(0, MAX_WEIGHT_DABS);
+  const spacing = Math.max(radius * DAB_SPACING, total / (MAX_WEIGHT_DABS - 2));
+  const dabs = [points[0]!];
+  let start = 0, last = 0;
+  for (let index = 1; index < points.length; index++) {
+    const a = points[index - 1]!, b = points[index]!;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    for (let at = (Math.floor(start / spacing) + 1) * spacing; at <= start + length; at += spacing) {
+      const t = (at - start) / length;
+      dabs.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      last = at;
+    }
+    start += length;
+  }
+  if (total - last > spacing * 1e-6) dabs.push(points[points.length - 1]!);
+  return dabs;
+}
+
+/** Dabs at fixed arc-length spacing each move the begin-snapshot scalar toward the goal with
+ * linear falloff, so repeated passes accumulate. Smooth targets the baseline previous/self/next
+ * average of the same closed ring. */
 export function applyWeightStroke(
   binding: WeightedBinding, rig: RigState, boneId: string, points: readonly Point[], brush: WeightBrush,
 ): WeightedBinding {
@@ -142,25 +177,39 @@ export function applyWeightStroke(
     throw new Error(`Weight brush radius must be between ${MIN_WEIGHT_BRUSH_RADIUS} and ${MAX_WEIGHT_BRUSH_RADIUS}`);
   }
   validateWeight(brush.strength);
+  if (brush.autoSmooth !== undefined && typeof brush.autoSmooth !== 'boolean') throw new Error('Weight brush auto-smooth must be a boolean');
   if (points.length > MAX_WEIGHT_STROKE_POINTS) throw new Error(`A weight stroke supports at most ${MAX_WEIGHT_STROKE_POINTS} points`);
   for (const point of points) {
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Weight stroke points must be finite');
   }
-  return editWeights(binding, rig, boneId, (sample, p, c, v, bone) => {
+  const dabs = brush.strength === 0 ? [] : strokeDabs(points, brush.radius);
+  const paint = (sample: ContourSample, p: number, c: number, v: number, bone: number): number => {
     const current = scalar(sample, bone);
-    if (!points.length || brush.strength === 0) return current;
-    let distance = segmentDistance(sample.point, points[0]!, points[0]!);
-    for (let index = 1; index < points.length && distance > 0; index++) {
-      distance = Math.min(distance, segmentDistance(sample.point, points[index - 1]!, points[index]!));
+    // Each dab keeps (1 - amount) of the remaining distance to a fixed goal; the product is order-free.
+    let remaining = 1;
+    for (const dab of dabs) {
+      const dx = sample.point.x - dab.x, dy = sample.point.y - dab.y;
+      if (Math.abs(dx) >= brush.radius || Math.abs(dy) >= brush.radius) continue;
+      const distance = segmentDistance(sample.point, dab, dab);
+      if (distance < brush.radius) remaining *= 1 - (1 - distance / brush.radius) * brush.strength;
     }
-    if (distance >= brush.radius) return current;
-    const amount = (1 - distance / brush.radius) * brush.strength;
+    if (remaining === 1) return current;
     let goal = brush.operation === 'add' ? 1 : 0;
     if (brush.operation === 'smooth') {
       const ring = binding.parts[p]!.contours[c]!;
       goal = (scalar(ring[(v + ring.length - 1) % ring.length]!, bone) + current
         + scalar(ring[(v + 1) % ring.length]!, bone)) / 3;
     }
-    return Math.max(0, Math.min(1, current + (goal - current) * amount));
+    return Math.max(0, Math.min(1, goal + (current - goal) * remaining));
+  };
+  if (!brush.autoSmooth || brush.operation === 'smooth') return editWeights(binding, rig, boneId, paint);
+  return editWeights(binding, rig, boneId, (sample, p, c, v, bone) => {
+    const painted = paint(sample, p, c, v, bone);
+    if (painted === scalar(sample, bone)) return painted;
+    // Unchanged neighbours contribute their baseline, so stroke edges blend into untouched weights.
+    const ring = binding.parts[p]!.contours[c]!, n = ring.length;
+    const before = paint(ring[(v + n - 1) % n]!, p, c, (v + n - 1) % n, bone);
+    const after = paint(ring[(v + 1) % n]!, p, c, (v + 1) % n, bone);
+    return painted + ((before + painted + after) / 3 - painted) * AUTO_SMOOTH;
   });
 }

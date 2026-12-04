@@ -12,7 +12,7 @@ export async function startProofServer(port = 0) {
   }
 }
 if (import.meta.main) {
-  const server = await startProofServer(4173);
+  const server = await startProofServer(2136);
   console.log('Geometry proof: '+server.url);
   const close = () => { void server.close().then(() => process.exit(0)); };
   process.once('SIGINT',close);

@@ -195,8 +195,11 @@ export class RigControls {
         nameInput.blur();
       }
     }, { signal });
-    const structure = make('section', 'inspector-section'); structure.append(make('h3', '', 'Structure / Setup only'));
-    structure.append(this.field(bone.id, 'length', 'Length', bone.length, !structural));
+    const local = rigLocal(doc.rig, bone.id, doc.mode);
+    const displayedLength = doc.mode === 'setup' ? bone.length : bone.length * Math.hypot(local[0], local[1]);
+    const structure = make('section', 'inspector-section'); structure.append(make('h3', '', 'Bone length / parent'));
+    structure.append(this.field(bone.id, 'length', 'Length', displayedLength, hidden || doc.animating));
+    if (doc.mode === 'pose') structure.append(make('p', 'selection-note', 'Length is measured in parent coordinates. Pose stretches the bone without changing its rest length.'));
     const parentLabel = make('label', 'edit-field', 'Parent'), parent = make('select');
     parent.id = 'bone-parent'; parent.setAttribute('aria-label', 'Bone parent'); parent.disabled = !structural;
     const rootOption = make('option', '', 'Root / no parent'); rootOption.value = ''; parent.append(rootOption);
@@ -216,7 +219,7 @@ export class RigControls {
     remove.addEventListener('click', () => {
       if (this.structural()) this.options.onCommand('Delete bone subtree', current => current.deleteBone(bone.id));
     }, { signal }); structure.append(remove);
-    const local = rigLocal(doc.rig, bone.id, doc.mode), placement = make('section', 'inspector-section');
+    const placement = make('section', 'inspector-section');
     placement.append(make('h3', '', doc.mode === 'setup' ? 'Local rest transform' : 'Local pose transform'));
     const grid = make('div', 'edit-grid');
     grid.append(this.field(bone.id, 'x', 'Local X', local[4], hidden), this.field(bone.id, 'y', 'Local Y', local[5], hidden));
@@ -342,7 +345,8 @@ export class RigControls {
     const bone = doc.rig.bones.find(candidate => candidate.id === selected.id);
     if (!bone) return;
     const local = rigLocal(doc.rig, bone.id, doc.mode);
-    for (const [field, value] of [['length', bone.length], ['x', local[4]], ['y', local[5]], ['rotation', rotation(local)]] as const) {
+    const displayedLength = doc.mode === 'setup' ? bone.length : bone.length * Math.hypot(local[0], local[1]);
+    for (const [field, value] of [['length', displayedLength], ['x', local[4]], ['y', local[5]], ['rotation', rotation(local)]] as const) {
       const input = this.inspectorRoot.querySelector<HTMLInputElement>('#bone-' + field);
       if (input) { input.value = number(value); input.removeAttribute('aria-invalid'); }
     }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EvaluatedShape } from '../src/geometry/contours.ts';
-import { animatedSvg, serializePath, svgFrame } from '../src/geometry/svg.ts';
+import { animatedSvg, serializePath, smoothPath, svgFrame } from '../src/geometry/svg.ts';
 
 const outer = [{x:0,y:0},{x:20,y:0},{x:20,y:20},{x:0,y:20}];
 const hole = [{x:5,y:5},{x:15,y:5},{x:15,y:15},{x:5,y:15}];
@@ -95,4 +95,24 @@ test('untrusted IDs are encoded injectively and paint cannot inject markup or re
     assert.throws(() => animation([[shape],[{...shape,fill}]]),/solid/);
   }
   assert.throws(() => svgFrame([{...shape,id:''}],520,240),/nonempty/);
+});
+
+test('smoothPath keeps fixed M/C/Z topology, passes through samples, and keeps rest corners sharp', () => {
+  const circle = Array.from({length:12},(_,index) => ({x:Math.cos(index*Math.PI/6)*10,y:Math.sin(index*Math.PI/6)*10}));
+  const d = smoothPath([circle]);
+  assert.equal(d.replace(/[^MCZ]/g,''),'M'+'C'.repeat(12)+'Z');
+  const numbers = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  for (let index = 0; index < 12; index++) {
+    const end = circle[(index+1)%12]!, at = 2+index*6+4;
+    assert.ok(Math.abs(numbers[at]!-end.x) < 1e-6 && Math.abs(numbers[at+1]!-end.y) < 1e-6,'Curve ends on each sample');
+  }
+  assert.notEqual(numbers[3],circle[0]!.y,'Gentle bends get real handles');
+  // Square corners stay sharp even after a deformation that would otherwise round them.
+  const bent = outer.map(point => ({x:point.x+point.y*0.3,y:point.y}));
+  const square = smoothPath([bent],[outer]).match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  for (let index = 0; index < 4; index++) {
+    const p = bent[index]!, q = bent[(index+1)%4]!, at = 2+index*6;
+    assert.deepEqual(square.slice(at,at+6),[p.x,p.y,q.x,q.y,q.x,q.y].map(value => Number(value.toFixed(6))));
+  }
+  assert.throws(() => smoothPath([outer],[hole.slice(0,3)]),/match/);
 });

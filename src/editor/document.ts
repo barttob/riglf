@@ -5,7 +5,7 @@ import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../a
 import { IDENTITY, inverse, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import type { Point } from '../math/affine.ts';
-import type { ProjectDocument, ProjectFile } from '../project/types.ts';
+import type { ProjectArtboard, ProjectDocument } from '../project/types.ts';
 import {
   EMPTY_RIG, createRigBone, deleteRigBone, editRigBone, renameRigBone, reparentRigBone,
   evaluateRig, resetRigPose, rigLocal, setRigLength, setRigLocal,
@@ -13,8 +13,8 @@ import {
 import type { BoneEdit, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.ts';
 import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
-import { createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
-import type { WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
+import { automaticWeightedBinding, createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
+import type { AutomaticWeightSettings, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
 import { applyWeightStroke, setWeightedVertexWeight } from '../rig/weight-edit.ts';
 import type { WeightBrush, WeightVertex } from '../rig/weight-edit.ts';
 import type { GroupNode, PathNode, SceneNode, SvgScene } from '../scene/types.ts';
@@ -62,6 +62,12 @@ interface WeightGesture {
   readonly before: Snapshot;
   readonly nodeId: string;
   readonly boneId: string;
+}
+interface ClipGesture {
+  readonly kind: 'clip';
+  readonly label: string;
+  readonly before: Snapshot;
+  readonly clipId: string;
 }
 
 const HISTORY_LIMIT = 100;
@@ -120,6 +126,12 @@ function validateTransform(matrix: Affine): void {
 
 function sameWeightedBinding(a: WeightedBinding, b: WeightedBinding): boolean {
   return a.spacing === b.spacing
+    && (a.automatic === b.automatic || (!!a.automatic && !!b.automatic
+      && a.automatic.preset === b.automatic.preset && a.automatic.bones.length === b.automatic.bones.length
+      && a.automatic.bones.every((bone, index) => {
+        const other = b.automatic!.bones[index]!;
+        return bone.boneId === other.boneId && bone.range === other.range && bone.softness === other.softness;
+      })))
     && a.boneIds.length === b.boneIds.length
     && a.boneIds.every((id, index) => id === b.boneIds[index])
     && a.inverseBinds.every((matrix, index) => sameTransform(matrix, b.inverseBinds[index]!))
@@ -164,7 +176,7 @@ export class ArtworkDocument {
   private nextId = 1;
   private readonly past: HistoryEntry[] = [];
   private readonly future: HistoryEntry[] = [];
-  private gesture: Gesture | BoneGesture | WeightGesture | null = null;
+  private gesture: Gesture | BoneGesture | WeightGesture | ClipGesture | null = null;
   private commitValidator: ((state: ProjectDocument) => void) | null = null;
 
   constructor(scene: SvgScene) {
@@ -179,7 +191,7 @@ export class ArtworkDocument {
   }
 
   /** Restore validated authoring data directly, without replaying commands or importing source SVG. */
-  static fromProject(project: ProjectFile): ArtworkDocument {
+  static fromProject(project: ProjectArtboard): ArtworkDocument {
     const { document: state, editor } = project;
     const document = new ArtworkDocument(state.scene);
     document.currentRig = Object.freeze({
@@ -240,6 +252,7 @@ export class ArtworkDocument {
   get clips(): readonly AnimationClip[] { return this.currentClips; }
   get animating(): boolean { return this.animationActive; }
   get nodes(): ReadonlyMap<string, SceneNode> { return this.nodeIndex; }
+  get hasActiveGesture(): boolean { return this.gesture !== null; }
   get canUndo(): boolean { return this.past.length > 0; }
   get canRedo(): boolean { return this.future.length > 0; }
   get undoLabel(): string | null { return this.past.at(-1)?.label ?? null; }
@@ -275,6 +288,19 @@ export class ArtworkDocument {
     this.requireIdle();
     this.animationActive = active;
     if (active) this.currentMode = 'pose';
+  }
+
+  /** Resize the canvas extent only: root placement, artwork, samples and rig stay untouched. */
+  resizeArtboard(width: number, height: number): boolean {
+    this.requireIdle();
+    if (![width, height].every(value => Number.isFinite(value) && value > 0 && value <= 1e9)) {
+      throw new Error('Artboard dimensions must be positive and at most 1000000000');
+    }
+    if (this.scene.width === width && this.scene.height === height) return false;
+    const before = this.snapshot();
+    this.install({ ...this.scene, width, height, viewBox: { ...this.scene.viewBox, width, height } });
+    this.record('Resize artboard', before);
+    return true;
   }
 
   createClip(name: string): boolean {
@@ -390,6 +416,42 @@ export class ArtworkDocument {
     return this.replaceClip('Delete keys', { ...clip, tracks });
   }
 
+  /** Clip previews share the document transaction boundary, never the transient rig Pose. */
+  beginClipGesture(clipId: string, label: string): void {
+    this.requireIdle();
+    this.requireAnimating();
+    this.clip(clipId);
+    this.gesture = { kind: 'clip', label, before: this.snapshot(), clipId };
+  }
+
+  previewClip(clip: AnimationClip): void {
+    const gesture = this.gesture;
+    if (!gesture || gesture.kind !== 'clip' || gesture.clipId !== clip.id) throw new Error('No matching clip gesture is active');
+    const original = gesture.before.clips.find(candidate => candidate.id === clip.id)!;
+    if (clip.duration !== original.duration || clip.name !== original.name) throw new Error('Key gestures cannot change clip settings');
+    for (const track of clip.tracks) {
+      const before = original.tracks.find(candidate => candidate.target === track.target && candidate.id === track.id && candidate.property === track.property);
+      if (!before || before.keys.length !== track.keys.length || track.keys.some((key, index) => {
+        const old = before.keys[index]!;
+        return old.time !== key.time || old.value !== key.value || !sameEasing(old.easing, key.easing);
+      })) this.requireKeyTarget(track.target, track.id, track.property);
+    }
+    for (const track of original.tracks) {
+      if (!clip.tracks.some(candidate => candidate.target === track.target && candidate.id === track.id && candidate.property === track.property)) {
+        this.requireKeyTarget(track.target, track.id, track.property);
+      }
+    }
+    compileAnimation({ artboardId: this.scene.root.id, defaults: animationDefaults(this.scene, this.rig), clips: [clip] });
+    this.currentClips = sameClip(original, clip) ? gesture.before.clips
+      : Object.freeze(gesture.before.clips.map(candidate => candidate.id === clip.id ? freezeClip(clip) : candidate));
+  }
+
+  setClipKeys(clip: AnimationClip, label = 'Set animation keys'): boolean {
+    this.beginClipGesture(clip.id, label);
+    try { this.previewClip(clip); return this.commitGesture(); }
+    catch (error) { this.cancelGesture(); throw error; }
+  }
+
   createBone(parentId: string | null, start: Point, end: Point): boolean {
     this.requireIdle();
     this.requireSetup();
@@ -503,7 +565,9 @@ export class ArtworkDocument {
   bindWeighted(spacing: number): boolean {
     this.requireIdle();
     this.requireSetup();
-    if (!Number.isFinite(spacing) || spacing <= 0) throw new Error('Sample spacing must be positive and finite');
+    if (!Number.isFinite(spacing) || spacing < MIN_WEIGHTED_SPACING || spacing > MAX_WEIGHTED_SPACING) {
+      throw new Error(`Sample spacing must be between ${MIN_WEIGHTED_SPACING} and ${MAX_WEIGHTED_SPACING}`);
+    }
     const paths = this.selectedPaths();
     if (!paths.length) return false;
     if (!this.rig.bones.length) throw new Error('Create a bone before binding artwork');
@@ -526,6 +590,37 @@ export class ArtworkDocument {
       }
     }
     return this.replace('Bind with automatic weights', replacements, this.selected, bindings ?? this.bindings, weighted ?? this.weightedBindings);
+  }
+
+  /** Produce a view-only candidate; existing binding topology and manual weights remain intact. */
+  automaticWeightSource(nodeId: string, spacing = 4): WeightedBinding {
+    this.requireIdle();
+    this.requireSetup();
+    const node = this.node(nodeId);
+    this.requireEditable([node], false);
+    if (node.kind !== 'path') throw new Error('Automatic weighting requires a path');
+    if (this.ancestorFlag(nodeId, ancestor => ancestor.clipPath !== null)) throw new Error('Cannot deform clipped artwork');
+    const existing = this.weightedBindings.get(nodeId);
+    if (existing) return existing;
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
+    return createWeightedBinding(node, evaluation.world(nodeId), this.rig, spacing);
+  }
+
+  applyAutomaticWeights(nodeId: string, settings: AutomaticWeightSettings, spacing = 4): boolean {
+    const source = this.automaticWeightSource(nodeId, spacing);
+    const candidate = automaticWeightedBinding(source, this.rig, settings);
+    const existing = this.weightedBindings.get(nodeId);
+    if (existing && sameWeightedBinding(existing, candidate)) return false;
+    const weighted = new Map(this.weightedBindings);
+    weighted.set(nodeId, candidate);
+    const bindings = new Map(this.bindings);
+    const replacements = new Map<string, readonly SceneNode[]>();
+    if (bindings.delete(nodeId)) {
+      const node = this.node(nodeId);
+      const transform = evaluateRigid(this.scene, this.rig, this.bindings, 'setup').local(nodeId);
+      if (!sameTransform(transform, node.transform)) replacements.set(nodeId, [{ ...node, transform }]);
+    }
+    return this.replace('Apply automatic weights', replacements, this.selected, bindings, weighted);
   }
 
   unbindWeighted(): boolean {

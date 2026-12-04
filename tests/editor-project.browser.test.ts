@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import type { Page } from 'playwright';
 import { startEditorServer } from '../scripts/editor.ts';
-import type { ProjectFile } from '../src/project/types.ts';
+import type { ProjectArtboard, ProjectFile } from '../src/project/types.ts';
 
 async function field(page: Page, id: string, value: string): Promise<void> {
   await page.locator('#' + id).fill(value); await page.locator('#' + id).press('Tab');
@@ -34,6 +34,15 @@ async function download(page: Page, path: string): Promise<ProjectFile> {
   assert.match(result.suggestedFilename(), /\.riglf\.json$/);
   await result.saveAs(path);
   return JSON.parse(await readFile(path, 'utf8')) as ProjectFile;
+}
+
+function active(project: ProjectFile): ProjectArtboard {
+  const board = project.artboards.find(board => board.id === project.activeArtboardId);
+  assert.ok(board);
+  return board;
+}
+function changeActive(project: ProjectFile, change: (board: ProjectArtboard) => ProjectArtboard): ProjectFile {
+  return { ...project, artboards: project.artboards.map(board => board.id === project.activeArtboardId ? change(board) : board) };
 }
 
 test('download and reopen the authored weighted arm without pose, key, weight, view or ID drift', { timeout: 30000 }, async () => {
@@ -81,14 +90,14 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     const visible = await artwork(page),camera = await page.locator('#stage-camera').getAttribute('transform');
     const path = join(directory, 'arm.riglf.json');
     const saved = await download(page, path);
-    assert.equal(saved.format, 'riglf-project'); assert.equal(saved.version, 1);
-    assert.equal(saved.source.originalSource, await readFile(fixture, 'utf8'));
-    assert.equal(saved.document.weightedBindings.length, 1); assert.equal(saved.document.bindings.length, 1);
-    const binding = saved.document.weightedBindings[0]!, palette = binding.boneIds.indexOf(child);
+    assert.equal(saved.format, 'riglf-project'); assert.equal(saved.version, 2);
+    assert.equal(active(saved).source.originalSource, await readFile(fixture, 'utf8'));
+    assert.equal(active(saved).document.weightedBindings.length, 1); assert.equal(active(saved).document.bindings.length, 1);
+    const binding = active(saved).document.weightedBindings[0]!, palette = binding.boneIds.indexOf(child);
     for (const part of binding.parts) for (const ring of part.contours) for (const vertex of ring) {
       assert.ok(Math.abs(vertex.influences.find(influence => influence.bone === palette)!.weight - 0.6) < 1e-10);
     }
-    assert.equal(saved.editor.timeline.seconds, 1); assert.equal(saved.editor.mode, 'animate');
+    assert.equal(active(saved).editor.timeline.seconds, 1); assert.equal(active(saved).editor.mode, 'animate');
     assert.notDeepEqual(visible, manualPose);
     await page.reload();
     const chooser = page.waitForEvent('filechooser');
@@ -103,8 +112,8 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     assert.equal(await page.locator('#timeline-play').textContent(), 'Play');
     assert.equal(await page.locator('#undo').isDisabled(), true);
     const savedAgain = await download(page, join(directory, 'again.riglf.json'));
-    assert.deepEqual(savedAgain.document, saved.document);
-    assert.deepEqual(savedAgain.editor, saved.editor);
+    assert.deepEqual(active(savedAgain).document, active(saved).document);
+    assert.deepEqual(active(savedAgain).editor, active(saved).editor);
     await mkdir('.proof', { recursive: true }); await page.screenshot({ path: '.proof/project-reopened.png' });
     await page.locator('#mode-pose').click();
     assert.deepEqual(await artwork(page), manualPose, 'Manual Pose was not overwritten by clip evaluation or loading');
@@ -114,13 +123,13 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     const retained = await artwork(page),retainedCamera = await page.locator('#stage-camera').getAttribute('transform');
     const corruptions = [
       { pattern: /version|newer|unsupported/i, change: (value: ProjectFile) => ({ ...value, version: 999 }) },
-      { pattern: /parent|cycle/i, change: (value: ProjectFile) => ({ ...value, document: { ...value.document,
-        rig: { ...value.document.rig, bones: value.document.rig.bones.map((bone, index) => index === 0 ? { ...bone, parentId: child } : bone) } } }) },
-      { pattern: /bone|target|reference/i, change: (value: ProjectFile) => ({ ...value, document: { ...value.document,
-        bindings: value.document.bindings.map(binding => ({ ...binding, boneId: 'missing-bone' })) } }) },
-      { pattern: /paint|fill|color/i, change: (value: ProjectFile) => ({ ...value, document: { ...value.document,
-        scene: { ...value.document.scene, root: { ...value.document.scene.root,
-          paint: { ...value.document.scene.root.paint, fill: 'url(https://evil.example/paint)' } } } } }) },
+      { pattern: /parent|cycle/i, change: (value: ProjectFile) => changeActive(value, board => ({ ...board, document: { ...board.document,
+        rig: { ...board.document.rig, bones: board.document.rig.bones.map((bone, index) => index === 0 ? { ...bone, parentId: child } : bone) } } })) },
+      { pattern: /bone|target|reference/i, change: (value: ProjectFile) => changeActive(value, board => ({ ...board, document: { ...board.document,
+        bindings: board.document.bindings.map(binding => ({ ...binding, boneId: 'missing-bone' })) } })) },
+      { pattern: /paint|fill|color/i, change: (value: ProjectFile) => changeActive(value, board => ({ ...board, document: { ...board.document,
+        scene: { ...board.document.scene, root: { ...board.document.scene.root,
+          paint: { ...board.document.scene.root.paint, fill: 'url(https://evil.example/paint)' } } } } })) },
     ];
     for (const corruption of corruptions) {
       await page.locator('#project-file').setInputFiles({ name: 'broken.riglf.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(corruption.change(saved))) });
@@ -130,8 +139,8 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
       assert.equal(await page.locator('#stage-camera').getAttribute('transform'), retainedCamera);
       await page.locator('#close-project-error').click();
     }
-    const untrustedSource = { ...saved, source: { ...saved.source,
-      originalSource: '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__projectSourceExecuted=true</script><image href="https://evil.example/source"/></svg>' } };
+    const untrustedSource = changeActive(saved, board => ({ ...board, source: { ...board.source,
+      originalSource: '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__projectSourceExecuted=true</script><image href="https://evil.example/source"/></svg>' } }));
     await page.locator('#project-file').setInputFiles({ name: 'opaque-source.riglf.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(untrustedSource)) });
     await page.locator('#status').filter({ hasText: 'Project restored' }).waitFor();
     assert.deepEqual(await artwork(page), visible, 'Source XML is preserved as text, not reimported or mounted');

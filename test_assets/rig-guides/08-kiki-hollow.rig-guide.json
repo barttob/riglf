@@ -1,0 +1,130 @@
+{
+  "character": "08-kiki-hollow",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        240,
+        352
+      ],
+      "end": [
+        240,
+        302
+      ],
+      "target": null
+    },
+    {
+      "name": "ring-left",
+      "parent": "root",
+      "start": [
+        240,
+        302
+      ],
+      "end": [
+        165,
+        245
+      ],
+      "target": null
+    },
+    {
+      "name": "ring-top-left",
+      "parent": "ring-left",
+      "start": [
+        165,
+        245
+      ],
+      "end": [
+        215,
+        151
+      ],
+      "target": null
+    },
+    {
+      "name": "ring-right",
+      "parent": "root",
+      "start": [
+        240,
+        302
+      ],
+      "end": [
+        316,
+        245
+      ],
+      "target": null
+    },
+    {
+      "name": "ring-top-right",
+      "parent": "ring-right",
+      "start": [
+        316,
+        245
+      ],
+      "end": [
+        267,
+        151
+      ],
+      "target": null
+    },
+    {
+      "name": "left-arm",
+      "parent": "ring-left",
+      "start": [
+        151,
+        251
+      ],
+      "end": [
+        106,
+        297
+      ],
+      "target": null
+    },
+    {
+      "name": "right-arm",
+      "parent": "ring-right",
+      "start": [
+        328,
+        251
+      ],
+      "end": [
+        373,
+        296
+      ],
+      "target": null
+    },
+    {
+      "name": "left-leg",
+      "parent": "root",
+      "start": [
+        202,
+        352
+      ],
+      "end": [
+        193,
+        457
+      ],
+      "target": null
+    },
+    {
+      "name": "right-leg",
+      "parent": "root",
+      "start": [
+        278,
+        352
+      ],
+      "end": [
+        287,
+        457
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

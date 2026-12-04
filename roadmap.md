@@ -6,6 +6,8 @@ To start, prompt **“Implement roadmap step 01 only.”** After each step, stop
 
 **Steps 01–13 implemented:** numerical/deformation proofs, safe SVG import, artwork/history, skeleton authoring, rigid attachments, automatic weighted contour binding, manual weight correction, clip evaluation, timeline authoring, editable project download/open, and local autosave/recovery are available. See `README.md` for commands, geometry limits, and contracts. Step 14 and later remain unimplemented; runtime compilation and production exports are not wired into the editor.
 
+**Editor upgrades before step 14:** vertical numeric scrubbing, connected-child stretching in Setup/Pose, spatial keyframe editing with visual easing, and direct Animate stage manipulation with explicit recording/opt-in Auto-key; followed by multi-artboard management and automatic-weight candidates with per-bone range/softness. Multi-artboard projects use editable format v2 with strict v1 migration. These editor passes do not advance runtime/export scope.
+
 ## Gate A — Prove deformation and bake compatibility
 
 | Step | Scope | Exit check |

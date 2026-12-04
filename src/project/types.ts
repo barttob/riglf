@@ -5,7 +5,7 @@ import type { WeightedBinding } from '../rig/weighted.ts';
 import type { SvgScene } from '../scene/types.ts';
 
 export const PROJECT_FORMAT = 'riglf-project';
-export const PROJECT_VERSION = 1;
+export const PROJECT_VERSION = 2;
 
 /** Allocator reservations survive save/open, including IDs removed on undo branches. */
 export interface ProjectIds {
@@ -40,12 +40,20 @@ export interface ProjectEditor {
   readonly camera: { readonly x: number; readonly y: number; readonly zoom: number };
   readonly timeline: ProjectTimeline;
 }
-/** Editable authoring format, deliberately distinct from future playback assets. */
-export interface ProjectFile {
-  readonly format: typeof PROJECT_FORMAT;
-  readonly version: typeof PROJECT_VERSION;
+/** One independent artboard and its paused editor context. */
+export interface ProjectArtboard {
+  readonly id: string;
   readonly name: string;
   readonly source: { readonly filename: string; readonly originalSource: string };
   readonly document: ProjectDocument;
   readonly editor: ProjectEditor;
+}
+/** Editable multi-artboard authoring format, distinct from playback assets. */
+export interface ProjectFile {
+  readonly format: typeof PROJECT_FORMAT;
+  readonly version: typeof PROJECT_VERSION;
+  readonly name: string;
+  readonly activeArtboardId: string;
+  readonly nextArtboard: number;
+  readonly artboards: readonly ProjectArtboard[];
 }

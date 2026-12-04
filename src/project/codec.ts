@@ -14,14 +14,14 @@ import { evaluateWeighted } from '../rig/weighted.ts';
 import type { WeightedBinding, WeightedPart } from '../rig/weighted.ts';
 import type { GroupNode, PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION } from './types.ts';
-import type { ProjectEditor, ProjectFile } from './types.ts';
+import type { ProjectArtboard, ProjectEditor, ProjectFile } from './types.ts';
 
 export const MAX_PROJECT_BYTES = 32 * 1024 * 1024;
 export const MAX_PROJECT_CHARACTERS = 16 * 1024 * 1024;
-/** Cumulative document budgets, except where explicitly named per binding. */
+/** Cumulative project budgets across all artboards, except explicitly per-binding limits. */
 export const PROJECT_LIMITS = Object.freeze({
   depth: 96, values: 1_000_000, stringCharacters: 4_000_000, originalSource: 2_000_000,
-  text: 65_536, id: 256, nodes: 10_000, commands: 100_000, bones: 256,
+  text: 65_536, id: 256, artboards: 256, nodes: 10_000, commands: 100_000, bones: 256,
   clips: 256, tracks: 8192, keys: 100_000, bindings: 10_000,
   samples: 16_384, samplesPerBinding: 1024, ringsPerBinding: 64,
   topologyWork: 8_388_608, reservations: 50_000, coordinate: 1_000_000_000,
@@ -217,23 +217,33 @@ function paint(value: unknown, path: string): PaintStyle {
     strokeWidth: num(p.strokeWidth, `${path}.strokeWidth`, 0, PROJECT_LIMITS.coordinate), lineCap: choice(p.lineCap, `${path}.lineCap`, ['butt','round','square']), lineJoin: choice(p.lineJoin, `${path}.lineJoin`, ['miter','round','bevel']),
     miterLimit: num(p.miterLimit, `${path}.miterLimit`, 1, PROJECT_LIMITS.coordinate), dashArray, dashOffset: coordinate(p.dashOffset, `${path}.dashOffset`) };
 }
+class Budget {
+  readonly totals = { nodes: 0, commands: 0, bones: 0, clips: 0, tracks: 0, keys: 0, bindings: 0, samples: 0, topologyWork: 0, reservations: 0, originalSource: 0 };
+  add(key: keyof Budget['totals'], amount: number, path: string, label: string): void {
+    this.totals[key] += amount;
+    if (this.totals[key] > PROJECT_LIMITS[key]) fail(path, `Cumulative ${label} budget exceeded`);
+  }
+}
+function counter(next: number, ids: Iterable<string>, prefix: string, path: string): void {
+  for (const current of ids) {
+    const suffix = current.startsWith(prefix) ? current.slice(prefix.length) : '';
+    if (/^\d+$/.test(suffix) && (!Number.isSafeInteger(Number(suffix)) || Number(suffix) >= next)) fail(path, `Counter must exceed reserved ${current} so IDs are never reused`);
+  }
+}
 class Reader {
+  readonly budget: Budget;
+  readonly legacy: boolean;
+  constructor(budget: Budget, legacy = false) { this.budget = budget; this.legacy = legacy; }
   nodes = new Map<string, SceneNode>();
   allNodeIds = new Set<string>();
   clippedNodes = new Set<string>();
   clipPaths = new Set<string>();
   bones = new Set<string>();
   clipIds = new Set<string>();
-  commands = 0;
-  tracks = 0;
-  keys = 0;
-  samples = 0;
-  topologyWork = 0;
   bound = new Set<string>();
   commandsAt(value: unknown, path: string): PathCommand[] {
     const values = array(value, path, PROJECT_LIMITS.commands);
-    this.commands += values.length;
-    if (this.commands > PROJECT_LIMITS.commands) fail(path, 'Cumulative path command budget exceeded');
+    this.budget.add('commands', values.length, path, 'path command');
     let started = false;
     return values.map((value, i): PathCommand => {
       const at = `${path}[${i}]`, obj = record(value, at);
@@ -252,7 +262,7 @@ class Reader {
     });
   }
   node(value: unknown, path: string, inheritedClip = false): SceneNode {
-    if (this.nodes.size >= PROJECT_LIMITS.nodes) fail(path, 'Cumulative scene node budget exceeded');
+    this.budget.add('nodes', 1, path, 'scene node');
     const obj = record(value, path), kind = choice(obj.kind, `${path}.kind`, ['group','path']);
     fields(obj, path, ['id','sourceId','name','transform','opacity','visible','locked','paint','clipPath','kind', ...(kind === 'group' ? ['children'] : ['sourceKind','commands'])]);
     const nodeId = unique(id(obj.id, `${path}.id`), this.allNodeIds, `${path}.id`);
@@ -272,9 +282,11 @@ class Reader {
     const view = fields(obj.viewBox, `${path}.viewBox`, ['minX','minY','width','height']);
     const clipPaths = array(obj.clipPaths, `${path}.clipPaths`, PROJECT_LIMITS.nodes).map((value, i) => {
       const at = `${path}.clipPaths[${i}]`, c = fields(value, at, ['id','sourceId','units','display','transform','shapes']);
+      this.budget.add('nodes', 1, at, 'scene node');
       const clipId = unique(id(c.id, `${at}.id`), this.allNodeIds, `${at}.id`); this.clipPaths.add(clipId);
       return { id: clipId, sourceId: text(c.sourceId, `${at}.sourceId`), units: choice(c.units, `${at}.units`, ['userSpaceOnUse','objectBoundingBox']), display: bool(c.display, `${at}.display`), transform: matrix(c.transform, `${at}.transform`), shapes: array(c.shapes, `${at}.shapes`, PROJECT_LIMITS.nodes).map((value, j) => {
         const loc = `${at}.shapes[${j}]`, s = fields(value, loc, ['transform','commands','clipRule','visible']);
+        this.budget.add('nodes', 1, loc, 'scene node');
         return { transform: matrix(s.transform, `${loc}.transform`), commands: this.commandsAt(s.commands, `${loc}.commands`), clipRule: choice(s.clipRule, `${loc}.clipRule`, ['nonzero','evenodd']), visible: bool(s.visible, `${loc}.visible`) };
       }) };
     });
@@ -286,7 +298,9 @@ class Reader {
   }
   rig(value: unknown, path: string): RigState {
     const obj = fields(value, path, ['bones','pose']);
-    const bones = array(obj.bones, `${path}.bones`, PROJECT_LIMITS.bones).map((value, i) => {
+    const values = array(obj.bones, `${path}.bones`, PROJECT_LIMITS.bones);
+    this.budget.add('bones', values.length, `${path}.bones`, 'bone');
+    const bones = values.map((value, i) => {
       const at = `${path}.bones[${i}]`, b = fields(value, at, ['id','name','parentId','length','restLocal']);
       return { id: unique(id(b.id, `${at}.id`), this.bones, `${at}.id`), name: nonempty(b.name, `${at}.name`), parentId: nullableId(b.parentId, `${at}.parentId`), length: positive(b.length, `${at}.length`, PROJECT_LIMITS.coordinate), restLocal: matrix(b.restLocal, `${at}.restLocal`) };
     });
@@ -320,19 +334,35 @@ class Reader {
     this.bound.add(nodeId); return nodeId;
   }
   rigid(value: unknown, path: string, scene: SvgScene): RigidBinding[] {
-    return array(value, path, PROJECT_LIMITS.bindings).map((value, i) => {
+    const values = array(value, path, PROJECT_LIMITS.bindings);
+    this.budget.add('bindings', values.length, path, 'binding');
+    return values.map((value, i) => {
       const at = `${path}[${i}]`, b = fields(value, at, ['nodeId','boneId','inverseBind','bindWorld']);
       return { nodeId: this.boundNode(b.nodeId, `${at}.nodeId`, scene, false), boneId: reference(id(b.boneId, `${at}.boneId`), this.bones, `${at}.boneId`), inverseBind: matrix(b.inverseBind, `${at}.inverseBind`), bindWorld: matrix(b.bindWorld, `${at}.bindWorld`) };
     });
   }
   weighted(value: unknown, path: string, scene: SvgScene, rig: RigState): WeightedBinding[] {
-    return array(value, path, PROJECT_LIMITS.bindings).map((value, i) => {
-      const at = `${path}[${i}]`, b = fields(value, at, ['nodeId','spacing','boneIds','inverseBinds','parts','warnings']);
+    const values = array(value, path, PROJECT_LIMITS.bindings);
+    this.budget.add('bindings', values.length, path, 'binding');
+    return values.map((value, i) => {
+      const at = `${path}[${i}]`, b = fields(value, at, ['nodeId','spacing','boneIds','inverseBinds','parts','warnings'], this.legacy ? [] : ['automatic']);
       const nodeId = this.boundNode(b.nodeId, `${at}.nodeId`, scene, true), palette = new Set<string>();
       const boneIds = array(b.boneIds, `${at}.boneIds`, PROJECT_LIMITS.bones).map((v, j) => unique(reference(id(v, `${at}.boneIds[${j}]`), this.bones, `${at}.boneIds[${j}]`), palette, `${at}.boneIds[${j}]`));
       if (!boneIds.length) fail(`${at}.boneIds`, 'Weighted palette must not be empty');
       const inverseBinds = array(b.inverseBinds, `${at}.inverseBinds`, PROJECT_LIMITS.bones).map((v, j) => matrix(v, `${at}.inverseBinds[${j}]`));
       if (inverseBinds.length !== boneIds.length) fail(`${at}.inverseBinds`, 'Needs exactly one inverse bind per palette bone');
+      let automatic: WeightedBinding['automatic'];
+      if (Object.hasOwn(b, 'automatic')) {
+        const loc = `${at}.automatic`, config = fields(b.automatic, loc, ['preset','bones']), settings = new Set<string>();
+        automatic = {
+          preset: choice(config.preset, `${loc}.preset`, ['tight','balanced','smooth']),
+          bones: array(config.bones, `${loc}.bones`, PROJECT_LIMITS.bones).map((value, j) => {
+            const settingAt = `${loc}.bones[${j}]`, setting = fields(value, settingAt, ['boneId','range','softness']);
+            return { boneId: unique(reference(id(setting.boneId, `${settingAt}.boneId`), palette, `${settingAt}.boneId`), settings, `${settingAt}.boneId`),
+              range: positive(setting.range, `${settingAt}.range`, PROJECT_LIMITS.coordinate), softness: num(setting.softness, `${settingAt}.softness`, 0, 1) };
+          }),
+        };
+      }
       let samples = 0, rings = 0;
       const parts: WeightedPart[] = array(b.parts, `${at}.parts`, PROJECT_LIMITS.ringsPerBinding).map((value, j) => {
         const loc = `${at}.parts[${j}]`, p = fields(value, loc, ['fill','opacity','contours']);
@@ -341,9 +371,9 @@ class Reader {
           if (++rings > PROJECT_LIMITS.ringsPerBinding) fail(ringAt, 'Cumulative binding ring budget exceeded');
           const ring = array(value, ringAt, PROJECT_LIMITS.samplesPerBinding);
           if (ring.length < 3) fail(ringAt, 'A closed contour requires at least three samples without a duplicated endpoint');
-          samples += ring.length; this.samples += ring.length;
+          samples += ring.length;
           if (samples > PROJECT_LIMITS.samplesPerBinding) fail(ringAt, `Binding exceeds ${PROJECT_LIMITS.samplesPerBinding} samples`);
-          if (this.samples > PROJECT_LIMITS.samples) fail(ringAt, 'Cumulative contour sample budget exceeded');
+          this.budget.add('samples', ring.length, ringAt, 'contour sample');
           return ring.map((value, n): ContourSample => {
             const sampleAt = `${ringAt}[${n}]`, s = fields(value, sampleAt, ['point','influences']), point = fields(s.point, `${sampleAt}.point`, ['x','y']);
             const used = new Set<number>(); let sum = 0;
@@ -361,9 +391,8 @@ class Reader {
         return { fill: solid(p.fill, `${loc}.fill`), opacity: num(p.opacity, `${loc}.opacity`, 0, 1), contours };
       });
       if (!parts.length) fail(`${at}.parts`, 'Needs at least one filled part');
-      this.topologyWork += samples * samples;
-      if (this.topologyWork > PROJECT_LIMITS.topologyWork) fail(at, 'Cumulative quadratic topology work budget exceeded; reduce contour samples');
-      const result = { nodeId, spacing: num(b.spacing, `${at}.spacing`, 1, 128), boneIds, inverseBinds, parts, warnings: array(b.warnings, `${at}.warnings`, 1024).map((v, j) => text(v, `${at}.warnings[${j}]`)) };
+      this.budget.add('topologyWork', samples * samples, at, 'quadratic topology work');
+      const result: WeightedBinding = { nodeId, spacing: num(b.spacing, `${at}.spacing`, 1, 128), boneIds, inverseBinds, parts, warnings: array(b.warnings, `${at}.warnings`, 1024).map((v, j) => text(v, `${at}.warnings[${j}]`)), ...(automatic === undefined ? {} : { automatic }) };
       const setup = checked(`${at} (setup)`, () => evaluateWeighted(result, rig, 'setup'));
       checked(`${at}.parts`, () => assertDisjointParts(setup.parts));
       return result;
@@ -371,12 +400,14 @@ class Reader {
   }
   clips(value: unknown, path: string): AnimationClip[] {
     const names = new Set<string>();
-    return array(value, path, PROJECT_LIMITS.clips).map((value, i) => {
+    const values = array(value, path, PROJECT_LIMITS.clips);
+    this.budget.add('clips', values.length, path, 'animation clip');
+    return values.map((value, i) => {
       const at = `${path}[${i}]`, c = fields(value, at, ['id','name','duration','tracks']);
       const clipId = unique(id(c.id, `${at}.id`), this.clipIds, `${at}.id`), name = unique(nonempty(c.name, `${at}.name`), names, `${at}.name`), duration = positive(c.duration, `${at}.duration`), used = new Set<string>();
       const tracks = array(c.tracks, `${at}.tracks`, PROJECT_LIMITS.tracks).map((value, j): Track => {
         const loc = `${at}.tracks[${j}]`, t = fields(value, loc, ['target','id','property','keys']);
-        if (++this.tracks > PROJECT_LIMITS.tracks) fail(loc, 'Cumulative animation track budget exceeded');
+        this.budget.add('tracks', 1, loc, 'animation track');
         const target = choice(t.target, `${loc}.target`, ['bone','artwork']), targetId = id(t.id, `${loc}.id`);
         if (target === 'bone') reference(targetId, this.bones, `${loc}.id`);
         else if (!this.nodes.has(targetId)) fail(`${loc}.id`, `Unknown artwork target ${targetId}`);
@@ -385,7 +416,7 @@ class Reader {
         let previous = -1;
         const keys = array(t.keys, `${loc}.keys`, PROJECT_LIMITS.keys).map((value, k): Keyframe => {
           const keyAt = `${loc}.keys[${k}]`, key = fields(value, keyAt, ['time','value'], ['easing']);
-          if (++this.keys > PROJECT_LIMITS.keys) fail(keyAt, 'Cumulative animation key budget exceeded');
+          this.budget.add('keys', 1, keyAt, 'animation key');
           const time = num(key.time, `${keyAt}.time`, 0, duration), v = num(key.value, `${keyAt}.value`, property === 'opacity' ? 0 : -Infinity, property === 'opacity' ? 1 : Infinity);
           if (time <= previous) fail(`${keyAt}.time`, 'Key times must increase strictly');
           previous = time;
@@ -436,47 +467,58 @@ class Reader {
       timeline: { clipId, seconds, fps: positive(timeline.fps, `${path}.timeline.fps`), speed: positive(timeline.speed, `${path}.timeline.speed`), loop: bool(timeline.loop, `${path}.timeline.loop`) } };
   }
 }
-function reconstruct(value: unknown): ProjectFile {
-  inspect(value);
-  const header = record(value, '$');
-  if (header.format !== PROJECT_FORMAT) fail('$.format', `Expected "${PROJECT_FORMAT}"; choose a Riglf project JSON file`);
-  if (header.version !== PROJECT_VERSION) {
-    if (typeof header.version !== 'number' || !Number.isSafeInteger(header.version) || header.version < 1) fail('$.version', 'Unsupported or missing project version; only version 1 is supported and no older-version migrator is available');
-    fail('$.version', `Unsupported project version ${header.version}; this editor supports version 1 only. Open it with a compatible editor`);
-  }
-  // Initial released schema. Add future versions here only with an explicit validated migrator.
-  const root = fields(value, '$', ['format','version','name','source','document','editor']);
-  const source = fields(root.source, '$.source', ['filename','originalSource']);
-  const doc = fields(root.document, '$.document', ['scene','rig','bindings','weightedBindings','clips','ids']);
-  const reader = new Reader(), scene = reader.scene(doc.scene, '$.document.scene'), rig = reader.rig(doc.rig, '$.document.rig');
-  const bindings = reader.rigid(doc.bindings, '$.document.bindings', scene), weightedBindings = reader.weighted(doc.weightedBindings, '$.document.weightedBindings', scene, rig);
-  if (bindings.length + weightedBindings.length > PROJECT_LIMITS.bindings) fail('$.document.bindings', 'Cumulative binding budget exceeded');
-  for (const mode of ['setup','pose'] as const) checked(`$.document.bindings (${mode})`, () => {
+function readArtboard(root: Record<string, unknown>, path: string, budget: Budget, boardId: string, name: string, legacy = false): ProjectArtboard {
+  const source = fields(root.source, `${path}.source`, ['filename','originalSource']);
+  const originalSource = text(source.originalSource, `${path}.source.originalSource`, PROJECT_LIMITS.originalSource);
+  budget.add('originalSource', originalSource.length, `${path}.source.originalSource`, 'original source character');
+  const at = `${path}.document`, doc = fields(root.document, at, ['scene','rig','bindings','weightedBindings','clips','ids']);
+  const reader = new Reader(budget, legacy), scene = reader.scene(doc.scene, `${at}.scene`), rig = reader.rig(doc.rig, `${at}.rig`);
+  const bindings = reader.rigid(doc.bindings, `${at}.bindings`, scene), weightedBindings = reader.weighted(doc.weightedBindings, `${at}.weightedBindings`, scene, rig);
+  for (const mode of ['setup','pose'] as const) checked(`${at}.bindings (${mode})`, () => {
     const result = evaluateRigid(scene, rig, new Map(bindings.map(b => [b.nodeId, b])), mode);
     for (const nodeId of reader.nodes.keys()) { result.local(nodeId); result.world(nodeId); }
   });
-  const clips = reader.clips(doc.clips, '$.document.clips');
-  if (clips.length) checked('$.document.clips', () => compileAnimation({ artboardId: scene.root.id, defaults: animationDefaults(scene, rig), clips }));
-  const allocator = fields(doc.ids, '$.document.ids', ['nextNode','nextBone','nextClip','usedNodeIds']), reservations = new Set<string>();
-  const usedNodeIds = array(allocator.usedNodeIds, '$.document.ids.usedNodeIds', PROJECT_LIMITS.reservations).map((v, i) => unique(id(v, `$.document.ids.usedNodeIds[${i}]`), reservations, `$.document.ids.usedNodeIds[${i}]`));
-  for (const sceneId of reader.allNodeIds) if (!reservations.has(sceneId)) fail('$.document.ids.usedNodeIds', `Missing reservation for live scene/clip definition ID ${sceneId}`);
-  const nextNode = integer(allocator.nextNode, '$.document.ids.nextNode', 1), nextBone = integer(allocator.nextBone, '$.document.ids.nextBone', 1), nextClip = integer(allocator.nextClip, '$.document.ids.nextClip', 1);
-  const counter = (next: number, ids: Iterable<string>, prefix: string, path: string): void => {
-    for (const current of ids) {
-      const suffix = current.startsWith(prefix) ? current.slice(prefix.length) : '';
-      if (/^\d+$/.test(suffix) && (!Number.isSafeInteger(Number(suffix)) || Number(suffix) >= next)) fail(path, `Counter must exceed reserved ${current} so IDs are never reused`);
-    }
-  };
-  counter(nextNode, reservations, 'edit-', '$.document.ids.nextNode'); counter(nextBone, reader.bones, 'bone-', '$.document.ids.nextBone'); counter(nextClip, reader.clipIds, 'clip-', '$.document.ids.nextClip');
-  const result: ProjectFile = { format: PROJECT_FORMAT, version: PROJECT_VERSION, name: nonempty(root.name, '$.name'), source: { filename: text(source.filename, '$.source.filename'), originalSource: text(source.originalSource, '$.source.originalSource', PROJECT_LIMITS.originalSource) }, document: { scene, rig, bindings, weightedBindings, clips, ids: { nextNode, nextBone, nextClip, usedNodeIds } }, editor: reader.editor(root.editor, '$.editor', clips) };
-  return freeze(result);
+  const clips = reader.clips(doc.clips, `${at}.clips`);
+  if (clips.length) checked(`${at}.clips`, () => compileAnimation({ artboardId: scene.root.id, defaults: animationDefaults(scene, rig), clips }));
+  const allocator = fields(doc.ids, `${at}.ids`, ['nextNode','nextBone','nextClip','usedNodeIds']), reservations = new Set<string>();
+  const values = array(allocator.usedNodeIds, `${at}.ids.usedNodeIds`, PROJECT_LIMITS.reservations);
+  budget.add('reservations', values.length, `${at}.ids.usedNodeIds`, 'ID reservation');
+  const usedNodeIds = values.map((v, i) => unique(id(v, `${at}.ids.usedNodeIds[${i}]`), reservations, `${at}.ids.usedNodeIds[${i}]`));
+  for (const sceneId of reader.allNodeIds) if (!reservations.has(sceneId)) fail(`${at}.ids.usedNodeIds`, `Missing reservation for live scene/clip definition ID ${sceneId}`);
+  const nextNode = integer(allocator.nextNode, `${at}.ids.nextNode`, 1), nextBone = integer(allocator.nextBone, `${at}.ids.nextBone`, 1), nextClip = integer(allocator.nextClip, `${at}.ids.nextClip`, 1);
+  counter(nextNode, reservations, 'edit-', `${at}.ids.nextNode`); counter(nextBone, reader.bones, 'bone-', `${at}.ids.nextBone`); counter(nextClip, reader.clipIds, 'clip-', `${at}.ids.nextClip`);
+  return { id: boardId, name, source: { filename: text(source.filename, `${path}.source.filename`), originalSource },
+    document: { scene, rig, bindings, weightedBindings, clips, ids: { nextNode, nextBone, nextClip, usedNodeIds } }, editor: reader.editor(root.editor, `${path}.editor`, clips) };
+}
+function reconstruct(value: unknown, allowLegacy = false): ProjectFile {
+  inspect(value);
+  const header = record(value, '$');
+  if (header.format !== PROJECT_FORMAT) fail('$.format', `Expected "${PROJECT_FORMAT}"; choose a Riglf project JSON file`);
+  const budget = new Budget();
+  if (allowLegacy && header.version === 1) {
+    // Validate the entire released v1 schema before constructing the canonical envelope.
+    const root = fields(value, '$', ['format','version','name','source','document','editor']);
+    const name = nonempty(root.name, '$.name'), board = readArtboard(root, '$', budget, 'artboard-1', name, true);
+    return freeze({ format: PROJECT_FORMAT, version: PROJECT_VERSION, name, activeArtboardId: board.id, nextArtboard: 2, artboards: [board] });
+  }
+  if (header.version !== PROJECT_VERSION) fail('$.version', `Unsupported or missing project version${typeof header.version === 'number' ? ` ${header.version}` : ''}; this editor writes version 2 and can open versions 1 and 2 only`);
+  const root = fields(value, '$', ['format','version','name','activeArtboardId','nextArtboard','artboards']), boardIds = new Set<string>();
+  const values = array(root.artboards, '$.artboards', PROJECT_LIMITS.artboards);
+  if (!values.length) fail('$.artboards', 'Needs at least one artboard');
+  const artboards = values.map((value, i) => {
+    const path = `$.artboards[${i}]`, board = fields(value, path, ['id','name','source','document','editor']);
+    return readArtboard(board, path, budget, unique(id(board.id, `${path}.id`), boardIds, `${path}.id`), nonempty(board.name, `${path}.name`));
+  });
+  const activeArtboardId = reference(id(root.activeArtboardId, '$.activeArtboardId'), boardIds, '$.activeArtboardId'), nextArtboard = integer(root.nextArtboard, '$.nextArtboard', 1);
+  counter(nextArtboard, boardIds, 'artboard-', '$.nextArtboard');
+  return freeze({ format: PROJECT_FORMAT, version: PROJECT_VERSION, name: nonempty(root.name, '$.name'), activeArtboardId, nextArtboard, artboards });
 }
 /** Parse bounded untrusted JSON. Original SVG and metadata remain opaque text, never DOM input. */
 export function decodeProject(source: string): ProjectFile {
   if (typeof source !== 'string') fail('$', 'Project source must be a string');
   sourceBounds(source);
   const value: unknown = checked('$ (JSON)', () => JSON.parse(source));
-  return reconstruct(value);
+  return reconstruct(value, true);
 }
 /** Validate and copy using exactly the decode contract; never mutate or repair authoring data. */
 export function encodeProject(project: ProjectFile): string {

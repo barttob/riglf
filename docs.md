@@ -58,6 +58,17 @@ Support resizable panels, zoom to fit, selection synchronization across the stag
 
 Separate editing gestures from playback interaction. Prevent hidden or locked items from receiving unintended edits.
 
+### Editor interaction upgrade
+
+Before runtime/export work, improve the existing authoring workflow:
+
+- Numeric fields support upward/downward pointer scrubbing as well as typing, with precision adjustment, cancellation, and one undo entry per gesture.
+- Connected child origins remain at parent tips while resizing in Setup or stretching in Pose. Pose stretching changes pose transforms, never rest lengths or inverse binds; intentionally offset children retain their local offsets.
+- Animate supports direct stage translation, rotation, scaling, and bone posing at the playhead. Explicit key recording and a visible opt-in Auto-key control keep animation edits separate from rest data.
+- The timeline uses spatial keyframes, a zoomable time ruler/playhead, frame snapping, multi-key dragging, and visual easing controls rather than requiring users to guess values.
+
+The next editor pass adds independent artboards (create, rename, duplicate, delete, resize, and switch) and enhanced automatic weighting (candidate comparison, per-bone influence range, and softness). Canvas resizing changes bounds without rescaling authored artwork, bones, or keys. Board operations share project undo/save/autosave; each board retains its own rig, bindings, clips, and editor context. Suggested automatic weights are heuristics, never guaranteed optimal.
+
 ## 5. SVG import and scene editing
 
 Preserve the original SVG source separately from the normalized editable scene. Normalize supported artwork into stable-ID scene nodes with ordered children and explicit transforms.
@@ -111,6 +122,8 @@ Implement:
 
 - Mesh generation with adjustable density and inspectable topology.
 - Automatic initial weights based on proximity to bone segments or another documented heuristic.
+- Per-bone influence range in artboard units and softness controlling the falloff toward the range boundary.
+- Tighter, balanced, and smoother automatic candidates previewed on fixed existing contour samples before applying; cancellation preserves manual corrections. Uncovered vertices retain a documented nearest-bone fallback to keep weights normalized.
 - Manual influence assignment and numeric weight editing.
 - Weight painting with adjustable radius and strength, plus smoothing.
 - Normalization after edits and a deterministic fallback for unweighted vertices.

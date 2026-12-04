@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import type { Page } from 'playwright';
+import { startEditorServer } from '../scripts/editor.ts';
+
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="10 20 200 150"><title>Artwork title</title><path id="shape" d="M20 30H90V80H20Z" fill="#f80"/></svg>';
+async function field(page: Page,id: string,value: string): Promise<void> {
+  await page.locator('#'+id).fill(value); await page.locator('#'+id).press('Tab');
+}
+async function save(page: Page): Promise<{text:string;project:any}> {
+  const waiting = page.waitForEvent('download'); await page.locator('#save-project').click();
+  const downloaded = await waiting,text = await readFile((await downloaded.path())!,'utf8');
+  return {text,project:JSON.parse(text)};
+}
+async function importArtwork(page: Page,name = 'Artwork.svg',buffer = svg): Promise<void> {
+  await page.locator('#svg-file').setInputFiles({name,mimeType:'image/svg+xml',buffer:Buffer.from(buffer)});
+  await page.locator('#status').filter({hasText:'Imported'}).waitFor();
+}
+
+test('empty startup boards support structural history, typed and scrubbed extent edits', {timeout:30000},async () => {
+  const server = await startEditorServer(),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1680,height:1100}});
+    page.setDefaultTimeout(4000); const errors: string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url);
+    await page.locator('#add-artboard').click();
+    assert.equal(await page.locator('#artboard-list option').count(),1);
+    assert.equal(await page.locator('#undo').isDisabled(),true);
+    assert.equal(await page.locator('#delete-artboard').isDisabled(),true);
+    await field(page,'artboard-name','Blank canvas');
+    await field(page,'artboard-width','640'); await field(page,'artboard-height','480');
+    await page.locator('#duplicate-artboard').click();
+    assert.equal(await page.locator('#artboard-list option').count(),2);
+    assert.equal(await page.locator('#artboard-name').inputValue(),'Blank canvas copy');
+    const height = page.locator('#artboard-height'),box = (await height.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2); await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2-24,{steps:6}); await page.mouse.up();
+    assert.equal(await height.inputValue(),'492');
+    await page.locator('#undo').click(); assert.equal(await height.inputValue(),'480','Scrub is one undo');
+    await page.locator('#delete-artboard').click(); assert.equal(await page.locator('#artboard-list option').count(),1);
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),1,'Undo duplicate follows delete undo');
+    await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
+    const saved = await save(page);
+    assert.equal(saved.project.version,2); assert.equal(saved.project.artboards.length,2);
+    assert.ok(saved.project.artboards.every((board:any) => board.document.scene.root.children.length === 0));
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('appended SVG boards retain artwork, rig, clips, view and selection across switch, resize, open and recovery',{timeout:30000},async () => {
+  const server = await startEditorServer(),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport:{width:1680,height:1100}});
+    page.setDefaultTimeout(4000); const errors: string[] = []; page.on('pageerror',error => errors.push(error.message));
+    await page.goto(server.url); await importArtwork(page);
+    assert.equal(await page.locator('#undo').isDisabled(),true,'First import is a baseline');
+    const first = await page.locator('#artboard-list').inputValue();
+    await page.locator('#new-root-bone').click();
+    const points = await page.locator('#stage-camera').evaluate(element => {
+      const matrix = (element as SVGGraphicsElement).getScreenCTM()!;
+      return [new DOMPoint(50,90),new DOMPoint(130,90)].map(point => {const p = point.matrixTransform(matrix);return {x:p.x,y:p.y};});
+    });
+    await page.mouse.move(points[0]!.x,points[0]!.y); await page.mouse.down();
+    await page.mouse.move(points[1]!.x,points[1]!.y,{steps:4}); await page.mouse.up();
+    await page.locator('#tool-select').click();
+    await page.locator('#hierarchy').getByRole('treeitem',{name:'shape',exact:true}).locator(':scope > .tree-row').click();
+    await page.locator('#bind-weighted').click();
+    await page.locator('#zoom-in').click();
+    const before = (await save(page)).project.artboards[0];
+    await field(page,'artboard-width','700'); await field(page,'artboard-height','240');
+    const resized = (await save(page)).project.artboards[0];
+    assert.equal(resized.document.scene.width,700); assert.equal(resized.document.scene.height,240);
+    assert.deepEqual(resized.document.scene.root,before.document.scene.root,'No viewBox normalization or artwork transform');
+    assert.deepEqual(resized.document.rig,before.document.rig); assert.deepEqual(resized.editor.camera,before.editor.camera);
+    assert.equal(before.document.weightedBindings.length,1);
+    assert.deepEqual(resized.document.weightedBindings,before.document.weightedBindings,'Canvas resize retains applied weights exactly');
+    await page.locator('#mode-animate').click(); await field(page,'timeline-clip-name','Board clip'); await page.locator('#timeline-create').click();
+    await field(page,'timeline-fps','30'); await field(page,'timeline-frame','15');
+    await importArtwork(page,'Second.svg','<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90"><path id="second" d="M5 5H30V30Z"/></svg>');
+    const second = await page.locator('#artboard-list').inputValue(); assert.notEqual(first,second);
+    assert.equal(await page.locator('#skeleton-tree [data-bone-id]').count(),0);
+    await page.locator('#artboard-list').selectOption(first);
+    assert.equal(await page.locator('#mode-animate').getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('#timeline-clip-name').inputValue(),'Board clip');
+    assert.equal(await page.locator('#timeline-fps').inputValue(),'30'); assert.equal(await page.locator('#timeline-frame').inputValue(),'15');
+    assert.equal(await page.locator('#skeleton-tree [data-bone-id]').count(),1);
+    assert.equal(await page.locator('#hierarchy [aria-selected="true"]').count(),1);
+    await page.locator('#artboard-list').selectOption(second);
+    await field(page,'artboard-name','Second renamed');
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-name').inputValue(),'Second');
+    await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),1,'Undo appended import precedes older clip edits');
+    await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
+    const saved = await save(page);
+    await page.locator('#svg-file').setInputFiles({name:'Blocked.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>unsupported</text></svg>')});
+    await page.locator('#import-report').waitFor({state:'visible'}); await page.locator('#close-report').click();
+    assert.deepEqual((await save(page)).project,saved.project,'Blocked import retains the entire workspace');
+    await page.locator('#project-file').setInputFiles({name:'Workspace.riglf.json',mimeType:'application/json',buffer:Buffer.from(saved.text)});
+    await page.locator('#status').filter({hasText:'Opened'}).waitFor();
+    assert.deepEqual((await save(page)).project,saved.project);
+    await page.locator('#autosave-status[data-state="saved"]').waitFor();
+    await page.reload(); await page.locator('#status').filter({hasText:'Recovered local autosave'}).waitFor();
+    assert.deepEqual((await save(page)).project,saved.project);
+    await page.locator('#artboard-list').selectOption(first);
+    await page.locator('#timeline-property').selectOption('x');
+    await field(page,'timeline-key-value','12'); await page.locator('#timeline-insert-key').click();
+    const authored = (await save(page)).project.artboards.find((board:any) => board.id === first).document.clips;
+    const key = page.locator('.timeline-key').first(),box = (await key.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2); await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2+40,box.y+box.height/2,{steps:4});
+    // Keyboard activation navigates while the timeline still owns a captured pointer.
+    await page.locator('#add-artboard').focus(); await page.keyboard.press('Enter'); await page.mouse.up();
+    assert.equal(await page.locator('#artboard-list option').count(),3);
+    await page.locator('#artboard-list').selectOption(first);
+    assert.deepEqual((await save(page)).project.artboards.find((board:any) => board.id === first).document.clips,authored,'Board creation cancels an in-flight key move');
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});

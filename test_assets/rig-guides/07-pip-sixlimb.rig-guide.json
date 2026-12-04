@@ -1,0 +1,182 @@
+{
+  "character": "07-pip-sixlimb",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "core",
+      "parent": null,
+      "start": [
+        240,
+        286
+      ],
+      "end": [
+        240,
+        220
+      ],
+      "target": "body"
+    },
+    {
+      "name": "limb-1-base",
+      "parent": "core",
+      "start": [
+        308.0,
+        270.0
+      ],
+      "end": [
+        358.6525293523251,
+        287.9325758968319
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-1-tip",
+      "parent": "limb-1-base",
+      "start": [
+        358.6525293523251,
+        287.9325758968319
+      ],
+      "end": [
+        411.0,
+        270.0
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-2-base",
+      "parent": "core",
+      "start": [
+        274.0,
+        328.88972745734185
+      ],
+      "end": [
+        283.7961983942136,
+        381.7223925908082
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-2-tip",
+      "parent": "limb-2-base",
+      "start": [
+        283.7961983942136,
+        381.7223925908082
+      ],
+      "end": [
+        325.5,
+        418.090344047139
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-3-base",
+      "parent": "core",
+      "start": [
+        206.0,
+        328.88972745734185
+      ],
+      "end": [
+        165.14366904188853,
+        363.7898166939764
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-3-tip",
+      "parent": "limb-3-base",
+      "start": [
+        165.14366904188853,
+        363.7898166939764
+      ],
+      "end": [
+        154.50000000000006,
+        418.090344047139
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-4-base",
+      "parent": "core",
+      "start": [
+        172.0,
+        270.0
+      ],
+      "end": [
+        121.34747064767492,
+        252.06742410316812
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-4-tip",
+      "parent": "limb-4-base",
+      "start": [
+        121.34747064767492,
+        252.06742410316812
+      ],
+      "end": [
+        69.0,
+        270.0
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-5-base",
+      "parent": "core",
+      "start": [
+        205.99999999999997,
+        211.1102725426582
+      ],
+      "end": [
+        196.2038016057864,
+        158.27760740919177
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-5-tip",
+      "parent": "limb-5-base",
+      "start": [
+        196.2038016057864,
+        158.27760740919177
+      ],
+      "end": [
+        154.49999999999994,
+        121.90965595286104
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-6-base",
+      "parent": "core",
+      "start": [
+        274.0,
+        211.11027254265818
+      ],
+      "end": [
+        314.8563309581115,
+        176.2101833060237
+      ],
+      "target": null
+    },
+    {
+      "name": "limb-6-tip",
+      "parent": "limb-6-base",
+      "start": [
+        314.8563309581115,
+        176.2101833060237
+      ],
+      "end": [
+        325.5,
+        121.90965595286099
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

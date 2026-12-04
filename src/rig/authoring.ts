@@ -56,6 +56,12 @@ function point(value: Point): void {
 function length(value: number): void {
   if (!Number.isFinite(value) || value <= 0) throw new Error('Bone length must be positive and finite');
 }
+/** Set parent-space tip distance without changing translation, transverse scale, or shear. */
+function stretchLocal(local: Affine, boneLength: number, distance: number): Affine {
+  length(distance);
+  const scale = distance / (boneLength * Math.hypot(local[0], local[1]));
+  return [local[0] * scale, local[1] * scale, local[2], local[3], local[4], local[5]];
+}
 function compile(bones: readonly RigBone[]): CompiledRig {
   const cached = compiledRigs.get(bones);
   if (cached) return cached;
@@ -234,8 +240,8 @@ export function resetRigPose(rig: RigState): RigState {
 export function editRigBone(rig: RigState, id: string, mode: RigMode, edit: BoneEdit): RigState {
   if (edit.kind === 'local') return setRigLocal(rig, id, edit.local, mode);
   if (edit.kind === 'length') {
-    if (mode !== 'setup') throw new Error('Bone length editing requires Setup mode');
-    return setRigLength(rig, id, edit.length);
+    if (mode === 'setup') return setRigLength(rig, id, edit.length);
+    return setRigLocal(rig, id, stretchLocal(rigLocal(rig, id, mode), boneFor(rig, id).length, edit.length), mode);
   }
   const bone = boneFor(rig, id);
   const local = rigLocal(rig, id, mode);
@@ -255,6 +261,9 @@ export function editRigBone(rig: RigState, id: string, mode: RigMode, edit: Bone
   length(distance);
   const rotation = Math.atan2(dy, dx) - Math.atan2(local[1], local[0]);
   const rotated = multiply(transform(0, 0, rotation), [local[0], local[1], local[2], local[3], 0, 0]);
-  const next = setRigLocal(rig, id, [rotated[0], rotated[1], rotated[2], rotated[3], local[4], local[5]], mode);
-  return mode === 'setup' ? setRigLength(next, id, distance / Math.hypot(local[0], local[1])) : next;
+  const rotatedLocal: Affine = [rotated[0], rotated[1], rotated[2], rotated[3], local[4], local[5]];
+  // Child origins remain in this bone's local frame, so connected children inherit its stretched tip.
+  if (mode === 'pose') return setRigLocal(rig, id, stretchLocal(rotatedLocal, bone.length, distance), mode);
+  const next = setRigLocal(rig, id, rotatedLocal, mode);
+  return setRigLength(next, id, distance / Math.hypot(local[0], local[1]));
 }

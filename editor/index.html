@@ -28,8 +28,16 @@
   <main id="workspace" class="workspace" aria-label="SVG editor workspace">
     <aside id="layers-panel" class="panel layers-panel" aria-labelledby="layers-title">
       <div class="panel-heading"><h1 id="layers-title">Document</h1><span class="section-tag">SVG</span></div>
-      <section class="artboards" aria-labelledby="artboards-title"><h2 id="artboards-title" class="section-label">ARTBOARD</h2>
-        <button id="artboard-context" class="artboard-card" type="button" disabled><span class="artboard-icon" aria-hidden="true"></span><span><strong>No artboard</strong><small>Import an SVG to begin</small></span></button>
+      <section class="artboards" aria-labelledby="artboards-title">
+        <div class="artboards-heading"><h2 id="artboards-title" class="section-label">ARTBOARDS</h2><button id="add-artboard" class="quiet-button" type="button">Add artboard</button></div>
+        <label class="edit-field">Active artboard<select id="artboard-list" aria-label="Active artboard" disabled></select></label>
+        <button id="artboard-context" class="artboard-card" type="button" disabled><span class="artboard-icon" aria-hidden="true"></span><span><strong>No artboard</strong><small>Add an artboard or import SVG</small></span></button>
+        <label class="edit-field artboard-name">Artboard name<input id="artboard-name" aria-label="Artboard name" type="text" disabled></label>
+        <div class="edit-grid">
+          <label class="edit-field">Width<input id="artboard-width" aria-label="Artboard width" type="number" min="0.001" step="1" disabled title="Canvas extent only. Drag up/down or type a value."></label>
+          <label class="edit-field">Height<input id="artboard-height" aria-label="Artboard height" type="number" min="0.001" step="1" disabled title="Canvas extent only. Drag up/down or type a value."></label>
+        </div>
+        <div class="artboard-actions"><button id="duplicate-artboard" class="quiet-button" type="button" disabled>Duplicate board</button><button id="delete-artboard" class="quiet-button" type="button" disabled>Delete board</button></div>
       </section>
       <section class="hierarchy-section" aria-labelledby="hierarchy-title"><div class="hierarchy-heading"><h2 id="hierarchy-title" class="section-label">LAYERS</h2><span id="layer-count" class="count">0</span></div>
         <div id="hierarchy" role="tree" aria-label="Artwork hierarchy" aria-multiselectable="true"><p class="sidebar-empty">Your artwork hierarchy will appear here.</p></div>
@@ -102,9 +110,17 @@
           <label>FPS <input id="timeline-fps" type="number" min="1" step="1" value="24"></label>
           <label>Frame <input id="timeline-frame" type="number" min="0" step="1" value="0"></label>
           <output id="timeline-time" aria-label="Playhead seconds">0 s</output>
+          <label class="timeline-check timeline-auto-key"><input id="timeline-auto-key" type="checkbox"> Auto-key</label>
+          <button id="timeline-set-key" type="button">Set key</button>
+          <label class="timeline-check"><input id="timeline-snap" type="checkbox" checked> Snap to frames</label>
+          <label>Zoom (px/s) <input id="timeline-zoom" type="number" min="21" max="2000" step="20" value="120"></label>
         </div>
         <label class="timeline-ruler">Scrub seconds <input id="timeline-seconds" type="range" min="0" max="2" step="any" value="0"></label>
-        <div id="timeline-tracks" class="timeline-tracks" role="group" aria-label="Animation tracks"></div>
+        <p id="timeline-stage-state" class="timeline-stage-state" role="status">Auto-key OFF · stage changes need Set key</p>
+        <div class="timeline-scroll" aria-label="Scrollable visual timeline">
+          <div id="timeline-time-ruler" class="timeline-time-ruler" aria-label="Time ruler · drag to scrub"></div>
+          <div id="timeline-tracks" class="timeline-tracks" role="group" aria-label="Animation tracks"></div>
+        </div>
         <div class="timeline-row">
           <span>Target: <output id="timeline-target">Select a bone or artwork</output></span>
           <label>Channel <select id="timeline-property"><option value="x">X</option><option value="y">Y</option><option value="rotation">Rotation (degrees)</option><option value="scaleX">Scale X</option><option value="scaleY">Scale Y</option><option value="opacity">Opacity</option></select></label>
@@ -126,8 +142,15 @@
           <label class="timeline-cubic">X2 <input id="timeline-cubic-x2" type="number" min="0" max="1" step="0.05" value="0.75"></label>
           <label class="timeline-cubic">Y2 <input id="timeline-cubic-y2" type="number" min="0" max="1" step="0.05" value="0.75"></label>
           <button id="timeline-apply-keys" type="button">Apply key changes</button>
+          <svg id="timeline-curve" class="timeline-curve" viewBox="0 0 200 200" role="img" aria-label="Editable outgoing easing curve; drag the control points">
+            <path class="timeline-curve-grid" d="M20 20V180H180M20 100H180M100 20V180"/>
+            <path id="timeline-curve-guides" class="timeline-curve-guides" d=""/>
+            <path id="timeline-curve-path" class="timeline-curve-path" d="M20 180L180 20"/>
+            <circle data-curve-handle="0" cx="60" cy="140" r="7" tabindex="0" role="slider" aria-label="First easing control point"/>
+            <circle data-curve-handle="1" cx="140" cy="60" r="7" tabindex="0" role="slider" aria-label="Second easing control point"/>
+          </svg>
         </div>
-        <p id="timeline-value-note" class="timeline-note">Key value starts at rest/default, or the selected key. Rotation is unwrapped degrees. Insert is explicit; no auto key. Shift / Ctrl / Cmd-click selects multiple keys. Move preserves spacing; Apply changes easing and only changes values you edit. Click the timeline background, then Space plays or pauses.</p>
+        <p id="timeline-value-note" class="timeline-note">Drag diamonds to move; Alt-drag duplicates. Shift / Ctrl / Cmd-click selects multiple keys. Drag the ruler to scrub; Zoom expands time. Stage move / rotate / scale and bone posing affect this clip only. Auto-key is off by default: Set key keeps staged changes; scrubbing or Escape discards them. Easing handles edit selected keys on release; numeric curve fields use Apply.</p>
       </section>
       <div class="canvas-caption"><span id="artboard-size">SVG artwork</span><span id="tool-hint">Select / move · Shift / Ctrl / Cmd-click adds layers</span></div>
     </section>

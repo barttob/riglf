@@ -1,0 +1,182 @@
+{
+  "character": "03-bolt-nested-robot",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        240,
+        337
+      ],
+      "end": [
+        240,
+        270
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "spine",
+      "parent": "root",
+      "start": [
+        240,
+        270
+      ],
+      "end": [
+        240,
+        213
+      ],
+      "target": "torso"
+    },
+    {
+      "name": "head",
+      "parent": "spine",
+      "start": [
+        240,
+        213
+      ],
+      "end": [
+        240,
+        145
+      ],
+      "target": "head"
+    },
+    {
+      "name": "left-upper",
+      "parent": "spine",
+      "start": [
+        168,
+        220
+      ],
+      "end": [
+        168,
+        282
+      ],
+      "target": "left-upper"
+    },
+    {
+      "name": "left-lower",
+      "parent": "left-upper",
+      "start": [
+        168,
+        282
+      ],
+      "end": [
+        168,
+        342
+      ],
+      "target": "left-lower"
+    },
+    {
+      "name": "left-claw",
+      "parent": "left-lower",
+      "start": [
+        168,
+        342
+      ],
+      "end": [
+        168,
+        365
+      ],
+      "target": "left-claw"
+    },
+    {
+      "name": "right-upper",
+      "parent": "spine",
+      "start": [
+        312,
+        220
+      ],
+      "end": [
+        312,
+        282
+      ],
+      "target": "right-upper"
+    },
+    {
+      "name": "right-lower",
+      "parent": "right-upper",
+      "start": [
+        312,
+        282
+      ],
+      "end": [
+        312,
+        342
+      ],
+      "target": "right-lower"
+    },
+    {
+      "name": "right-claw",
+      "parent": "right-lower",
+      "start": [
+        312,
+        342
+      ],
+      "end": [
+        312,
+        365
+      ],
+      "target": "right-claw"
+    },
+    {
+      "name": "left-thigh",
+      "parent": "root",
+      "start": [
+        204,
+        337
+      ],
+      "end": [
+        204,
+        395
+      ],
+      "target": "left-thigh"
+    },
+    {
+      "name": "left-shin",
+      "parent": "left-thigh",
+      "start": [
+        204,
+        395
+      ],
+      "end": [
+        204,
+        461
+      ],
+      "target": "left-shin"
+    },
+    {
+      "name": "right-thigh",
+      "parent": "root",
+      "start": [
+        276,
+        337
+      ],
+      "end": [
+        276,
+        395
+      ],
+      "target": "right-thigh"
+    },
+    {
+      "name": "right-shin",
+      "parent": "right-thigh",
+      "start": [
+        276,
+        395
+      ],
+      "end": [
+        276,
+        461
+      ],
+      "target": "right-shin"
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

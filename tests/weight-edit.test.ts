@@ -9,7 +9,7 @@ import type { RigState } from '../src/rig/authoring.ts';
 import { applyWeightStroke, MAX_WEIGHT_BRUSH_RADIUS, MAX_WEIGHT_STROKE_POINTS, MIN_WEIGHT_BRUSH_RADIUS,
   setWeightedVertexWeight } from '../src/rig/weight-edit.ts';
 import type { WeightBrush, WeightVertex } from '../src/rig/weight-edit.ts';
-import { evaluateWeighted } from '../src/rig/weighted.ts';
+import { automaticWeightSettings, automaticWeightedBinding, evaluateWeighted } from '../src/rig/weighted.ts';
 import type { WeightedBinding } from '../src/rig/weighted.ts';
 import type { GroupNode, PaintStyle, PathNode, SvgScene } from '../src/scene/types.ts';
 
@@ -196,14 +196,17 @@ test('brush uses linear radial falloff and moves toward one/zero, not an additiv
   for (const binding of [added, subtracted]) valid(binding);
 });
 
-test('swept path is independent of pointer event density, repeats and preview history without resampling', () => {
+test('dabs follow path geometry, not pointer event density; repeated passes accumulate; previews are deterministic', () => {
   const rig = rigWith(['a', 'b']), original = bindingWith(rig);
   const sparse = [{ x: -20, y: -5 }, { x: 30, y: -5 }];
   const dense = Array.from({ length: 51 }, (_, index) => ({ x: index - 20, y: -5 }));
   const expected = applyWeightStroke(original, rig, 'a', sparse, ADD);
-  const actual = applyWeightStroke(original, rig, 'a', [...dense, ...dense.toReversed()], ADD);
+  const actual = applyWeightStroke(original, rig, 'a', dense, ADD);
+  const twice = applyWeightStroke(original, rig, 'a', [...dense, ...dense.toReversed()], ADD);
   for (let vertex = 0; vertex < SQUARE.length; vertex++) {
     near(weight(actual, 'a', { ...VERTEX, vertex }), weight(expected, 'a', { ...VERTEX, vertex }));
+    assert.ok(weight(twice, 'a', { ...VERTEX, vertex }) > weight(expected, 'a', { ...VERTEX, vertex }));
+    assert.ok(weight(twice, 'a', { ...VERTEX, vertex }) < 1);
   }
   assert.equal(actual.parts[0]!.contours[0]!.length, original.parts[0]!.contours[0]!.length);
   for (const operation of ['add', 'subtract', 'smooth'] as const) {
@@ -230,15 +233,26 @@ test('smooth reads previous/self/next from the baseline closed ring, never acros
   const original: WeightedBinding = { ...base, parts: [
     { ...base.parts[0]!, contours: [outer, allOne] }, { ...base.parts[0]!, contours: [allOne] },
   ] };
-  const brush: WeightBrush = { operation: 'smooth', radius: 512, strength: 1 };
-  const result = applyWeightStroke(original, rig, 'a', SQUARE, brush);
-  near(weight(result, 'a'), 1 / 3);
-  near(weight(result, 'a', { ...VERTEX, vertex: 1 }), 1 / 3);
-  near(weight(result, 'a', { ...VERTEX, vertex: 2 }), 0);
-  near(weight(result, 'a', { ...VERTEX, vertex: 3 }), 1 / 3);
-  assert.equal(result.parts[0]!.contours[1], allOne);
-  assert.equal(result.parts[1], original.parts[1]);
-  valid(result);
+  // A radius-1 full-strength stamp exactly on one vertex reaches its baseline neighbor average.
+  const brush: WeightBrush = { operation: 'smooth', radius: 1, strength: 1 };
+  for (const [vertex, expected] of [1 / 3, 1 / 3, 0, 1 / 3].entries()) {
+    const result = applyWeightStroke(original, rig, 'a', [SQUARE[vertex]!], brush);
+    near(weight(result, 'a', { ...VERTEX, vertex }), expected);
+    assert.equal(result.parts[0]!.contours[1], allOne);
+    assert.equal(result.parts[1], original.parts[1]);
+    valid(result);
+  }
+});
+
+test('auto-smooth blends changed vertices with painted neighbours and leaves untouched ones alone', () => {
+  const rig = rigWith(['a', 'b']), original = bindingWith(rig);
+  const stamp: WeightBrush = { operation: 'add', radius: 1, strength: 1 };
+  near(weight(applyWeightStroke(original, rig, 'a', [{ x: 0, y: 0 }], stamp), 'a'), 1);
+  const smoothed = applyWeightStroke(original, rig, 'a', [{ x: 0, y: 0 }], { ...stamp, autoSmooth: true });
+  near(weight(smoothed, 'a'), 0.75);
+  for (const vertex of [1, 2, 3]) near(weight(smoothed, 'a', { ...VERTEX, vertex }), 0.25);
+  valid(smoothed);
+  assert.throws(() => applyWeightStroke(original, rig, 'a', [], { ...stamp, autoSmooth: 1 as unknown as boolean }), /auto-smooth/);
 });
 
 test('every stroke operation retains at most four normalized influences and a nonzero selected scalar', () => {
@@ -409,5 +423,19 @@ test('brush bounds are inclusive and finite extreme coordinates never produce in
   const extreme = applyWeightStroke(original, rig, 'a', [
     { x: -Number.MAX_VALUE, y: 0 }, { x: Number.MAX_VALUE, y: 0 },
   ], ADD);
-  near(weight(extreme, 'a'), 0.625); valid(extreme);
+  valid(extreme);
+  const long = applyWeightStroke(original, rig, 'a', [{ x: -1e300, y: 0 }, { x: 1e300, y: 0 }], ADD);
+  valid(long);
+});
+
+test('manual numeric and brush corrections retain automatic envelope settings without reapplying them', () => {
+  const rig = rigWith(['a', 'b']);
+  const automatic = automaticWeightedBinding(bindingWith(rig), rig, automaticWeightSettings(rig, 10));
+  const corrected = setWeightedVertexWeight(automatic, rig, 'a', [VERTEX], 0.123);
+  near(weight(corrected, 'a'), 0.123);
+  assert.equal(corrected.automatic, automatic.automatic);
+  const painted = applyWeightStroke(corrected, rig, 'b', [{ x: 0, y: 0 }], ADD);
+  assert.equal(painted.automatic, automatic.automatic);
+  assert.notDeepEqual(painted.parts, automatic.parts);
+  valid(painted);
 });

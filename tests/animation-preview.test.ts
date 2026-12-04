@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { evaluateAnimationPreview } from '../src/animation/preview.ts';
 import type { AnimationClip, Track } from '../src/animation/clips.ts';
+import { stageArtworkKeys } from '../src/animation/stage-authoring.ts';
 import { parsePath } from '../src/import/path.ts';
 import { IDENTITY, inverse, multiply, transform, transformPoint, type Affine, type Point } from '../src/math/affine.ts';
 import { createRigBone, EMPTY_RIG, evaluateRig, setRigLocal, type RigState } from '../src/rig/authoring.ts';
@@ -155,4 +156,24 @@ test('scrubbing is absolute, looping is shared with step10, and snapshots stay u
   assert.equal(evaluate(2, true).time, 0);
   assert.equal(JSON.stringify({ pose: early.rig.pose, art: [...early.artwork] }), snapshot);
   assert.equal(JSON.stringify({ artwork, rig, animation }), source);
+});
+
+test('stage authoring inverts the authoritative rigid and weighted artwork preview transport', () => {
+  const leaf = path('weighted', transform(3, 4));
+  const artwork = scene([group('outer', transform(10, 20), [leaf]), path('rigid', transform(90, 50))]);
+  const rig = createRigBone(EMPTY_RIG, 'a', null, { x: 0, y: 0 }, { x: 50, y: 0 });
+  const bindings = new Map([['rigid', capture(artwork, rig, 'rigid', 'a')]]);
+  const rest = evaluateRigid(artwork, rig, bindings, 'setup');
+  const weighted = new Map([[leaf.id, createWeightedBinding(leaf, rest.world(leaf.id), rig, 5)]]);
+  const source = clip([bone('a', 'rotation', 0.3), art('outer', 'rotation', 0.2)]);
+  const before = evaluateAnimationPreview(artwork, rig, bindings, weighted, source, 1);
+  const delta = transform(8, -4, 0.15, 1.2, 1.2);
+  const keyed = stageArtworkKeys(artwork, rig, bindings, weighted, source, 1, ['weighted', 'rigid'], delta);
+  const after = evaluateAnimationPreview(artwork, rig, bindings, weighted, keyed, 1);
+  for (const id of ['weighted', 'rigid']) near(after.artwork.get(id)!.world, multiply(delta, before.artwork.get(id)!.world));
+  const expected = before.weighted.get('weighted')!.parts[0]!.contours[0]!;
+  const actual = after.weighted.get('weighted')!.parts[0]!.contours[0]!;
+  expected.forEach((point, index) => nearPoint(actual[index]!, transformPoint(delta, point)));
+  assert.equal(artwork.root.children[0]!.transform[4], 10);
+  assert.deepEqual(rig.pose.a, rig.bones[0]!.restLocal);
 });

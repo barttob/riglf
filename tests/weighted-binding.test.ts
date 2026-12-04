@@ -7,7 +7,7 @@ import { containsPoint } from '../src/geometry/contours.ts';
 import { MAX_CONTOUR_SAMPLES, samplePathGeometry } from '../src/geometry/deformation.ts';
 import { createRigBone, deleteRigBone, EMPTY_RIG, evaluateRig, renameRigBone, resetRigPose, setRigLocal } from '../src/rig/authoring.ts';
 import type { RigState } from '../src/rig/authoring.ts';
-import { createWeightedBinding, evaluateWeighted, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING,
+import { automaticWeightSettings, automaticWeightedBinding, createWeightedBinding, evaluateWeighted, MAX_WEIGHTED_SPACING, MIN_WEIGHTED_SPACING,
   normalizeWeights, rebindWeightedRest, transformWeighted } from '../src/rig/weighted.ts';
 import type { EvaluatedWeightedPart, WeightedBinding } from '../src/rig/weighted.ts';
 import type { PaintStyle, PathNode } from '../src/scene/types.ts';
@@ -173,7 +173,11 @@ test('invalid rest rings and excessive geometry are rejected before triangulatio
   // Thickness is measured in artboard space at any orientation, not as an axis-aligned local box.
   const diagonal = path('M0 0 L113 113', { fill: null, stroke: '#123456', strokeWidth: 28 });
   assert.match(createWeightedBinding(diagonal, IDENTITY, oneBone(), 32).warnings.join(' '), /Coarse/);
-  assert.deepEqual(createWeightedBinding(diagonal, IDENTITY, oneBone(), 8).warnings, []);
+  const fineDiagonal = createWeightedBinding(diagonal, IDENTITY, oneBone(), 8);
+  const coveredDiagonal = automaticWeightedBinding(fineDiagonal, oneBone(), {
+    preset: 'balanced', bones: fineDiagonal.boneIds.map(boneId => ({ boneId, range: 200, softness: 0.5 })),
+  });
+  assert.deepEqual(coveredDiagonal.warnings, [], 'adequate spacing and envelope coverage need no warnings');
   const squashed = createWeightedBinding(path('M0 0 H100 V28 H0 Z'), [1, 0, 0, 0.25, 0, 0], oneBone(), 12);
   assert.match(squashed.warnings.join(' '), /Coarse/);
 });
@@ -249,12 +253,15 @@ test('formerly disjoint filled islands warn on overlap instead of silently publi
   assert.ok(evaluated.parts.every(part => part.triangles.length === 0 && part.contours[0]!.length > 0));
 });
 
-test('automatic weights follow r²/(d²+r²) with distance to bone segments, not joints', () => {
+test('inside hard envelopes balanced weights follow r²/(d²+r²) using segment distance, not joints', () => {
   // The long bone's joints are ~200 units away, but its segment passes 20–60 units below the square.
   let rig = createRigBone(EMPTY_RIG, 'long', null, { x: -200, y: 60 }, { x: 240, y: 60 });
   rig = createRigBone(rig, 'short', null, { x: 20, y: -20 }, { x: 30, y: -20 });
   const spacing = 8, radius = Math.max(0.5, spacing / 2);
-  const binding = createWeightedBinding(path('M0 0 H40 V40 H0 Z'), IDENTITY, rig, spacing);
+  const source = createWeightedBinding(path('M0 0 H40 V40 H0 Z'), IDENTITY, rig, spacing);
+  const binding = automaticWeightedBinding(source, rig, {
+    preset: 'balanced', bones: source.boneIds.map(boneId => ({ boneId, range: 1e9, softness: 0 })),
+  });
   const bones = new Map(evaluateRig(rig, 'setup').map(bone => [bone.id, bone]));
   const segmentDistance = (point: Point, start: Point, end: Point): number => {
     const dx = end.x - start.x, dy = end.y - start.y;
@@ -279,4 +286,68 @@ test('automatic weights follow r²/(d²+r²) with distance to bone segments, not
   const long = binding.boneIds.indexOf('long');
   // Joint distances would give the long bone under 10%; segment distance makes it dominant.
   assert.ok(corner.influences.find(influence => influence.bone === long)!.weight > 0.9);
+});
+
+test('automatic presets reweight fixed samples deterministically with normalized top-four influences', () => {
+  let rig = EMPTY_RIG;
+  for (const [index, id] of ['z', 'e', 'd', 'c', 'b', 'a'].entries()) {
+    rig = createRigBone(rig, id, null, { x: 0, y: index * 6 }, { x: 100, y: index * 6 });
+  }
+  const source = createWeightedBinding(path(), IDENTITY, rig, 8);
+  const candidates = ['tight', 'balanced', 'smooth'].map(preset => {
+    const settings = automaticWeightSettings(rig, source.spacing, preset as 'tight' | 'balanced' | 'smooth');
+    const candidate = automaticWeightedBinding(source, rig, settings);
+    assert.deepEqual(candidate, automaticWeightedBinding(source, rig, settings));
+    assert.equal(candidate.spacing, source.spacing);
+    for (const [p, part] of candidate.parts.entries()) for (const [c, ring] of part.contours.entries()) {
+      assert.equal(ring.length, source.parts[p]!.contours[c]!.length);
+      for (const [v, sample] of ring.entries()) {
+        assert.equal(sample.point, source.parts[p]!.contours[c]![v]!.point);
+        assert.ok(sample.influences.length > 0 && sample.influences.length <= 4);
+        assert.ok(Math.abs(sample.influences.reduce((sum, item) => sum + item.weight, 0) - 1) < 1e-12);
+      }
+    }
+    return candidate;
+  });
+  assert.notDeepEqual(candidates[0]!.parts, candidates[1]!.parts);
+  assert.notDeepEqual(candidates[1]!.parts, candidates[2]!.parts);
+  assert.equal(source.automatic!.preset, 'balanced', 'preview does not mutate its source');
+});
+
+test('range and smoothstep softness gate influences; uncovered samples warn and choose the nearest lexical bone', () => {
+  let rig = createRigBone(EMPTY_RIG, 'a', null, { x: -100, y: 0 }, { x: 100, y: 0 });
+  rig = createRigBone(rig, 'b', null, { x: -100, y: 20 }, { x: 100, y: 20 });
+  const source = createWeightedBinding(path('M0 5 H10 V10 H0 Z'), IDENTITY, rig, 5);
+  const settings = { preset: 'balanced' as const, bones: [
+    { boneId: 'a', range: 20, softness: 1 }, { boneId: 'b', range: 20, softness: 0 },
+  ] };
+  const candidate = automaticWeightedBinding(source, rig, settings);
+  const sample = candidate.parts[0]!.contours[0]![0]!, radius = 2.5;
+  const t = 5 / 20, gate = 1 - t * t * (3 - 2 * t);
+  const a = gate * radius ** 2 / (5 ** 2 + radius ** 2), b = radius ** 2 / (15 ** 2 + radius ** 2);
+  assert.ok(Math.abs(sample.influences.find(item => item.bone === 0)!.weight - a / (a + b)) < 1e-12);
+  const uncovered = automaticWeightedBinding(source, rig, { ...settings, bones: settings.bones.map(bone => ({ ...bone, range: 1 })) });
+  assert.match(uncovered.warnings.join(' '), /uncovered contour samples use the nearest bone/);
+  for (const vertex of uncovered.parts[0]!.contours[0]!) assert.deepEqual(vertex.influences, [{ bone: 0, weight: 1 }]);
+  const covered = automaticWeightedBinding(uncovered, rig, settings);
+  assert.ok(!covered.warnings.some(warning => warning.startsWith('Automatic weighting: ')), 'new candidate clears obsolete coverage warning');
+  for (const range of [0, -1, NaN, Infinity, 1e9 + 1]) assert.throws(() =>
+    automaticWeightedBinding(source, rig, { ...settings, bones: [{ boneId: 'a', range, softness: 0.5 }] }), /range/);
+  for (const softness of [-1, 1.01, NaN, Infinity]) assert.throws(() =>
+    automaticWeightedBinding(source, rig, { ...settings, bones: [{ boneId: 'a', range: 10, softness }] }), /softness/);
+  assert.throws(() => automaticWeightedBinding(source, rig, { ...settings, bones: [settings.bones[0]!, settings.bones[0]!] }), /unique/);
+  assert.throws(() => automaticWeightedBinding(source, rig, { ...settings, bones: [{ boneId: 'missing', range: 10, softness: 0 }] }), /unique/);
+  assert.deepEqual(candidate.automatic, settings);
+  assert.notEqual(candidate.automatic!.bones[0], settings.bones[0], 'settings are copied before retention');
+});
+
+test('rest rebind removes stale envelope IDs and artwork transforms retain artboard-unit settings', () => {
+  const firstRig = oneBone(), original = createWeightedBinding(path(), IDENTITY, firstRig, 8);
+  const rig = createRigBone(firstRig, 'other', null, { x: 0, y: 0 }, { x: 100, y: 0 });
+  const configured = automaticWeightedBinding(original, rig, automaticWeightSettings(rig, 8, 'smooth'));
+  const remainingRig = deleteRigBone(rig, 'bone-z');
+  const rebound = rebindWeightedRest(rig, remainingRig, new Map([['art', configured]])).get('art')!;
+  assert.deepEqual(rebound.automatic!.bones.map(envelope => envelope.boneId), ['other']);
+  const moved = transformWeighted(rebound, transform(10, 20, 0.2, 2, 3));
+  assert.equal(moved.automatic, rebound.automatic, 'ranges stay artboard units, not artwork-local units');
 });

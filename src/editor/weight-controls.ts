@@ -1,7 +1,8 @@
 import type { ArtworkDocument } from './document.ts';
 import type { RigSelection } from '../rig/authoring.ts';
 import { MIN_WEIGHT_BRUSH_RADIUS, MAX_WEIGHT_BRUSH_RADIUS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
-import type { WeightedBinding } from '../rig/weighted.ts';
+import { automaticWeightSettings, automaticWeightedBinding } from '../rig/weighted.ts';
+import type { AutomaticWeightPreset, AutomaticWeightSettings, BoneWeightEnvelope, WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
 import type { WeightEditing } from './stage.ts';
 
 export interface WeightControlsOptions {
@@ -33,34 +34,45 @@ export class WeightControls {
   private artworkSelection:readonly string[]|null = null;
   private nodeId:string|null = null;
   private lastBone:string|null = null;
+  private envelopeBone:string|null = null;
   private binding:WeightedBinding|undefined;
   private topology = '';
   private selected:readonly WeightVertex[] = [];
   private operation:'select'|WeightBrush['operation'] = 'select';
   private radius = 24;
   private strength = 0.35;
+  private autoSmooth = true;
+  private preview: {
+    model: ArtworkDocument; nodeId: string; source: WeightedBinding; candidate: WeightedBinding;
+    settings: AutomaticWeightSettings; scene: ArtworkDocument['scene'];
+    bones: ArtworkDocument['rig']['bones']; bindings: WeightedBindings;
+  } | null = null;
 
   constructor(options:WeightControlsOptions) { this.options = options; }
 
   private sync():ArtworkDocument|null {
     const model = this.options.getDocument();
     if (model !== this.currentDocument) {
+      this.preview = null;
+      this.envelopeBone = null;
       this.currentDocument = model; this.nodeId = null; this.lastBone = null;
       this.selected = []; this.artworkSelection = null; this.binding = undefined; this.topology = '';
     }
     if (!model) return null;
+    if (this.preview && (this.preview.model !== model || this.preview.scene !== model.scene
+      || this.preview.bones !== model.rig.bones || this.preview.bindings !== model.weightedBindings)) this.preview = null;
     if (model.rigSelection) this.lastBone = model.rigSelection.id;
     let target = this.nodeId;
     if (model.selection !== this.artworkSelection && model.selection.length) {
-      target = [...model.weightedBindings.keys()].find(id => {
+      target = model.selection.find(id => model.nodes.get(id)?.kind === 'path') ?? [...model.weightedBindings.keys()].find(id => {
         let parent:string|null|undefined = id;
         while (parent != null) { if (model.selection.includes(parent)) return true; parent = model.parentId(parent); }
         return false;
       }) ?? target;
     }
     this.artworkSelection = model.selection;
-    if (!target || !model.weightedBindings.has(target)) target = model.weightedBindings.keys().next().value ?? null;
-    if (target !== this.nodeId) { this.nodeId = target; this.selected = []; }
+    if (!target || model.nodes.get(target)?.kind !== 'path') target = model.weightedBindings.keys().next().value ?? null;
+    if (target !== this.nodeId) { this.nodeId = target; this.selected = []; this.preview = null; }
     const binding = target ? model.weightedBindings.get(target) : undefined;
     if (binding !== this.binding) {
       // Weight edits, transforms and rest rebinds keep sample order; regeneration and its undo may not.
@@ -69,6 +81,105 @@ export class WeightControls {
       this.binding = binding; this.topology = topology;
     }
     return model;
+  }
+
+  /** View-only overlays; neither autosave nor document history can observe a candidate. */
+  candidateBindings():WeightedBindings|null {
+    this.sync();
+    if (!this.preview) return null;
+    const bindings = new Map(this.preview.model.weightedBindings);
+    bindings.set(this.preview.nodeId, this.preview.candidate);
+    return bindings;
+  }
+
+  envelopes():readonly BoneWeightEnvelope[] {
+    this.sync();
+    return this.preview?.settings.bones ?? [];
+  }
+
+  private showCandidate(preset?:AutomaticWeightPreset, settings?:AutomaticWeightSettings):void {
+    try {
+      const model = this.sync();
+      if (!model || !this.nodeId) return;
+      const source = this.preview?.source ?? model.weightedBindings.get(this.nodeId) ?? model.automaticWeightSource(this.nodeId);
+      const next = settings ?? (preset ? automaticWeightSettings(model.rig,source.spacing,preset)
+        : source.automatic ?? automaticWeightSettings(model.rig,source.spacing));
+      const candidate = automaticWeightedBinding(source,model.rig,next);
+      this.preview = {model,nodeId:this.nodeId,source,candidate,settings:next,
+        scene:model.scene,bones:model.rig.bones,bindings:model.weightedBindings};
+      this.options.onViewChange(true);
+    } catch (error) { this.options.onError(error); }
+  }
+
+  private automaticInspector(model:ArtworkDocument):HTMLElement {
+    const section = make('section','inspector-section automatic-weights');
+    section.id = 'automatic-weights'; section.append(make('h3','','Automatic weighting'));
+    const existing = this.nodeId ? model.weightedBindings.get(this.nodeId) : undefined;
+    const available = !!this.nodeId && !!model.rig.bones.length && !model.isHidden(this.nodeId)
+      && !model.isLocked(this.nodeId) && (model.mode === 'setup' || !!existing);
+    const choices = make('div','binding-actions');
+    for (const preset of ['tight','balanced','smooth'] as const) {
+      const button = make('button','quiet-button',preset === 'tight' ? 'Tighter' : preset === 'smooth' ? 'Smoother' : 'Balanced');
+      button.type = 'button'; button.id = `automatic-${preset}`; button.disabled = !available;
+      button.setAttribute('aria-pressed',String(this.preview?.settings.preset === preset));
+      button.addEventListener('click',() => this.showCandidate(preset)); choices.append(button);
+    }
+    if (existing?.automatic) {
+      const saved = make('button','quiet-button','Preview saved settings'); saved.type = 'button'; saved.id = 'automatic-saved'; saved.disabled = !available;
+      saved.addEventListener('click',() => this.showCandidate(undefined,existing.automatic)); choices.append(saved);
+    }
+    section.append(choices);
+    section.append(make('p','selection-note',existing
+      ? 'Preview uses the existing fixed contour samples. Manual corrections stay unchanged until Apply. Compare colors or switch to Pose and bend bones to test the candidate.'
+      : 'Preview a supported selected path before binding. Initial previews sample at 4 artboard units. Curved strokes and clipped artwork remain unsupported.'));
+    const preview = this.preview;
+    if (!preview) return section;
+    const boneLabel = make('label','edit-field','Influence envelope bone'),bone = make('select');
+    bone.id = 'automatic-bone';
+    for (const envelope of preview.settings.bones) {
+      const option = make('option','',model.rig.bones.find(definition => definition.id === envelope.boneId)?.name ?? envelope.boneId);
+      option.value = envelope.boneId; bone.append(option);
+    }
+    bone.value = preview.settings.bones.find(envelope => envelope.boneId === (this.envelopeBone ?? this.lastBone))?.boneId ?? preview.settings.bones[0]?.boneId ?? '';
+    bone.addEventListener('change',() => { this.envelopeBone = bone.value; this.options.onViewChange(true); });
+    boneLabel.append(bone); section.append(boneLabel);
+    const envelope = preview.settings.bones.find(value => value.boneId === bone.value);
+    if (envelope) for (const [property,label,min,max,step] of [
+      ['range','Bone range · artboard units',0,1e9,'any'],
+      ['softness','Bone softness',0,1,'0.05'],
+    ] as const) {
+      const wrapper = make('label','edit-field',label),input = make('input');
+      input.type = 'number'; input.id = `automatic-${property}`; input.min = String(min); input.max = String(max); input.step = step;
+      input.value = String(envelope[property]);
+      input.addEventListener('change',() => {
+        const value = Number(input.value);
+        if (!input.value.trim() || !Number.isFinite(value) || value < min || value > max || (property === 'range' && value === 0)) {
+          input.setAttribute('aria-invalid','true'); this.options.onError(new Error(`${label} must be ${property === 'range' ? 'positive and ' : ''}between ${min} and ${max}`)); return;
+        }
+        this.showCandidate(undefined,{...preview.settings,bones:preview.settings.bones.map(item =>
+          item.boneId === envelope.boneId ? {...item,[property]:value} : item)});
+      });
+      wrapper.append(input); section.append(wrapper);
+    }
+    const status = make('p','selection-note','Unsaved candidate preview — compare influences, then Apply or Cancel.');
+    status.id = 'automatic-preview-status'; status.setAttribute('role','status'); section.append(status);
+    for (const warning of preview.candidate.warnings) {
+      const note = make('p','geometry-warning',warning); note.setAttribute('role','status'); section.append(note);
+    }
+    const actions = make('div','binding-actions');
+    const apply = make('button','quiet-button','Apply automatic weights'); apply.type = 'button'; apply.id = 'automatic-apply';
+    apply.disabled = model.mode !== 'setup' || !available;
+    apply.addEventListener('click',() => {
+      if (apply.disabled) return;
+      this.preview = null;
+      this.options.onCommand('Automatic weights applied.',document => document.applyAutomaticWeights(preview.nodeId,preview.settings,preview.source.spacing));
+      this.options.onViewChange(true);
+    });
+    const cancel = make('button','quiet-button','Cancel preview'); cancel.type = 'button'; cancel.id = 'automatic-cancel';
+    cancel.addEventListener('click',() => { this.preview = null; this.options.onViewChange(true); });
+    actions.append(apply,cancel); section.append(actions);
+    if (model.mode !== 'setup') section.append(make('p','selection-note','Pose is inspection only. Return to Setup to Apply; Cancel keeps all original/manual weights.'));
+    return section;
   }
 
   activate():void {
@@ -80,9 +191,20 @@ export class WeightControls {
 
   context():WeightEditing|null {
     const model = this.sync();
-    if (!model?.rigSelection || !this.nodeId) return null;
-    return {nodeId:this.nodeId,boneId:model.rigSelection.id,vertices:this.selected,
-      brush:this.operation === 'select' ? null : {operation:this.operation,radius:this.radius,strength:this.strength}};
+    if (!model || !this.nodeId) return null;
+    const boneId = this.preview
+      ? this.preview.settings.bones.find(envelope => envelope.boneId === (this.envelopeBone ?? this.lastBone))?.boneId ?? this.preview.settings.bones[0]?.boneId
+      : model.rigSelection?.id;
+    if (!boneId) return null;
+    return {nodeId:this.nodeId,boneId,vertices:this.selected,
+      brush:this.preview || this.operation === 'select' ? null : {operation:this.operation,radius:this.radius,strength:this.strength,autoSmooth:this.autoSmooth}};
+  }
+
+  setTarget(nodeId:string):void {
+    const model = this.sync();
+    if (!model?.weightedBindings.has(nodeId) || nodeId === this.nodeId) return;
+    this.nodeId = nodeId; this.selected = []; this.preview = null;
+    this.options.onViewChange(true);
   }
 
   selectVertex(vertex:WeightVertex|null,additive:boolean):void {
@@ -96,14 +218,18 @@ export class WeightControls {
 
   inspector():HTMLElement|null {
     const model = this.sync();
-    if (!model?.weightedBindings.size || !this.nodeId) return null;
+    if (!model || !this.nodeId) return null;
+    const container = make('div');
+    container.append(this.automaticInspector(model));
+    if (!model.weightedBindings.has(this.nodeId)) return container;
     const section = make('section','inspector-section weight-correction');
     section.id = 'weight-correction'; section.append(make('h3','','Weight correction'));
+    container.append(section);
     if (!this.options.isActive()) {
       const enter = make('button','quiet-button','Edit weights'); enter.type = 'button'; enter.id = 'edit-weights';
       enter.addEventListener('click',this.options.onActivate); section.append(enter);
       section.append(make('p','selection-note','Select a bone to inspect its influences; use Weights to select vertices or paint.'));
-      return section;
+      return container;
     }
     const binding = model.weightedBindings.get(this.nodeId)!;
     const boneId = model.rigSelection?.id ?? '';
@@ -112,7 +238,7 @@ export class WeightControls {
       const option = make('option','',model.nodes.get(id)!.name); option.value = id; mesh.append(option);
     }
     mesh.value = this.nodeId;
-    mesh.addEventListener('change',() => { this.nodeId = mesh.value; this.selected = []; this.options.onViewChange(true); });
+    mesh.addEventListener('change',() => { this.nodeId = mesh.value; this.selected = []; this.preview = null; this.options.onViewChange(true); });
     meshLabel.append(mesh); section.append(meshLabel);
     const boneLabel = make('label','edit-field','Selected bone'),bone = make('select'); bone.id = 'weight-bone';
     const placeholder = make('option','','Choose a bone'); placeholder.value = ''; bone.append(placeholder);
@@ -126,7 +252,7 @@ export class WeightControls {
     for (let id:string|null|undefined = this.nodeId; id != null; id = model.parentId(id)) {
       if (model.nodes.get(id)!.clipPath !== null) clipped = true;
     }
-    const editable = model.mode === 'setup' && !!boneId && !model.isHidden(this.nodeId) && !model.isLocked(this.nodeId) && !clipped;
+    const editable = !this.preview && model.mode === 'setup' && !!boneId && !model.isHidden(this.nodeId) && !model.isLocked(this.nodeId) && !clipped;
     const legend = make('div','weight-legend'); legend.append(make('span','','0%'),make('span','','Selected bone influence'),make('span','','100%')); section.append(legend);
     const count = make('p','selection-note',`${this.selected.length} selected vertices`); count.id = 'weight-selection-count'; section.append(count);
     const selection = make('div','binding-actions');
@@ -161,6 +287,7 @@ export class WeightControls {
       apply(value/100);
     };
     set.addEventListener('click',commit);
+    numeric.addEventListener('change',commit);
     numeric.addEventListener('keydown',event => { if (event.key === 'Enter') { event.preventDefault(); commit(); } });
     const assign = make('button','quiet-button','Assign fully'); assign.type = 'button'; assign.id = 'weight-assign'; assign.disabled = set.disabled;
     assign.addEventListener('click',() => { if (!assign.disabled) apply(1); });
@@ -200,10 +327,14 @@ export class WeightControls {
       });
       wrapper.append(input); grid.append(wrapper);
     }
-    section.append(grid,make('p','selection-note',model.mode === 'pose' ? 'Pose inspection only. Switch to Setup to correct weights.'
+    const smoothLabel = make('label','weight-check'),smooth = make('input');
+    smooth.type = 'checkbox'; smooth.id = 'weight-auto-smooth'; smooth.checked = this.autoSmooth; smooth.disabled = !editable;
+    smooth.addEventListener('change',() => { this.autoSmooth = smooth.checked; this.options.onViewChange(false); });
+    smoothLabel.append(smooth,' Auto-smooth painted weights');
+    section.append(grid,smoothLabel,make('p','selection-note',model.mode === 'pose' ? 'Pose inspection only. Switch to Setup to correct weights.'
       : !editable ? 'Choose a bone and show/unlock unclipped artwork before correcting weights.'
-        : 'Click vertices; Shift / Ctrl / Cmd adds or removes. Paint affects this mesh within the radius, not just selected vertices. Each swept stroke applies strength once; Escape cancels.'));
+        : 'Click vertices; Shift / Ctrl / Cmd adds or removes. Paint affects the mesh under the brush within the radius, not just selected vertices. Strokes dab along their path, so going over an area again strengthens it; Escape cancels.'));
     section.append(make('p','selection-note','Other influences scale proportionally; edits retain at most four normalized weights. Smoothing averages neighboring vertices on the same contour. Removing the last influence falls back to another bone when available.'));
-    return section;
+    return container;
   }
 }

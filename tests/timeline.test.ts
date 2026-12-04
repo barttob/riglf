@@ -7,6 +7,9 @@ import { ArtworkDocument } from '../src/editor/document.ts';
 import { IDENTITY, multiply, transform } from '../src/math/affine.ts';
 import type { Affine } from '../src/math/affine.ts';
 import type { GroupNode, PaintStyle, PathNode, SceneNode, SvgScene } from '../src/scene/types.ts';
+import { captureTransformKeys, stageArtworkKeys, stageBoneKeys } from '../src/animation/stage-authoring.ts';
+import { evaluateAnimationPreview } from '../src/animation/preview.ts';
+import { evaluateRig } from '../src/rig/authoring.ts';
 
 const PAINT: PaintStyle = Object.freeze({
   fill: '#f80', stroke: null, fillRule: 'nonzero', fillOpacity: 1, strokeOpacity: 1,
@@ -376,4 +379,74 @@ test('rest defaults and compiled seeking ignore transient Pose and preserve shea
   assert.equal(doc.rig, rig);
   assert.equal(doc.scene, source);
   assert.equal(middle.artwork['a']!.opacity, 0.8);
+});
+
+test('stage artwork gestures key absolute local values, selected roots only, without mutating rest or Pose', () => {
+  const doc = document(scene([group('g', [leaf('a')], { transform: transform(10, 20, Math.PI / 2) })]));
+  const rest = doc.scene, rig = doc.rig, original = doc.clips[0]!;
+  const edited = stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, original, 1, ['g', 'a'], transform(12, -8));
+  assert.equal(edited.tracks.length, 5);
+  assert.ok(edited.tracks.every(track => track.id === 'g' && track.keys[0]!.time === 1));
+  const frame = evaluateAnimationPreview(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, edited, 1);
+  nearMatrix(frame.artwork.get('g')!.world, multiply(transform(12, -8), rest.root.children[0]!.transform));
+  doc.setClipKeys(edited);
+  assert.equal(doc.scene, rest); assert.equal(doc.rig, rig);
+  assert.equal(doc.undoLabel, 'Set animation keys');
+  doc.undo(); assert.equal(doc.clips[0], original);
+  doc.redo(); assert.equal(doc.clips[0]!.tracks.length, 5);
+});
+
+test('clip gesture previews are cumulative, unsavable while active, cancel/no-op preserve redo and commits validate atomically', () => {
+  const doc = document(), clip = doc.clips[0]!;
+  doc.insertKey(clip.id, 'artwork', 'a', 'x', 0, 3); doc.undo();
+  const before = doc.clips;
+  doc.beginClipGesture(clip.id, 'Stage');
+  assert.throws(() => doc.projectState(), /gesture/);
+  for (const x of [5, 10, 15]) doc.previewClip(stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, ['a'], transform(x, 0)));
+  assert.equal(doc.clips[0]!.tracks.find(track => track.property === 'x')!.keys[0]!.value, 15);
+  doc.cancelGesture(); assert.equal(doc.clips, before); assert.equal(doc.canRedo, true);
+  doc.beginClipGesture(clip.id, 'Stage'); doc.previewClip(clip);
+  assert.equal(doc.commitGesture(), false); assert.equal(doc.canRedo, true);
+  doc.setCommitValidator(() => { throw new Error('Project capacity'); });
+  assert.throws(() => doc.setClipKeys(stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, ['a'], transform(5, 0))), /capacity/);
+  assert.equal(doc.clips, before); assert.equal(doc.canRedo, true);
+  doc.setCommitValidator(null);
+  assert.equal(doc.setClipKeys(stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, ['a'], transform(5, 0))), true);
+  assert.equal(doc.canRedo, false);
+});
+
+test('stage rotations retain full-turn clip channels and explicit Set key preserves an unwrapped sample', () => {
+  const doc = document(), id = doc.clips[0]!.id;
+  doc.insertKey(id, 'artwork', 'a', 'rotation', 0, Math.PI * 4);
+  const clip = doc.clips[0]!;
+  const set = captureTransformKeys(doc.scene, doc.rig, clip, 1, [{ target: 'artwork', id: 'a' }]);
+  assert.equal(set.tracks.find(track => track.property === 'rotation')!.keys.at(-1)!.value, Math.PI * 4);
+  const rotated = stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, ['a'], transform(0, 0, Math.PI / 4));
+  assert.ok(Math.abs(rotated.tracks.find(track => track.property === 'rotation')!.keys.at(-1)!.value - Math.PI * 4.25) < 1e-9);
+});
+
+test('bone stage endpoint stretching authors clip channels only and reaches the target with a fixed rest shear', () => {
+  const doc = new ArtworkDocument(scene());
+  doc.createBone(null, { x: 10, y: 20 }, { x: 30, y: 20 });
+  doc.setBoneLocal('bone-1', [1, 0, 0.4, 1, 10, 20]);
+  doc.setAnimating(true); doc.createClip('Reach');
+  const sceneBefore = doc.scene, rigBefore = doc.rig, clip = doc.clips[0]!;
+  const edited = stageBoneKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, 'bone-1', { kind: 'endpoint', point: { x: 50, y: 60 } });
+  const frame = evaluateAnimationPreview(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, edited, 1);
+  const bone = evaluateRig(frame.rig, 'pose')[0]!;
+  assert.ok(Math.hypot(bone.end.x - 50, bone.end.y - 60) < 1e-9);
+  doc.setClipKeys(edited);
+  assert.equal(doc.scene, sceneBefore); assert.equal(doc.rig, rigBefore);
+  assert.equal(doc.rig.bones[0]!.length, 20);
+});
+
+test('stage edits reject unrepresentable new artwork shear and protected targets atomically', () => {
+  const doc = document(scene([group('g', [leaf('a')], { transform: transform(0, 0, 0, 2, 1) })]));
+  const clip = doc.clips[0]!, before = doc.clips;
+  assert.throws(() => stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, 1, ['a'], transform(0, 0, Math.PI / 4)), /shear/);
+  assert.equal(doc.clips, before);
+  const locked = document(scene([leaf('a', { locked: true })]));
+  const edited = stageArtworkKeys(locked.scene, locked.rig, locked.bindings, locked.weightedBindings, locked.clips[0]!, 1, ['a'], transform(5, 0));
+  assert.throws(() => locked.setClipKeys(edited), /locked/);
+  assert.equal(locked.clips[0]!.tracks.length, 0);
 });

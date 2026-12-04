@@ -12,6 +12,19 @@ import type { Influence } from './skinning.ts';
 export const MIN_WEIGHTED_SPACING = 1;
 export const MAX_WEIGHTED_SPACING = 128;
 export const MAX_WEIGHTED_BONES = 256;
+export type AutomaticWeightPreset = 'tight' | 'balanced' | 'smooth';
+export interface BoneWeightEnvelope {
+  readonly boneId: string;
+  /** Capsule radius in artboard units. */
+  readonly range: number;
+  /** Fraction of the radius occupied by the smooth outer falloff. */
+  readonly softness: number;
+}
+export interface AutomaticWeightSettings {
+  readonly preset: AutomaticWeightPreset;
+  readonly bones: readonly BoneWeightEnvelope[];
+}
+const AUTOMATIC_WARNING = 'Automatic weighting: ';
 export interface WeightedBinding {
   readonly nodeId: string;
   readonly spacing: number;
@@ -19,6 +32,7 @@ export interface WeightedBinding {
   readonly inverseBinds: readonly Affine[];
   readonly parts: readonly WeightedPart[];
   readonly warnings: readonly string[];
+  readonly automatic?: AutomaticWeightSettings;
 }
 export interface WeightedPart {
   readonly fill: string;
@@ -83,20 +97,79 @@ function bonesFor(rig: RigState, mode: RigMode): readonly EvaluatedRigBone[] {
   return bones;
 }
 
-/** Squared inverse distance to rest bone SEGMENTS, not joints. A spacing/2 softening
- * radius avoids singular weights at joints and shares influence between connected bones.
- * We keep the nearest four segments; ties use lexical bone ID order (the palette order).
- * This intentionally predictable proximity heuristic is not a heat/diffusion solver. */
-function proximity(point: Point, bones: readonly EvaluatedRigBone[], spacing: number): readonly Influence[] {
-  const distances = bones.map((bone, index) => {
-    const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y, length = Math.hypot(dx, dy);
-    const ux = length ? dx / length : 0, uy = length ? dy / length : 0;
-    const projection = Math.max(0, Math.min(length, (point.x - bone.start.x) * ux + (point.y - bone.start.y) * uy));
-    return { bone: index, distance: Math.hypot(point.x - bone.start.x - projection * ux, point.y - bone.start.y - projection * uy) };
-  }).sort((a, b) => a.distance - b.distance || a.bone - b.bone).slice(0, 4);
-  const radius = Math.max(0.5, spacing / 2);
-  return normalizeWeights(distances.map(({ bone, distance }) => ({ bone, weight: (radius / Math.hypot(distance, radius)) ** 2 })),
-    bones.length, distances[0]?.bone ?? 0);
+export function automaticWeightSettings(rig: RigState, spacing: number, preset: AutomaticWeightPreset = 'balanced'): AutomaticWeightSettings {
+  if (!['tight', 'balanced', 'smooth'].includes(preset)) throw new Error('Unknown automatic weighting preset');
+  const scale = preset === 'tight' ? 0.5 : preset === 'smooth' ? 2 : 1;
+  const softness = preset === 'tight' ? 0.2 : preset === 'smooth' ? 0.85 : 0.5;
+  return Object.freeze({ preset, bones: Object.freeze(bonesFor(rig, 'setup').map(bone => Object.freeze({
+    boneId: bone.id, range: Math.min(1e9, Math.max(spacing * 2, Math.hypot(bone.end.x - bone.start.x, bone.end.y - bone.start.y) * scale)), softness,
+  }))) });
+}
+
+function distanceToBone(point: Point, bone: EvaluatedRigBone): number {
+  const dx = bone.end.x - bone.start.x, dy = bone.end.y - bone.start.y, length = Math.hypot(dx, dy);
+  const ux = length ? dx / length : 0, uy = length ? dy / length : 0;
+  const along = Math.max(0, Math.min(length, (point.x - bone.start.x) * ux + (point.y - bone.start.y) * uy));
+  return Math.hypot(point.x - bone.start.x - along * ux, point.y - bone.start.y - along * uy);
+}
+
+function nearestBoneIndex(point: Point, bones: readonly EvaluatedRigBone[]): number {
+  let nearest = 0, nearestDistance = Infinity;
+  for (const [index, bone] of bones.entries()) {
+    const distance = distanceToBone(point, bone);
+    if (distance < nearestDistance) { nearest = index; nearestDistance = distance; }
+  }
+  return nearest;
+}
+
+/** Reweight only the existing fixed samples. A finite capsule gates softened inverse-distance
+ * weights; its outer softness band uses smoothstep. No diffusion or contour resampling occurs.
+ * Uncovered samples use exactly the nearest segment, with lexical ID tie-breaking. */
+export function automaticWeightedBinding(binding: WeightedBinding, rig: RigState, settings: AutomaticWeightSettings): WeightedBinding {
+  const bones = bonesFor(rig, 'setup');
+  if (!bones.length) throw new Error('Create at least one bone before automatic weighting');
+  if (!['tight', 'balanced', 'smooth'].includes(settings.preset)) throw new Error('Unknown automatic weighting preset');
+  const byId = new Map<string, BoneWeightEnvelope>();
+  const boneIds = Object.freeze(bones.map(bone => bone.id));
+  const palette = new Map(boneIds.map((id, index) => [id, index]));
+  for (const envelope of settings.bones) {
+    if (!palette.has(envelope.boneId) || !bones.some(bone => bone.id === envelope.boneId) || byId.has(envelope.boneId)) {
+      throw new Error('Automatic weighting envelopes must reference unique binding bones');
+    }
+    if (!Number.isFinite(envelope.range) || envelope.range <= 0 || envelope.range > 1e9
+      || !Number.isFinite(envelope.softness) || envelope.softness < 0 || envelope.softness > 1) {
+      throw new Error('Bone range must be positive and at most 1000000000; softness must be between zero and one');
+    }
+    byId.set(envelope.boneId, Object.freeze({ ...envelope }));
+  }
+  const radius = Math.max(0.5, binding.spacing / 2);
+  const exponent = settings.preset === 'tight' ? 4 : settings.preset === 'smooth' ? 1 : 2;
+  let uncovered = 0;
+  const parts = Object.freeze(binding.parts.map(part => Object.freeze({ ...part,
+    contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(sample => {
+      let nearest = 0, nearestDistance = Infinity;
+      const influences: Influence[] = [];
+      for (const bone of bones) {
+        const index = palette.get(bone.id)!, distance = distanceToBone(sample.point, bone);
+        if (distance < nearestDistance) { nearest = index; nearestDistance = distance; }
+        const envelope = byId.get(bone.id);
+        if (!envelope || distance > envelope.range) continue;
+        const inner = envelope.range * (1 - envelope.softness);
+        const t = distance <= inner ? 0 : (distance / envelope.range - (1 - envelope.softness)) / envelope.softness;
+        const gate = 1 - t * t * (3 - 2 * t);
+        const weight = gate * (radius / Math.hypot(distance, radius)) ** exponent;
+        if (weight > 0) influences.push({ bone: index, weight });
+      }
+      if (!influences.length) uncovered++;
+      return Object.freeze({ point: sample.point, influences: normalizeWeights(influences, boneIds.length, nearest) });
+    })))),
+  })));
+  const warnings = binding.warnings.filter(warning => !warning.startsWith(AUTOMATIC_WARNING));
+  if (uncovered) warnings.push(`${AUTOMATIC_WARNING}${uncovered} uncovered contour samples use the nearest bone. Increase bone range to cover them.`);
+  const automatic = Object.freeze({ preset: settings.preset, bones: Object.freeze([...byId.values()]) });
+  const samePalette = boneIds.length === binding.boneIds.length && boneIds.every((id, index) => id === binding.boneIds[index]);
+  const inverseBinds = samePalette ? binding.inverseBinds : Object.freeze(bones.map(bone => Object.freeze(inverse(bone.world))));
+  return Object.freeze({ ...binding, boneIds: samePalette ? binding.boneIds : boneIds, inverseBinds, parts, warnings: Object.freeze(warnings), automatic });
 }
 
 function mesh(part: WeightedPart): RestMesh {
@@ -130,15 +203,15 @@ export function createWeightedBinding(node: PathNode, artworkWorld: Affine, rig:
     contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(localPoint => {
       const point = Object.freeze(transformPoint(artworkWorld, localPoint));
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Artwork samples exceed the finite numeric range');
-      return Object.freeze({ point, influences: proximity(point, bones, spacing) });
+      return Object.freeze({ point, influences: Object.freeze([]) });
     })))),
   })));
   for (const part of parts) mesh(part);
-  return Object.freeze({
+  return automaticWeightedBinding(Object.freeze({
     nodeId: node.id, spacing, boneIds: Object.freeze(bones.map(bone => bone.id)),
     inverseBinds: Object.freeze(bones.map(bone => Object.freeze(inverse(bone.world)))),
     parts, warnings: Object.freeze([...coarseSpacingWarnings(parts.map(part => part.contours[0]!.map(sample => sample.point)), spacing)]),
-  });
+  }), rig, automaticWeightSettings(rig, spacing));
 }
 
 /** Returns artboard contours, independent of any current rigid ancestor. Never resample a pose.
@@ -210,17 +283,24 @@ export function rebindWeightedRest(oldRig: RigState, newRig: RigState, bindings:
   const result = new Map<string, WeightedBinding>();
   for (const [id, binding] of bindings) {
     const remap = binding.boneIds.map(boneId => indices.get(boneId));
+    let uncovered = 0;
     const parts = Object.freeze(binding.parts.map(part => Object.freeze({ ...part,
       contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(sample => {
         const surviving = sample.influences.flatMap(influence => {
           const bone = remap[influence.bone];
           return bone === undefined ? [] : [{ bone, weight: influence.weight }];
         });
+        if (!surviving.length) uncovered++;
         return Object.freeze({ point: sample.point, influences: surviving.length
-          ? normalizeWeights(surviving, bones.length, 0) : proximity(sample.point, bones, binding.spacing) });
+          ? normalizeWeights(surviving, bones.length, 0) : normalizeWeights([], bones.length, nearestBoneIndex(sample.point, bones)) });
       })))),
     })));
-    result.set(id, Object.freeze({ ...binding, boneIds, inverseBinds, parts }));
+    const automatic = binding.automatic ? Object.freeze({ ...binding.automatic,
+      bones: Object.freeze(binding.automatic.bones.filter(envelope => indices.has(envelope.boneId))),
+    }) : undefined;
+    const warnings = uncovered ? Object.freeze([...binding.warnings,
+      `${AUTOMATIC_WARNING}${uncovered} samples lost their influences after a rig edit and use the nearest bone.`]) : binding.warnings;
+    result.set(id, Object.freeze({ ...binding, boneIds, inverseBinds, parts, warnings, ...(automatic ? { automatic } : {}) }));
   }
   return result;
 }

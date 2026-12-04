@@ -1,0 +1,117 @@
+{
+  "character": "05-nori-noodle",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "chain-0",
+      "parent": null,
+      "start": [
+        176,
+        143
+      ],
+      "end": [
+        144,
+        206
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-1",
+      "parent": "chain-0",
+      "start": [
+        144,
+        206
+      ],
+      "end": [
+        215,
+        259
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-2",
+      "parent": "chain-1",
+      "start": [
+        215,
+        259
+      ],
+      "end": [
+        304,
+        280
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-3",
+      "parent": "chain-2",
+      "start": [
+        304,
+        280
+      ],
+      "end": [
+        359,
+        331
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-4",
+      "parent": "chain-3",
+      "start": [
+        359,
+        331
+      ],
+      "end": [
+        311,
+        383
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-5",
+      "parent": "chain-4",
+      "start": [
+        311,
+        383
+      ],
+      "end": [
+        225,
+        403
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-6",
+      "parent": "chain-5",
+      "start": [
+        225,
+        403
+      ],
+      "end": [
+        180,
+        443
+      ],
+      "target": null
+    },
+    {
+      "name": "chain-7",
+      "parent": "chain-6",
+      "start": [
+        180,
+        443
+      ],
+      "end": [
+        214,
+        464
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

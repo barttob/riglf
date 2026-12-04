@@ -1,0 +1,143 @@
+{
+  "character": "11-scribble-offset",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    -240.0,
+    -240.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        0,
+        55
+      ],
+      "end": [
+        0,
+        -5
+      ],
+      "target": "body"
+    },
+    {
+      "name": "head",
+      "parent": "root",
+      "start": [
+        0,
+        -5
+      ],
+      "end": [
+        0,
+        -103
+      ],
+      "target": "head"
+    },
+    {
+      "name": "left-upper-arm",
+      "parent": "root",
+      "start": [
+        -35,
+        -7
+      ],
+      "end": [
+        -99,
+        14
+      ],
+      "target": null
+    },
+    {
+      "name": "left-forearm",
+      "parent": "left-upper-arm",
+      "start": [
+        -99,
+        14
+      ],
+      "end": [
+        -148,
+        49
+      ],
+      "target": null
+    },
+    {
+      "name": "left-thigh",
+      "parent": "root",
+      "start": [
+        -29,
+        55
+      ],
+      "end": [
+        -49,
+        110
+      ],
+      "target": null
+    },
+    {
+      "name": "left-shin",
+      "parent": "left-thigh",
+      "start": [
+        -49,
+        110
+      ],
+      "end": [
+        -64,
+        164
+      ],
+      "target": null
+    },
+    {
+      "name": "right-upper-arm",
+      "parent": "root",
+      "start": [
+        35,
+        -7
+      ],
+      "end": [
+        99,
+        14
+      ],
+      "target": null
+    },
+    {
+      "name": "right-forearm",
+      "parent": "right-upper-arm",
+      "start": [
+        99,
+        14
+      ],
+      "end": [
+        148,
+        49
+      ],
+      "target": null
+    },
+    {
+      "name": "right-thigh",
+      "parent": "root",
+      "start": [
+        29,
+        55
+      ],
+      "end": [
+        49,
+        110
+      ],
+      "target": null
+    },
+    {
+      "name": "right-shin",
+      "parent": "right-thigh",
+      "start": [
+        49,
+        110
+      ],
+      "end": [
+        64,
+        164
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

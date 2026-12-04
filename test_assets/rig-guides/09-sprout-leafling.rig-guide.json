@@ -1,0 +1,221 @@
+{
+  "character": "09-sprout-leafling",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        243,
+        305
+      ],
+      "end": [
+        243,
+        245
+      ],
+      "target": "body"
+    },
+    {
+      "name": "back-left-upper",
+      "parent": "root",
+      "start": [
+        173,
+        309
+      ],
+      "end": [
+        175,
+        365
+      ],
+      "target": null
+    },
+    {
+      "name": "back-left-lower",
+      "parent": "back-left-upper",
+      "start": [
+        175,
+        365
+      ],
+      "end": [
+        177,
+        419
+      ],
+      "target": null
+    },
+    {
+      "name": "back-right-upper",
+      "parent": "root",
+      "start": [
+        212,
+        309
+      ],
+      "end": [
+        214,
+        365
+      ],
+      "target": null
+    },
+    {
+      "name": "back-right-lower",
+      "parent": "back-right-upper",
+      "start": [
+        214,
+        365
+      ],
+      "end": [
+        216,
+        419
+      ],
+      "target": null
+    },
+    {
+      "name": "front-left-upper",
+      "parent": "root",
+      "start": [
+        283,
+        309
+      ],
+      "end": [
+        285,
+        365
+      ],
+      "target": null
+    },
+    {
+      "name": "front-left-lower",
+      "parent": "front-left-upper",
+      "start": [
+        285,
+        365
+      ],
+      "end": [
+        287,
+        419
+      ],
+      "target": null
+    },
+    {
+      "name": "front-right-upper",
+      "parent": "root",
+      "start": [
+        322,
+        309
+      ],
+      "end": [
+        324,
+        365
+      ],
+      "target": null
+    },
+    {
+      "name": "front-right-lower",
+      "parent": "front-right-upper",
+      "start": [
+        324,
+        365
+      ],
+      "end": [
+        326,
+        419
+      ],
+      "target": null
+    },
+    {
+      "name": "neck",
+      "parent": "root",
+      "start": [
+        293,
+        272
+      ],
+      "end": [
+        333,
+        225
+      ],
+      "target": "head"
+    },
+    {
+      "name": "tail-1",
+      "parent": "root",
+      "start": [
+        151,
+        256
+      ],
+      "end": [
+        100,
+        245
+      ],
+      "target": null
+    },
+    {
+      "name": "tail-2",
+      "parent": "tail-1",
+      "start": [
+        100,
+        245
+      ],
+      "end": [
+        101,
+        216
+      ],
+      "target": null
+    },
+    {
+      "name": "left-leaf-1",
+      "parent": "neck",
+      "start": [
+        327,
+        193
+      ],
+      "end": [
+        303,
+        142
+      ],
+      "target": null
+    },
+    {
+      "name": "left-leaf-2",
+      "parent": "left-leaf-1",
+      "start": [
+        303,
+        142
+      ],
+      "end": [
+        283,
+        91
+      ],
+      "target": null
+    },
+    {
+      "name": "right-leaf-1",
+      "parent": "neck",
+      "start": [
+        349,
+        196
+      ],
+      "end": [
+        376,
+        151
+      ],
+      "target": null
+    },
+    {
+      "name": "right-leaf-2",
+      "parent": "right-leaf-1",
+      "start": [
+        376,
+        151
+      ],
+      "end": [
+        395,
+        110
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

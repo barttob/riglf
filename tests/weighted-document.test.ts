@@ -7,7 +7,7 @@ import { evaluateRig } from '../src/rig/authoring.ts';
 import type { RigMode, RigState } from '../src/rig/authoring.ts';
 import { evaluateRigid } from '../src/rig/binding.ts';
 import type { RigidBindings } from '../src/rig/binding.ts';
-import { evaluateWeighted } from '../src/rig/weighted.ts';
+import { automaticWeightSettings, automaticWeightedBinding, evaluateWeighted } from '../src/rig/weighted.ts';
 import type { WeightedBinding, WeightedBindings } from '../src/rig/weighted.ts';
 import type { GroupNode, PaintStyle, PathNode, SceneNode, SvgScene } from '../src/scene/types.ts';
 
@@ -498,4 +498,94 @@ test('weighted commands honor mode, root protection and empty-selection no-ops w
   assert.throws(() => doc.bindWeighted(8), /Setup/);
   assert.throws(() => doc.unbindWeighted(), /Setup/);
   unchanged(doc, posed);
+});
+
+test('fixed-sample candidates preserve manual weights, saved state and redo until one explicit Apply command', () => {
+  const doc = new ArtworkDocument(scene());
+  const [first] = chain(doc), source = bind(doc);
+  doc.setVertexWeight('a', first, [{ part: 0, contour: 0, vertex: 0 }], 0.123);
+  const manual = doc.weightedBindings.get('a')!;
+  doc.rename('a', 'temporary'); doc.undo();
+  const before = capture(doc), saved = doc.projectState();
+  const settings = automaticWeightSettings(doc.rig, source.spacing, 'smooth');
+  const preview = automaticWeightedBinding(doc.automaticWeightSource('a', 1), doc.rig, settings);
+  unchanged(doc, before);
+  assert.deepEqual(doc.projectState(), saved, 'candidate weights are not serialized');
+  assert.equal(preview.spacing, manual.spacing, 'preview ignores new spacing on an existing binding');
+  assert.deepEqual(restPoints(preview), restPoints(manual));
+  assert.notDeepEqual(preview.parts, manual.parts);
+  assert.equal(doc.canRedo, true, 'cancelling a view-only candidate leaves redo untouched');
+  assert.equal(doc.applyAutomaticWeights('a', settings, 1), true);
+  assert.equal(doc.undoLabel, 'Apply automatic weights');
+  assert.deepEqual(doc.weightedBindings.get('a'), preview);
+  doc.undo(); assert.equal(doc.weightedBindings.get('a'), manual);
+  doc.redo(); assert.deepEqual(doc.weightedBindings.get('a'), preview);
+});
+
+test('settings-only automatic edits are undoable and retain config on duplicate and bone deletion', () => {
+  const doc = new ArtworkDocument(scene());
+  const [first, second] = chain(doc); bind(doc);
+  const settings = { preset: 'balanced' as const, bones: [
+    { boneId: first, range: 1000, softness: 0 }, { boneId: second, range: 1000, softness: 0 },
+  ] };
+  doc.applyAutomaticWeights('a', settings);
+  const original = doc.weightedBindings.get('a')!;
+  assert.equal(doc.applyAutomaticWeights('a', { ...settings, bones: settings.bones.map(bone => ({ ...bone, range: 2000 })) }), true);
+  assert.deepEqual(doc.weightedBindings.get('a')!.parts, original.parts, 'hard envelope size can change settings without changing weights');
+  doc.undo(); assert.equal(doc.weightedBindings.get('a'), original);
+  doc.duplicate();
+  const copy = doc.weightedBindings.get(doc.selection[0]!)!;
+  assert.equal(copy.automatic, original.automatic);
+  doc.deleteBone(second);
+  assert.deepEqual(doc.weightedBindings.get(copy.nodeId)!.automatic!.bones.map(bone => bone.boneId), [first]);
+  doc.undo(); assert.equal(doc.weightedBindings.get(copy.nodeId), copy);
+});
+
+test('initial automatic candidates do not bind until Apply and reject unsupported or protected artwork', () => {
+  const doc = new ArtworkDocument(scene());
+  chain(doc); doc.select(['a']);
+  const before = capture(doc), candidate = doc.automaticWeightSource('a', 6);
+  unchanged(doc, before); assert.equal(doc.weightedBindings.size, 0);
+  doc.applyAutomaticWeights('a', candidate.automatic!, 6);
+  assert.deepEqual(doc.weightedBindings.get('a'), candidate);
+  doc.undo(); assert.equal(doc.weightedBindings.size, 0);
+  doc.setMode('pose');
+  assert.throws(() => doc.applyAutomaticWeights('a', candidate.automatic!, 6), /Setup/);
+  const invalid = new ArtworkDocument(scene([path('bad', { paint: { ...PAINT, stroke: '#000' } })]));
+  chain(invalid);
+  assert.throws(() => invalid.automaticWeightSource('bad'), /stroke/i);
+});
+
+test('artboard resize changes canvas extents only, validates atomically, and shares bounded undo history', () => {
+  const doc = new ArtworkDocument({ ...scene(), viewBox: { minX: 12, minY: -10, width: 200, height: 160 } });
+  chain(doc); bind(doc);
+  const source = doc.scene, rig = doc.rig, weighted = doc.weightedBindings;
+  assert.equal(doc.resizeArtboard(300, 240), true);
+  assert.deepEqual(doc.scene.viewBox, { minX: 12, minY: -10, width: 300, height: 240 });
+  assert.equal(doc.scene.root, source.root); assert.equal(doc.rig, rig); assert.equal(doc.weightedBindings, weighted);
+  assert.equal(doc.undoLabel, 'Resize artboard');
+  doc.undo(); assert.equal(doc.scene, source);
+  doc.redo(); assert.equal(doc.scene.width, 300);
+  for (const width of [0, -1, NaN, Infinity, 1e9 + 1]) assert.throws(() => doc.resizeArtboard(width, 10), /dimensions/);
+  const valid = doc.scene;
+  doc.setCommitValidator(() => { throw new Error('Rejected canvas'); });
+  assert.throws(() => doc.resizeArtboard(400, 200), /Rejected canvas/);
+  assert.equal(doc.scene, valid);
+  doc.setCommitValidator(null); doc.setMode('pose');
+  const poseRig = doc.rig;
+  assert.equal(doc.resizeArtboard(20, 20), true, 'extent-only resize is safe in Pose');
+  assert.equal(doc.rig, poseRig);
+  assert.equal(doc.hasActiveGesture, false);
+  doc.beginBoneGesture(doc.rig.bones[0]!.id, 'Pose gesture');
+  assert.equal(doc.hasActiveGesture, true);
+  assert.throws(() => doc.resizeArtboard(30, 30), /gesture/);
+  doc.cancelGesture();
+  assert.equal(doc.hasActiveGesture, false);
+  doc.setAnimating(true);
+  assert.equal(doc.resizeArtboard(30, 30), true, 'extent-only resize is safe in Animate');
+  assert.equal(doc.rig, poseRig);
+  doc.undo();
+  const redo = doc.redoLabel;
+  assert.equal(doc.resizeArtboard(20, 20), false);
+  assert.equal(doc.redoLabel, redo, 'no-op resize preserves redo');
 });

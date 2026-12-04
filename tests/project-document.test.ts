@@ -36,7 +36,8 @@ function scene(): SvgScene {
 }
 function project(document: ArtworkDocument): ProjectFile {
   return {
-    format: PROJECT_FORMAT, version: PROJECT_VERSION, name: 'Authored project',
+    format: PROJECT_FORMAT, version: PROJECT_VERSION, name: 'Authored project', activeArtboardId: 'artboard-1', nextArtboard: 2,
+    artboards: [{ id: 'artboard-1', name: 'Artwork',
     source: { filename: 'original.svg', originalSource: '<svg xmlns="http://www.w3.org/2000/svg"><script>untrusted()</script></svg>' },
     document: document.projectState(),
     editor: {
@@ -45,6 +46,7 @@ function project(document: ArtworkDocument): ProjectFile {
       rigVisible: true, meshVisible: true, expanded: ['root'], camera: { x: 17, y: -3, zoom: 1.5 },
       timeline: { clipId: document.clips[0]?.id ?? null, seconds: 0.75, fps: 30, speed: 0.5, loop: true },
     },
+    }],
   };
 }
 function authored(): ArtworkDocument {
@@ -74,9 +76,9 @@ test('project roundtrip restores authored scene, corrected weighted samples, rig
   const document = authored();
   const saved = document.projectState();
   const decoded = decodeProject(encodeProject(project(document)));
-  const restored = ArtworkDocument.fromProject(decoded);
+  const restored = ArtworkDocument.fromProject(decoded.artboards[0]!);
   assert.deepEqual(restored.projectState(), saved);
-  assert.equal(restored.scene, decoded.document.scene, 'use the saved scene rather than re-importing the original source');
+  assert.equal(restored.scene, decoded.artboards[0]!.document.scene, 'use the saved scene rather than re-importing the original source');
   assert.deepEqual(restored.selection, document.selection);
   assert.deepEqual(restored.rigSelection, { id: 'bone-2', part: 'tip' });
   assert.equal(restored.mode, 'pose');
@@ -101,7 +103,7 @@ test('project roundtrip restores authored scene, corrected weighted samples, rig
 test('restoring all edit modes preserves artwork or bone selection without resetting pose', () => {
   const document = authored();
   document.select(['rigid', 'weighted']);
-  const saved = project(document);
+  const saved = project(document).artboards[0]!;
   for (const mode of ['setup', 'pose', 'animate'] as const) {
     const restored = ArtworkDocument.fromProject({ ...saved, editor: { ...saved.editor, mode } });
     assert.equal(restored.mode, mode === 'setup' ? 'setup' : 'pose');
@@ -129,7 +131,7 @@ test('allocator counters and reservations survive undone node, bone and clip bra
   const state = document.projectState();
   // Live IDs only: the counters, not removed-ID reservations, prevent reuse across save/reopen.
   assert.deepEqual(state.ids, { nextNode: 3, nextBone: 3, nextClip: 3, usedNodeIds: ['root', 'weighted', 'rigid', 'edit-1'] });
-  const restored = ArtworkDocument.fromProject(decodeProject(encodeProject(project(document))));
+  const restored = ArtworkDocument.fromProject(decodeProject(encodeProject(project(document))).artboards[0]!);
   assert.equal(restored.canRedo, false);
   for (const current of [document, restored]) {
     current.setMode('setup');
@@ -163,7 +165,7 @@ test('a commit validator rejection rolls the command back without consuming redo
 
 test('opened projects start fresh history and subsequent authored commands undo and redo normally', () => {
   const original = authored();
-  const restored = ArtworkDocument.fromProject(decodeProject(encodeProject(project(original))));
+  const restored = ArtworkDocument.fromProject(decodeProject(encodeProject(project(original))).artboards[0]!);
   restored.setAnimating(false);
   restored.setMode('setup');
   restored.select(['weighted']);

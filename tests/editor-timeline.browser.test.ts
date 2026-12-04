@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import { startEditorServer } from '../scripts/editor.ts';
 
 async function field(page: Page, id: string, value: string): Promise<void> {
@@ -51,7 +51,7 @@ test('timeline authors and edits a weighted elbow clip with shared undo and dete
     await page.locator('#hierarchy').getByRole('treeitem', { name: 'Continuous arm', exact: true }).locator(':scope > .tree-row').click();
     await page.locator('#bind-weighted').click();
     const original = await geometry(page);
-    assert.ok(original[0]?.includes('L'), 'Real weighted geometry exists before animation');
+    assert.ok(original[0]?.includes('C'), 'Real weighted geometry exists before animation');
     await page.locator(`#skeleton-tree [data-bone-id="${child}"] > .tree-row`).click();
     await page.locator('#mode-animate').click();
     assert.equal(await page.locator('#mode-pose').getAttribute('aria-pressed'), 'false');
@@ -142,11 +142,141 @@ test('timeline authors and edits a weighted elbow clip with shared undo and dete
     await field(page, 'timeline-frame', '120');
     await mkdir('.proof', { recursive: true });
     await page.screenshot({ path: '.proof/timeline-elbow.png' });
+    // Animate bone posing uses the same real stage endpoint affordance, but authors clip keys.
+    await page.locator('#timeline-auto-key').check();
+    const pointer = await page.locator('#stage-camera').evaluate((element, p) => {
+      const m = (element as SVGGraphicsElement).getScreenCTM()!;
+      return [p, { x: p.x + 15, y: p.y - 10 }].map(point => {
+        const result = new DOMPoint(point.x, point.y).matrixTransform(m); return { x: result.x, y: result.y };
+      });
+    }, endTip);
+    await page.mouse.move(pointer[0]!.x, pointer[0]!.y); await page.mouse.down();
+    await page.mouse.move(pointer[1]!.x, pointer[1]!.y, { steps: 4 }); await page.mouse.up();
+    near(await tip(page, child), { x: endTip.x + 15, y: endTip.y - 10 });
+    await page.locator('#undo').click();
+    near(await tip(page, child), endTip);
+    assert.deepEqual(await geometry(page), bent, 'One undo restores all bone clip channels');
     await page.locator('#mode-setup').click();
     near(await tip(page, child), { x: 220, y: 110 });
     assert.deepEqual(await geometry(page), original, 'Animate did not rewrite rest geometry');
     await page.locator('#mode-pose').click();
     near(await tip(page, child), { x: 220, y: 110 });
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('visual timeline gestures and stage keying use real pointer actions, one undo and cancellable previews', { timeout: 30000 }, async () => {
+  const server = await startEditorServer();
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1680, height: 1100 } });
+    page.setDefaultTimeout(4000);
+    const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.url);
+    await page.locator('#svg-file').setInputFiles({ name: 'stage.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220"><rect id="moving" x="50" y="50" width="60" height="40" fill="#f80"/></svg>') });
+    await page.locator('#status').filter({ hasText: 'Imported' }).waitFor();
+    const stagePoint = async (x: number, y: number) => page.locator('#stage-camera').evaluate((element, p) => {
+      const point = new DOMPoint(p.x, p.y).matrixTransform((element as SVGGraphicsElement).getScreenCTM()!);
+      return { x: point.x, y: point.y };
+    }, { x, y });
+    const stageDrag = async (x: number, y: number, dx: number, dy: number, cancel = false) => {
+      const from = await stagePoint(x, y), to = await stagePoint(x + dx, y + dy);
+      await page.mouse.move(from.x, from.y); await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 4 });
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+    };
+    const dragKey = async (locator: Locator, dx: number, cancel = false, duplicate = false) => {
+      const box = (await locator.boundingBox())!;
+      if (duplicate) await page.keyboard.down('Alt');
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2, { steps: 4 });
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+      if (duplicate) await page.keyboard.up('Alt');
+    };
+    await page.locator('#mode-animate').click();
+    await field(page, 'timeline-clip-name', 'Direct');
+    await page.locator('#timeline-create').click();
+    assert.equal(await page.locator('#timeline-auto-key').isChecked(), false);
+    await stageDrag(80, 70, 30, 10);
+    assert.equal(await page.locator('.timeline-key').count(), 0, 'Manual stage preview does not author keys');
+    assert.match(await page.locator('#timeline-stage-state').textContent() ?? '', /Unkeyed/);
+    const saved = page.waitForEvent('download');
+    await page.locator('#save-project').click();
+    const download = await saved;
+    const project = JSON.parse(await readFile((await download.path())!, 'utf8'));
+    assert.deepEqual(project.artboards.find((board: {id:string}) => board.id === project.activeArtboardId).document.clips[0].tracks, [], 'Saving an unkeyed preview captures only authored clip state');
+    await page.locator('#timeline-set-key').click();
+    assert.equal(await page.locator('.timeline-key').count(), 5);
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('.timeline-key').count(), 0, 'A complete transform is one history entry');
+    await page.locator('#redo').click();
+    await page.locator('#timeline-auto-key').check();
+    await field(page, 'timeline-frame', '24');
+    await stageDrag(110, 80, 20, 0);
+    assert.equal(await page.locator('.timeline-key[data-key-time="1"]').count(), 5);
+    const history = await page.locator('#history-status').textContent();
+    await stageDrag(130, 80, 10, 0, true);
+    assert.equal(await page.locator('#history-status').textContent(), history, 'Cancelled stage gestures preserve history');
+    await page.locator('#undo').click();
+    assert.equal(await page.locator('.timeline-key[data-key-time="1"]').count(), 0, 'Auto-key is one undo for all channels');
+    await page.locator('#redo').click();
+
+    const x0 = page.locator('.timeline-key[data-track-index="0"][data-key-time="0"]');
+    const y0 = page.locator('.timeline-key[data-track-index="1"][data-key-time="0"]');
+    await x0.click(); await y0.click({ modifiers: ['Shift'] });
+    assert.equal(await page.locator('.timeline-key[aria-pressed="true"]').count(), 2);
+    await dragKey(x0, 60);
+    assert.equal(await page.locator('.timeline-key[data-key-time="0.5"]').count(), 2, 'Spatial multi-key drag snaps to frame time');
+    await page.locator('#undo').click();
+    await x0.click();
+    await dragKey(x0, 60, true);
+    assert.equal(await x0.count(), 1, 'Escape restores the exact source key times');
+    await dragKey(x0, 60, false, true);
+    assert.equal(await page.locator('.timeline-key[data-track-index="0"][data-key-time="0.5"]').count(), 1, 'Alt-drag duplicates');
+    await page.keyboard.press('Delete');
+    assert.equal(await page.locator('.timeline-key[data-track-index="0"][data-key-time="0.5"]').count(), 0);
+
+    await x0.click();
+    const handle = (await page.locator('#timeline-curve [data-curve-handle="0"]').boundingBox())!;
+    const beforeCurve = await page.locator('#history-status').textContent();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 20, handle.y + handle.height / 2 - 20, { steps: 3 });
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    assert.equal(await page.locator('#timeline-easing').inputValue(), 'linear');
+    assert.equal(await page.locator('#history-status').textContent(), beforeCurve, 'Cancelling curve edits preserves history');
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 20, handle.y + handle.height / 2 - 20, { steps: 3 }); await page.mouse.up();
+    assert.equal(await page.locator('#timeline-easing').inputValue(), 'cubic');
+    await page.locator('#undo').click();
+    await x0.click();
+    assert.equal(await page.locator('#timeline-easing').inputValue(), 'linear');
+    await field(page, 'timeline-zoom', '240');
+    const ruler = (await page.locator('.timeline-ruler-ticks').boundingBox())!;
+    await page.mouse.click(ruler.x + 123, ruler.y + ruler.height / 2);
+    assert.equal(Number(await page.locator('#timeline-frame').inputValue()), 12, 'Ruler scrub snaps to nearest frame');
+    await page.locator('#timeline-snap').uncheck();
+    await page.mouse.click(ruler.x + 123, ruler.y + ruler.height / 2);
+    assert.ok(Math.abs(Number(await page.locator('#timeline-seconds').inputValue()) - 0.5125) < 1e-6);
+    await page.locator('#timeline-snap').check();
+    await page.mouse.click(ruler.x + 120, ruler.y + ruler.height / 2);
+    for (const mode of ['rotate', 'scale']) {
+      const handle = (await page.locator(`[data-transform-handle="${mode}"]`).first().boundingBox())!;
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down();
+      await page.mouse.move(handle.x + handle.width / 2 + (mode === 'rotate' ? 30 : -20), handle.y + handle.height / 2 - 20, { steps: 4 }); await page.mouse.up();
+      assert.equal(await page.locator('.timeline-key[data-key-time="0.5"]').count(), 5, `${mode} authors a complete clip transform`);
+      await page.locator('#undo').click();
+      assert.equal(await page.locator('.timeline-key[data-key-time="0.5"]').count(), 0, `${mode} is one undo`);
+    }
+    await page.locator('#mode-setup').click();
+    const originalCenter = await stagePoint(80, 70);
+    await page.mouse.click(originalCenter.x, originalCenter.y);
+    const bounds = await page.locator('#selection-outline').evaluate(element => ({ x: Number(element.getAttribute('x')) + Number(element.getAttribute('width')) / 2, y: Number(element.getAttribute('y')) + Number(element.getAttribute('height')) / 2 }));
+    near(bounds, { x: 80, y: 70 });
+    assert.deepEqual(errors, []);
+    await mkdir('.proof', { recursive: true });
+    await page.locator('#mode-animate').click();
+    await page.screenshot({ path: '.proof/timeline-visual-stage.png' });
   } finally { await browser.close(); await server.close(); }
 });

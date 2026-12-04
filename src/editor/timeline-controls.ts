@@ -1,6 +1,9 @@
 import { animationDefaults } from '../animation/authoring.ts';
 import type { KeyReference } from '../animation/authoring.ts';
 import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../animation/clips.ts';
+import { captureTransformKeys, stageArtworkKeys, stageBoneKeys } from '../animation/stage-authoring.ts';
+import type { Affine } from '../math/affine.ts';
+import type { BoneEdit, RigSelection } from '../rig/authoring.ts';
 import type { ProjectTimeline } from '../project/types.ts';
 import type { ArtworkDocument } from './document.ts';
 
@@ -11,6 +14,8 @@ export interface TimelineControlsOptions {
   readonly onPreview: () => void;
   readonly onError: (error: unknown) => void;
   readonly prepare: () => boolean;
+  readonly onGestureState: (active: boolean) => void;
+  readonly onCommit: () => void;
 }
 
 type Target = { readonly target: 'bone' | 'artwork'; readonly id: string };
@@ -67,6 +72,18 @@ export class TimelineControls {
   /** Apply sends a value only after the user edits the field; otherwise easing-only edits keep each key's value. */
   private valueEdited = false;
   private originSeconds = 0;
+  private readonly autoKey = element<HTMLInputElement>('timeline-auto-key');
+  private readonly snap = element<HTMLInputElement>('timeline-snap');
+  private readonly zoom = element<HTMLInputElement>('timeline-zoom');
+  private readonly ruler = element('timeline-time-ruler');
+  private readonly curve = document.getElementById('timeline-curve') as unknown as SVGSVGElement;
+  private pixelsPerSecond = 120;
+  private staged: AnimationClip | null = null;
+  private stagedBase: AnimationClip | null = null;
+  private stageEdit: { clip: AnimationClip; authored: AnimationClip; draft: AnimationClip | null; auto: boolean; ids: readonly string[] } | null = null;
+  private pointerEdit: { pointer: number; x: number; clip: AnimationClip; keys: SelectedKey[]; duplicate: boolean; moved: boolean; valid: boolean; clickSelection: string | null } | null = null;
+  private scrubbing: number | null = null;
+  private curveEdit: { pointer: number; index: number; values: string[]; easing: string; moved: boolean } | null = null;
 
   constructor(options: TimelineControlsOptions) {
     this.options = options;
@@ -169,11 +186,50 @@ export class TimelineControls {
         ? { value: authoredValue(property, this.readNumber(this.value)), easing } : { easing };
       this.command('Edit animation keys', doc => doc.updateKeys(id, keys.map(entry => entry.ref), change), () => { this.valueEdited = false; });
     });
+    on('timeline-set-key', () => this.setStageKeys());
+    change(this.zoom, () => {
+      this.pixelsPerSecond = this.readNumber(this.zoom, 20, true);
+      this.trackContext = '';
+      this.renderTracks(this.clip());
+      this.renderTransport();
+    });
+    change(this.autoKey, () => {
+      this.autoKey.closest('label')!.classList.toggle('is-active', this.autoKey.checked);
+      this.render();
+    });
+    this.tracks.addEventListener('pointerdown', event => this.guard(() => this.beginKeyDrag(event)), { signal });
+    this.tracks.addEventListener('pointermove', event => this.guard(() => this.dragKeys(event)), { signal });
+    this.tracks.addEventListener('pointerup', event => { if (this.pointerEdit?.pointer === event.pointerId) this.guard(() => this.finishKeyDrag(false)); }, { signal });
+    this.tracks.addEventListener('pointercancel', () => this.finishKeyDrag(true), { signal });
+    this.tracks.addEventListener('lostpointercapture', () => this.finishKeyDrag(true), { signal });
+    this.ruler.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !this.clip()) return;
+      this.scrubbing = event.pointerId;
+      this.ruler.setPointerCapture(event.pointerId);
+      this.guard(() => this.scrubRuler(event));
+    }, { signal });
+    this.ruler.addEventListener('pointermove', event => { if (this.scrubbing === event.pointerId) this.guard(() => this.scrubRuler(event)); }, { signal });
+    const stopScrub = (): void => { this.scrubbing = null; };
+    this.ruler.addEventListener('pointerup', stopScrub, { signal });
+    this.ruler.addEventListener('pointercancel', stopScrub, { signal });
+    this.curve.addEventListener('pointerdown', event => this.beginCurve(event), { signal });
+    this.curve.addEventListener('pointermove', event => this.dragCurve(event), { signal });
+    this.curve.addEventListener('pointerup', () => this.guard(() => this.finishCurve(false)), { signal });
+    this.curve.addEventListener('pointercancel', () => this.finishCurve(true), { signal });
+    this.curve.addEventListener('lostpointercapture', () => this.finishCurve(true), { signal });
+    this.cubic.forEach(input => input.addEventListener('input', () => this.renderCurve(), { signal }));
     this.tracks.addEventListener('click', event => this.guard(() => this.selectKey(event)), { signal });
     // Timeline controls never invoke the workspace's artwork/bone shortcuts, except global undo/redo.
     this.panel.addEventListener('keydown', event => {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(event.key.toLowerCase())) return;
       event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.finishKeyDrag(true); this.finishCurve(true);
+        this.staged = null; this.stagedBase = null;
+        this.options.onPreview();
+        return;
+      }
       if (!(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLSelectElement)) {
         if (event.key === 'Delete' || event.key === 'Backspace') {
           event.preventDefault();
@@ -197,6 +253,7 @@ export class TimelineControls {
     window.addEventListener('blur', () => this.pause(), { signal });
     window.addEventListener('pagehide', () => this.pause(), { signal });
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.pause(); }, { signal });
+    window.addEventListener('blur', () => { this.finishKeyDrag(true); this.finishCurve(true); }, { signal });
     this.render();
   }
 
@@ -207,6 +264,110 @@ export class TimelineControls {
     return { clipId: this.clipId!, seconds: this.playhead, loop: false };
   }
   get playing(): boolean { return this.running; }
+  get previewClip(): AnimationClip | null { return this.staged; }
+
+  discardStagePreview(): void {
+    this.staged = null; this.stagedBase = null;
+    this.render(); this.options.onPreview();
+  }
+
+  /** End view-only and authored previews before switching the owning artboard. */
+  cancelInteractions(): void {
+    this.pause();
+    this.finishKeyDrag(true);
+    this.finishCurve(true);
+    const pointer = this.scrubbing;
+    this.scrubbing = null;
+    if (pointer !== null && this.ruler.hasPointerCapture(pointer)) this.ruler.releasePointerCapture(pointer);
+    if (this.stageEdit) {
+      this.options.getDocument()?.cancelGesture();
+      this.stageEdit = null;
+      this.options.onGestureState(false);
+    }
+    this.staged = null;
+    this.stagedBase = null;
+    this.render();
+    this.options.onPreview();
+  }
+
+  artworkGesture(phase: 'start' | 'preview' | 'commit' | 'cancel', delta: Affine): boolean {
+    return this.stageGesture(phase, null, clip => {
+      const doc = this.options.getDocument()!;
+      return stageArtworkKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, this.playhead, this.stageEdit!.ids, delta);
+    });
+  }
+
+  boneGesture(phase: 'start' | 'preview' | 'commit' | 'cancel', selection: RigSelection, edit: BoneEdit): boolean {
+    return this.stageGesture(phase, { target: 'bone', id: selection.id }, clip => {
+      const doc = this.options.getDocument()!;
+      return stageBoneKeys(doc.scene, doc.rig, doc.bindings, doc.weightedBindings, clip, this.playhead, selection.id, edit);
+    });
+  }
+
+  private stageGesture(phase: 'start' | 'preview' | 'commit' | 'cancel', target: Target | null, edit: (clip: AnimationClip) => AnimationClip): boolean {
+    const doc = this.options.getDocument();
+    if (!doc?.animating) return false;
+    try {
+      if (phase === 'start') {
+        if (!this.prepare()) return false;
+        const clip = this.staged ?? this.clip();
+        if (!clip) throw new Error('Create a clip before manipulating animation on stage');
+        const auto = this.autoKey.checked;
+        this.stageEdit = { clip, authored: this.stagedBase ?? this.clip()!, draft: this.staged, auto, ids: [...doc.selection] };
+        // Even manual staging holds an idle-blocking transaction; it never changes authored data.
+        doc.beginClipGesture(clip.id, target ? 'Pose animation bone' : 'Transform animation artwork');
+        if (auto) { this.staged = null; this.stagedBase = null; }
+        this.options.onGestureState(true);
+        return true;
+      }
+      const gesture = this.stageEdit;
+      if (!gesture) return false;
+      if (phase === 'cancel') {
+        doc.cancelGesture();
+        this.staged = gesture.draft;
+        this.stagedBase = gesture.draft ? gesture.authored : null;
+      } else {
+        const clip = edit(gesture.clip);
+        // Validate previews through the shared authoring boundary in both keying modes.
+        doc.previewClip(clip);
+        if (!gesture.auto) {
+          doc.previewClip(gesture.authored);
+          this.staged = clip === gesture.clip ? gesture.draft : clip;
+          this.stagedBase = gesture.authored;
+        }
+        if (phase === 'preview') { this.options.onPreview(); return true; }
+        if (gesture.auto) { doc.commitGesture(); this.staged = null; this.stagedBase = null; }
+        else doc.cancelGesture();
+      }
+      this.stageEdit = null;
+      this.options.onGestureState(false);
+      this.render();
+      this.options.onCommit();
+      return true;
+    } catch (error) {
+      doc.cancelGesture();
+      this.staged = this.stageEdit?.draft ?? null;
+      this.stagedBase = this.stageEdit?.draft ? this.stageEdit.authored : null;
+      this.stageEdit = null;
+      this.options.onGestureState(false);
+      this.options.onCommit();
+      this.options.onError(error);
+      return false;
+    }
+  }
+
+
+  private setStageKeys(): void {
+    const doc = this.options.getDocument(), original = this.clip(), target = this.target();
+    if (!doc || !original || !target) return;
+    let clip = this.staged;
+    if (!clip) {
+      const targets: Target[] = target.target === 'bone' ? [target] : doc.selection.map(id => ({ target: 'artwork', id }));
+      clip = captureTransformKeys(doc.scene, doc.rig, original, this.playhead, targets);
+    }
+    const keyed = clip;
+    this.command('Set animation keys', current => current.setClipKeys(keyed), () => { this.staged = null; this.stagedBase = null; });
+  }
 
   projectState(): ProjectTimeline {
     return Object.freeze({
@@ -245,6 +406,7 @@ export class TimelineControls {
     if (doc !== this.document) {
       this.pause();
       this.document = doc;
+      this.staged = null; this.stagedBase = null;
       this.clipId = null;
       this.playhead = 0;
       this.selected.clear();
@@ -263,6 +425,7 @@ export class TimelineControls {
       this.selected.clear();
     }
     const clip = this.clip();
+    if (this.staged && (this.stagedBase !== clip || !doc.animating)) { this.staged = null; this.stagedBase = null; }
     if (clip !== this.clipContext) {
       this.pause();
       this.clipContext = clip;
@@ -299,6 +462,7 @@ export class TimelineControls {
     if (opacity.disabled && this.property.value === 'opacity') this.property.value = 'x';
     this.property.disabled = !target;
     element<HTMLButtonElement>('timeline-insert-key').disabled = !clip || !target;
+    element<HTMLButtonElement>('timeline-set-key').disabled = !clip || !target;
     const keys = this.selectedKeys();
     element('timeline-selected-count').textContent = keys.length ? `${keys.length} key${keys.length === 1 ? '' : 's'} selected` : 'No keys selected';
     for (const id of ['timeline-move-keys', 'timeline-duplicate-keys', 'timeline-delete-keys', 'timeline-apply-keys']) {
@@ -391,6 +555,7 @@ export class TimelineControls {
       input.disabled = this.easing.value !== 'cubic';
       input.closest<HTMLElement>('label')!.hidden = this.easing.value !== 'cubic';
     }
+    this.renderCurve();
   }
   private renderTransport(): void {
     const duration = this.clip()?.duration ?? 0;
@@ -399,23 +564,40 @@ export class TimelineControls {
     this.frame.max = String(duration * this.fps);
     this.frame.value = number(this.playhead * this.fps);
     this.time.value = number(this.playhead) + ' s';
+    element('timeline-stage-state').textContent = this.staged ? 'Unkeyed stage changes · Set key to keep; scrub / Escape to discard' : this.autoKey.checked ? 'Auto-key ON · stage gestures author keys' : 'Auto-key OFF · stage changes need Set key';
+    for (const marker of this.panel.querySelectorAll<HTMLElement>('.timeline-playhead')) marker.style.left = `${this.playhead * this.pixelsPerSecond}px`;
   }
   private renderTracks(clip: AnimationClip | null): void {
-    const context = JSON.stringify([clip, this.fps, [...this.selected]]);
+    const context = JSON.stringify([clip, this.fps, this.pixelsPerSecond, [...this.selected]]);
     if (context === this.trackContext) return;
     this.trackContext = context;
+    const width = Math.max(1, (clip?.duration ?? 2) * this.pixelsPerSecond);
+    this.ruler.style.width = `calc(var(--timeline-track-label-width) + ${width}px)`;
+    const rulerLabel = document.createElement('span'); rulerLabel.className = 'timeline-track-name'; rulerLabel.textContent = 'Seconds / frames';
+    const ticks = document.createElement('div'); ticks.className = 'timeline-ruler-ticks'; ticks.style.width = `${width}px`;
+    const step = Math.max(1, Math.ceil(this.fps * 60 / this.pixelsPerSecond));
+    const count = Math.floor((clip?.duration ?? 2) * this.fps);
+    for (let frame = 0; frame <= count; frame += step) {
+      const tick = document.createElement('span'); tick.className = 'timeline-tick'; tick.style.left = `${frame / this.fps * this.pixelsPerSecond}px`;
+      tick.textContent = `${number(frame / this.fps)}s · ${frame}`; ticks.append(tick);
+    }
+    const marker = document.createElement('span'); marker.className = 'timeline-playhead'; marker.style.left = `${this.playhead * this.pixelsPerSecond}px`; ticks.append(marker);
+    this.ruler.replaceChildren(rulerLabel, ticks);
     const rows = clip?.tracks.map((track, trackIndex) => {
       const row = document.createElement('div'); row.className = 'timeline-track';
       const label = document.createElement('span'); label.className = 'timeline-track-name';
       label.textContent = `${track.target} ${track.id} · ${track.property}`; label.title = label.textContent;
       const keys = document.createElement('div'); keys.className = 'timeline-track-keys';
+      keys.style.width = `${width}px`;
+      const playhead = document.createElement('span'); playhead.className = 'timeline-playhead'; playhead.style.left = `${this.playhead * this.pixelsPerSecond}px`; keys.append(playhead);
       keys.setAttribute('role', 'group'); keys.setAttribute('aria-label', label.textContent);
       for (const key of track.keys) {
         const button = document.createElement('button'); button.type = 'button'; button.className = 'timeline-key';
         button.dataset.key = identity(track, key.time);
         button.dataset.trackIndex = String(trackIndex);
         button.dataset.keyTime = String(key.time);
-        button.textContent = `◆ ${number(key.time * this.fps)}`;
+        button.textContent = '◆';
+        button.style.left = `${key.time * this.pixelsPerSecond}px`;
         button.title = `${label.textContent}, frame ${number(key.time * this.fps)}, ${number(key.time)} s, value ${number(displayValue(track.property, key.value))}`;
         button.setAttribute('aria-label', button.title);
         button.setAttribute('aria-pressed', String(this.selected.has(button.dataset.key)));
@@ -437,6 +619,7 @@ export class TimelineControls {
     return result;
   }
   private selectKey(event: MouseEvent): void {
+    if (event.detail > 0) return; // Pointer selection is handled at gesture start; clicks remain keyboard accessible.
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-key]');
     const key = button?.dataset.key;
     if (!key || !this.prepare()) return;
@@ -447,6 +630,118 @@ export class TimelineControls {
     if (selected) this.property.value = selected.track.property;
     this.render();
   }
+  private snapped(seconds: number): number { return this.snap.checked ? Math.round(seconds * this.fps) / this.fps : seconds; }
+
+  private scrubRuler(event: PointerEvent): void {
+    const ticks = this.ruler.querySelector('.timeline-ruler-ticks')!;
+    this.seek(this.snapped(Math.max(0, (event.clientX - ticks.getBoundingClientRect().left) / this.pixelsPerSecond)));
+  }
+
+  private beginKeyDrag(event: PointerEvent): void {
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-key]');
+    if (event.button !== 0 || !button || !this.prepare() || !this.clip()) return;
+    const identity = button.dataset.key!;
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      if (this.selected.has(identity)) this.selected.delete(identity); else this.selected.add(identity);
+    } else if (!this.selected.has(identity)) { this.selected.clear(); this.selected.add(identity); }
+    const track = this.clip()!.tracks[Number(button.dataset.trackIndex)];
+    if (track) this.property.value = track.property;
+    this.render();
+    const keys = this.selectedKeys();
+    if (!keys.length) return;
+    this.pointerEdit = { pointer: event.pointerId, x: event.clientX, clip: this.clip()!, keys, duplicate: event.altKey, moved: false, valid: true,
+      clickSelection: event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ? null : identity };
+    this.options.getDocument()!.beginClipGesture(this.clipId!, event.altKey ? 'Duplicate animation keys' : 'Move animation keys');
+    this.options.onGestureState(true);
+    this.panel.focus({ preventScroll: true });
+    this.tracks.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  private dragKeys(event: PointerEvent): void {
+    const gesture = this.pointerEdit;
+    if (!gesture || event.pointerId !== gesture.pointer || Math.abs(event.clientX - gesture.x) < 3 && !gesture.moved) return;
+    const first = Math.min(...gesture.keys.map(key => key.key.time));
+    const last = Math.max(...gesture.keys.map(key => key.key.time));
+    const time = Math.max(0, Math.min(gesture.clip.duration - (last - first), this.snapped(first + (event.clientX - gesture.x) / this.pixelsPerSecond)));
+    if (gesture.duplicate && time === first) { gesture.valid = false; return; }
+    const offset = time - first;
+    const refs = new Set(gesture.keys.map(key => identity(key.track, key.key.time)));
+    const clip = { ...gesture.clip, tracks: gesture.clip.tracks.map(track => ({ ...track, keys: track.keys.flatMap(key => {
+      if (!refs.has(identity(track, key.time))) return [key];
+      const moved = { ...key, time: key.time + offset };
+      return gesture.duplicate ? [key, moved] : [moved];
+    }).sort((a, b) => a.time - b.time) })) };
+    try {
+      this.options.getDocument()!.previewClip(clip);
+      gesture.moved = true; gesture.valid = true;
+      this.selected = new Set(gesture.keys.map(key => identity(key.track, key.key.time + offset)));
+      this.renderTracks(clip); this.options.onPreview();
+    } catch (error) { gesture.valid = false; this.options.onError(error); }
+  }
+
+  private finishKeyDrag(cancel: boolean): void {
+    const gesture = this.pointerEdit;
+    if (!gesture) return;
+    this.pointerEdit = null;
+    const doc = this.options.getDocument()!;
+    try {
+      if (cancel || !gesture.moved || !gesture.valid) {
+        doc.cancelGesture();
+        this.selected = new Set(gesture.keys.map(key => identity(key.track, key.key.time)));
+        if (!cancel && !gesture.moved && gesture.clickSelection) this.selected = new Set([gesture.clickSelection]);
+      } else doc.commitGesture();
+    } catch (error) { doc.cancelGesture(); this.options.onError(error); }
+    finally {
+      if (this.tracks.hasPointerCapture(gesture.pointer)) this.tracks.releasePointerCapture(gesture.pointer);
+      this.options.onGestureState(false); this.render(); this.options.onCommit();
+    }
+  }
+
+  private renderCurve(): void {
+    const values = this.cubic.map(input => Number(input.value));
+    if (values.some(value => !Number.isFinite(value))) return;
+    const [x1, y1, x2, y2] = values as [number, number, number, number];
+    const point = (x: number, y: number): string => `${20 + x * 160},${180 - y * 160}`;
+    this.curve.querySelector('#timeline-curve-path')!.setAttribute('d', this.easing.value === 'stepped' ? 'M20 180H180V20' : this.easing.value === 'linear' ? 'M20 180L180 20' : `M20 180C${point(x1,y1)} ${point(x2,y2)} 180 20`);
+    this.curve.querySelector('#timeline-curve-guides')!.setAttribute('d', `M20 180L${point(x1,y1)}M180 20L${point(x2,y2)}`);
+    this.curve.querySelectorAll<SVGCircleElement>('[data-curve-handle]').forEach((handle, index) => {
+      handle.setAttribute('cx', String(20 + values[index * 2]! * 160)); handle.setAttribute('cy', String(180 - values[index * 2 + 1]! * 160));
+    });
+  }
+
+  private beginCurve(event: PointerEvent): void {
+    const handle = (event.target as Element).closest('[data-curve-handle]');
+    if (!handle || event.button !== 0 || !this.prepare()) return;
+    this.curveEdit = { pointer: event.pointerId, index: Number(handle.getAttribute('data-curve-handle')), values: this.cubic.map(input => input.value), easing: this.easing.value, moved: false };
+    this.easing.value = 'cubic'; this.renderEasing();
+    this.curve.setPointerCapture(event.pointerId); event.preventDefault();
+  }
+
+  private dragCurve(event: PointerEvent): void {
+    const gesture = this.curveEdit;
+    if (!gesture || gesture.pointer !== event.pointerId) return;
+    const matrix = this.curve.getScreenCTM();
+    if (!matrix) return;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    this.cubic[gesture.index * 2]!.value = number(Math.max(0, Math.min(1, (point.x - 20) / 160)));
+    this.cubic[gesture.index * 2 + 1]!.value = number(Math.max(0, Math.min(1, (180 - point.y) / 160)));
+    gesture.moved = true; this.renderCurve();
+  }
+
+  private finishCurve(cancel: boolean): void {
+    const gesture = this.curveEdit;
+    if (!gesture) return;
+    this.curveEdit = null;
+    if (this.curve.hasPointerCapture(gesture.pointer)) this.curve.releasePointerCapture(gesture.pointer);
+    if (cancel || !gesture.moved) {
+      this.cubic.forEach((input, index) => { input.value = gesture.values[index]!; });
+      this.easing.value = gesture.easing; this.renderEasing(); return;
+    }
+    const keys = this.selectedKeys(), id = this.clipId, easing = this.readEasing();
+    if (id && keys.length) this.command('Edit animation easing', doc => doc.updateKeys(id, keys.map(key => key.ref), { easing }));
+  }
+
   private moveKeys(duplicate: boolean): void {
     const id = this.clipId, keys = this.selectedKeys();
     if (!id || !keys.length) return;
@@ -464,6 +759,7 @@ export class TimelineControls {
   }
   private seek(seconds: number): void {
     if (!this.prepare()) { this.renderTransport(); return; }
+    this.staged = null; this.stagedBase = null;
     this.playhead = Math.min(this.clip()?.duration ?? 0, seconds);
     this.renderTransport();
     this.options.onPreview();
@@ -473,6 +769,7 @@ export class TimelineControls {
     if (!this.prepare()) return;
     const clip = this.clip(), doc = this.options.getDocument();
     if (!clip || !doc?.animating) return;
+    this.staged = null; this.stagedBase = null;
     this.speed = this.readNumber(this.speedInput, 0, true);
     if (this.playhead >= clip.duration) this.playhead = 0;
     this.originTime = performance.now();

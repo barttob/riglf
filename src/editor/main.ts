@@ -13,10 +13,11 @@ import { ArtworkStage } from './stage.ts';
 import type { EditorTool, SelectionBounds } from './stage.ts';
 import { installPanelResizers } from './panels.ts';
 import { TimelineControls } from './timeline-controls.ts';
+import { installNumberScrubbing } from './number-scrub.ts';
 import { evaluateAnimationPreview } from '../animation/preview.ts';
 import { decodeProject, encodeProject, MAX_PROJECT_BYTES } from '../project/codec.ts';
-import { PROJECT_FORMAT, PROJECT_VERSION } from '../project/types.ts';
-import type { ProjectDocument, ProjectEditor, ProjectFile } from '../project/types.ts';
+import type { ProjectArtboard, ProjectEditor, ProjectFile } from '../project/types.ts';
+import { ArtworkWorkspace, defaultEditor } from './workspace.ts';
 import type { AnimationClip } from '../animation/clips.ts';
 import { evaluateRigid } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
@@ -38,17 +39,20 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K,className = '',text?
 const format = (value: number) => value.toLocaleString('en-US',{maximumFractionDigits:3});
 const abort = new AbortController();
 const signal = abort.signal;
+const removeNumberScrubbing = installNumberScrubbing();
 const hierarchy = element('hierarchy'),inspector = element('inspector-content'),status = element('status');
 const fileInput = element<HTMLInputElement>('svg-file'),importButton = element<HTMLButtonElement>('import-svg');
 const projectInput = element<HTMLInputElement>('project-file');
 const openProjectButton = element<HTMLButtonElement>('open-project'),saveProjectButton = element<HTMLButtonElement>('save-project');
 const projectErrorDialog = element<HTMLDialogElement>('project-error');
 let fileBusy = false;
+let workspaceChanging = false;
 const artboardButton = element<HTMLButtonElement>('artboard-context');
 const reportButton = element<HTMLButtonElement>('report-trigger'),reportDialog = element<HTMLDialogElement>('import-report');
 const rows = new Map<string,HTMLElement>(),expanded = new Set<string>();
 let model: ArtworkDocument | null = null;
-let documentState: {originalSource:string;filename:string;name:string} | null = null;
+let workspace = new ArtworkWorkspace();
+let activeBoardId: string | null = null;
 let focused: string | null = null;
 let activeTool: EditorTool = 'select';
 let stageGesture = false;
@@ -68,9 +72,13 @@ let autosaveStopping = false;
 
 const stage = new ArtworkStage(element('stage-host'),{
   onSelect:(id,additive) => selectNode(id,additive ? 'toggle' : 'replace'),
-  onCameraChange:camera => { element<HTMLOutputElement>('zoom-value').value = format(camera.zoom*100)+'%'; },
+  onCameraChange:camera => {
+    element<HTMLOutputElement>('zoom-value').value = format(camera.zoom*100)+'%';
+    queueMicrotask(scheduleCompletedAutosave);
+  },
   onTransform:(phase,delta) => {
     if (!model) return false;
+    if (model.animating) return timeline.artworkGesture(phase,delta);
     try {
       if (phase === 'start') {
         finishField(); finishNudge();
@@ -92,7 +100,8 @@ const stage = new ArtworkStage(element('stage-host'),{
   onSelectBone:selection => selectBone(selection),
   onCreateBone:(parentId,start,end) => runCommand('Bone created.',doc => doc.createBone(parentId,start,end)),
   onBoneTransform:(phase,selection,edit) => {
-    if (!model || !rigVisible || model.animating) return false;
+    if (!model || !rigVisible) return false;
+    if (model.animating) return timeline.boneGesture(phase,selection,edit);
     try {
       if (phase === 'start') {
         finishField(); finishNudge(); rigControls.finishGesture();
@@ -112,13 +121,15 @@ const stage = new ArtworkStage(element('stage-host'),{
     }
   },
   onSelectWeightVertex:(vertex,additive) => weightControls.selectVertex(vertex,additive),
+  onWeightTarget:nodeId => weightControls.setTarget(nodeId),
   onWeightStroke:(phase,points,brush) => {
     if (!model) return false;
     try {
       if (phase === 'start') {
         finishField(); finishNudge(); rigControls.finishGesture();
         const context = weightControls.context();
-        if (!context) return false;
+        if (!context) { status.textContent = 'Choose a bone before painting weights.'; return false; }
+        if (model.mode !== 'setup') { status.textContent = 'Switch to Setup to paint weights; Pose only previews them.'; return false; }
         model.beginWeightGesture(context.nodeId,context.boneId,brush.operation === 'smooth' ? 'Smooth weights' : 'Paint weights');
         weightGesture = true; return true;
       }
@@ -197,6 +208,8 @@ const timeline = new TimelineControls({
     catch (error) { timeline.pause(); showError(error); }
   },
   onError:error => showError(error),
+  onGestureState:active => { stageGesture = active; },
+  onCommit:() => refreshDocument(),
   prepare:() => prepareTimeline(),
 });
 const localAutosave = new LocalAutosave(createAutosaveStorage(),renderAutosaveStatus);
@@ -216,14 +229,20 @@ function renderAutosaveStatus(value: AutosaveStatus): void {
 }
 
 function authoredIdentity(): readonly unknown[] {
-  return model ? [model,model.scene,model.rig,model.bindings,model.weightedBindings,model.clips] : [];
+  return [workspace.name,workspace.active?.id,...workspace.artboards.flatMap(board => {
+    const doc = board.document,editor = doc === model ? captureEditor() : workspace.editor(board);
+    return [board.id,board.name,doc,doc.scene,doc.rig,doc.bindings,doc.weightedBindings,doc.clips,
+      doc.selection,doc.rigSelection,doc.mode,doc.animating,editor.rigVisible,editor.meshVisible,editor.expanded.join(','),
+      editor.camera.x,editor.camera.y,editor.camera.zoom,editor.timeline.clipId,editor.timeline.seconds,
+      editor.timeline.fps,editor.timeline.speed,editor.timeline.loop];
+  })];
 }
 
 function scheduleCompletedAutosave(): void {
-  if (!model || !documentState || fileBusy || restoringAutosave || autosaveStopping
-    || stageGesture || boneGesture || weightGesture || fieldGesture || nudge) return;
+  if (!model || fileBusy || workspaceChanging || restoringAutosave || autosaveStopping
+    || model.hasActiveGesture || stageGesture || boneGesture || weightGesture || fieldGesture || nudge) return;
   const identity = authoredIdentity();
-  if (autosaveIdentity?.every((value,index) => value === identity[index])) return;
+  if (autosaveIdentity?.length === identity.length && autosaveIdentity.every((value,index) => value === identity[index])) return;
   try {
     // Capture now, never from a later timer that might observe an uncommitted gesture.
     const project = captureProject();
@@ -237,11 +256,10 @@ async function recoverLocalProject(): Promise<void> {
     const checkpoint = await localAutosave.recover();
     // Explicit file intent wins even if a slow database open finishes afterward.
     if (!checkpoint || recoveryObsolete || model || fileBusy || autosaveStopping) return;
-    const project = decodeProject(checkpoint.source),next = ArtworkDocument.fromProject(project);
-    validateProjectView(project,next);
+    const project = decodeProject(checkpoint.source),next = prepareWorkspace(project);
     restoringAutosave = true;
     try {
-      publishDocument(next,{...project.source,name:project.name},project.editor);
+      publishWorkspace(next);
       autosaveIdentity = authoredIdentity();
     } finally { restoringAutosave = false; }
     element<HTMLOutputElement>('autosave-status').value = 'Recovered local autosave';
@@ -273,7 +291,7 @@ function refreshScene(): void {
   // Animate always evaluates a clip; without one, a frozen empty clip shows the rest-based defaults
   // rather than the retained manual Pose, so creating the first clip causes no jump.
   const preview = timeline.preview;
-  const clip = model.animating ? (preview && model.clips.find(candidate => candidate.id === preview.clipId)) || REST_CLIP : null;
+  const clip = model.animating ? (timeline.previewClip ?? (preview && model.clips.find(candidate => candidate.id === preview.clipId))) || REST_CLIP : null;
   if (clip) {
     const frame = evaluateAnimationPreview(model.scene,model.rig,model.bindings,model.weightedBindings,clip,
       clip === REST_CLIP ? 0 : preview!.seconds,clip === REST_CLIP ? false : preview!.loop);
@@ -282,9 +300,10 @@ function refreshScene(): void {
     stage.setAnimationPreview(frame);
   } else {
     stage.setAnimationPreview(null);
-    stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
-    stage.setWeightEditing(activeTool === 'weights' ? weightControls.context() : null);
+    stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,weightControls.candidateBindings() ?? model.weightedBindings);
+    stage.setWeightEditing(activeTool === 'weights' || weightControls.candidateBindings() !== null ? weightControls.context() : null);
   }
+  stage.setWeightEnvelopes(model.animating ? [] : weightControls.envelopes());
   const warnings = stage.deformationWarnings;
   element('deformation-warning').textContent = warnings.join(' ');
   element('deformation-warning').hidden = warnings.length === 0;
@@ -299,11 +318,12 @@ function refreshDocument(): void {
     let parent = model.parentId(id);
     while (parent) { expanded.add(parent); parent = model.parentId(parent); }
   }
-  refreshScene(); renderTree(); rigControls.render(); renderInspector(); updateActions();
+  refreshScene(); renderTree(); rigControls.render(); renderInspector(); updateActions(); renderArtboards();
   element('layer-count').textContent = String(model.nodes.size);
   artboardButton.setAttribute('aria-pressed',String(model.selection.length === 1 && model.selection[0] === model.scene.root.id));
 }
 function updateActions(): void {
+  if (!stageGesture && !boneGesture && !weightGesture && !fieldGesture && !nudge) workspace.observe();
   saveProjectButton.disabled = !model || fileBusy;
   const editable = model?.canEditSelection() ?? false;
   element<HTMLButtonElement>('tool-weights').disabled = !model?.weightedBindings.size || model.animating;
@@ -314,10 +334,10 @@ function updateActions(): void {
   element<HTMLButtonElement>('ungroup').disabled = !editable || !targets.length ||
     targets.some(node => node.kind !== 'group' || node.opacity !== 1 || node.clipPath !== null);
   const undo = element<HTMLButtonElement>('undo'),redo = element<HTMLButtonElement>('redo');
-  undo.disabled = !model?.canUndo; redo.disabled = !model?.canRedo;
-  undo.title = model?.undoLabel ? 'Undo '+model.undoLabel : 'Nothing to undo';
-  redo.title = model?.redoLabel ? 'Redo '+model.redoLabel : 'Nothing to redo';
-  element('history-status').textContent = model?.canUndo ? 'Last edit: '+model.undoLabel : 'No document edits';
+  undo.disabled = !workspace.canUndo; redo.disabled = !workspace.canRedo;
+  undo.title = workspace.undoLabel ? 'Undo '+workspace.undoLabel : 'Nothing to undo';
+  redo.title = workspace.redoLabel ? 'Redo '+workspace.redoLabel : 'Nothing to redo';
+  element('history-status').textContent = workspace.canUndo ? 'Last edit: '+workspace.undoLabel : 'No document edits';
   scheduleCompletedAutosave();
 }
 function runCommand(label: string,command: (document: ArtworkDocument) => boolean): boolean {
@@ -573,7 +593,7 @@ function renderInspector(): void {
     const node = model.selection.length === 1 ? model.nodes.get(model.selection[0]!) : null;
     const panel = section('Animation target'),name = make('h3','',bone?.name ?? node?.name ?? 'Nothing selected');
     name.id = 'selection-name';
-    panel.append(name,make('p','selection-note','Select a bone or artwork. Use the timeline Key value and Insert key controls; no keys are recorded automatically. Setup/rest and Pose remain unchanged.'));
+    panel.append(name,make('p','selection-note','Move, rotate, or scale artwork and pose bones on the stage. Use Set key to record staged changes, or enable Auto-key. Timeline fields also edit keys. Setup/rest and manual Pose remain unchanged.'));
     inspector.replaceChildren(panel);
     return;
   }
@@ -690,12 +710,15 @@ element('zoom-in').addEventListener('click',() => stage.zoomBy(1.25),{signal});
 element('zoom-out').addEventListener('click',() => stage.zoomBy(0.8),{signal});
 artboardButton.addEventListener('click',() => { if (model) selectNode(model.scene.root.id); },{signal});
 for (const [id,label,command] of [
-  ['undo','Undo.',(doc:ArtworkDocument) => doc.undo()],['redo','Redo.',(doc:ArtworkDocument) => doc.redo()],
+  ['undo','Undo.',() => workspace.undo()],['redo','Redo.',() => workspace.redo()],
   ['duplicate','Artwork duplicated.',(doc:ArtworkDocument) => doc.duplicate()],['delete','Artwork deleted.',(doc:ArtworkDocument) => doc.remove()],
   ['group','Layers grouped.',(doc:ArtworkDocument) => doc.group()],['ungroup','Layers ungrouped.',(doc:ArtworkDocument) => doc.ungroup()],
   ['bring-forward','Brought forward.',(doc:ArtworkDocument) => doc.reorder('forward')],
   ['send-backward','Sent backward.',(doc:ArtworkDocument) => doc.reorder('backward')],
-] as const) element(id).addEventListener('click',() => runCommand(label,command),{signal});
+] as const) element(id).addEventListener('click',() => {
+  if (id === 'undo' || id === 'redo') historyCommand(id === 'redo');
+  else runCommand(label,command);
+},{signal});
 window.addEventListener('keydown',event => {
   if (event.defaultPrevented || reportDialog.open || projectErrorDialog.open) return;
   const target = event.target as Element;
@@ -703,8 +726,8 @@ window.addEventListener('keydown',event => {
   const key = event.key.toLowerCase(),modifier = event.ctrlKey || event.metaKey;
   if (stageGesture || boneGesture || weightGesture) return;
   if (modifier && !event.altKey) {
-    if (key === 'z') runCommand(event.shiftKey ? 'Redo.' : 'Undo.',doc => event.shiftKey ? doc.redo() : doc.undo());
-    else if (key === 'y') runCommand('Redo.',doc => doc.redo());
+    if (key === 'z') historyCommand(event.shiftKey);
+    else if (key === 'y') historyCommand(true);
     else if (key === 'd') runCommand('Artwork duplicated.',doc => doc.duplicate());
     else if (key === 'g') runCommand(event.shiftKey ? 'Layers ungrouped.' : 'Layers grouped.',doc => event.shiftKey ? doc.ungroup() : doc.group());
     else if (event.code === 'BracketRight' || event.code === 'BracketLeft') runCommand('Layers reordered.',doc => doc.reorder(event.code === 'BracketRight' ? event.shiftKey ? 'front' : 'forward' : event.shiftKey ? 'back' : 'backward'));
@@ -735,7 +758,7 @@ window.addEventListener('keydown',event => {
     case 'r': setTool('rotate'); break;
     case 's': setTool('scale'); break;
     case 'f': if (model) stage.fit(); break;
-    case 'escape': if (nudge) finishNudge(true); else selectNode(null); break;
+    case 'escape': if (nudge) finishNudge(true); else { if (model?.animating) timeline.discardStagePreview(); selectNode(null); } break;
     case 'delete': case 'backspace':
       if (model?.rigSelection) {
         if (rigVisible) runCommand('Bone subtree deleted.',doc => doc.deleteBone(doc.rigSelection!.id));
@@ -750,11 +773,15 @@ window.addEventListener('keydown',event => {
 },{signal});
 window.addEventListener('keyup',event => { if (nudge) { nudge.keys.delete(event.key); if (!nudge.keys.size) finishNudge(); } },{signal});
 window.addEventListener('blur',() => finishNudge(),{signal});
+document.addEventListener('change',() => queueMicrotask(scheduleCompletedAutosave),{signal});
+document.addEventListener('pointerup',() => queueMicrotask(scheduleCompletedAutosave),{signal});
+document.addEventListener('click',() => queueMicrotask(scheduleCompletedAutosave),{signal});
 
 function setFileBusy(busy: boolean): void {
   fileBusy = busy;
   importButton.disabled = busy; openProjectButton.disabled = busy;
   saveProjectButton.disabled = busy || !model;
+  renderArtboards();
   if (!busy) scheduleCompletedAutosave();
 }
 
@@ -768,72 +795,148 @@ function prepareProjectAction(): boolean {
   return true;
 }
 
-function publishDocument(next: ArtworkDocument,source: {originalSource:string;filename:string;name:string},editor?: ProjectEditor): void {
-  timeline.pause();
-  stage.setScene(next.scene);
-  renderedScene = next.scene;
-  model = next; documentState = source;
-  // Rejects any command whose result could no longer be saved or autosaved, rolling it back.
-  next.setCommitValidator(state => {
-    try { encodeProject(neutralProject(state,source)); }
-    catch (error) {
-      throw new Error('This edit was not applied because the project could no longer be saved: '+(error instanceof Error ? error.message : String(error)));
-    }
-  });
-  expanded.clear();
-  if (editor) for (const id of editor.expanded) expanded.add(id);
-  else {
-    const expandInitial = (node: SceneNode,depth: number): void => {
-      if (node.kind === 'group') {
-        if (depth < 2) expanded.add(node.id);
-        for (const child of node.children) expandInitial(child,depth+1);
-      }
-    };
-    expandInitial(next.scene.root,0);
-  }
-  focused = next.selection.at(-1) ?? next.scene.root.id;
-  rigVisible = editor?.rigVisible ?? true;
-  activeTool = 'select'; stage.setTool('select');
-  for (const tool of ['select','pan','rotate','scale','bone','weights']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
-  const meshVisible = editor?.meshVisible ?? false,meshButton = element('toggle-mesh');
-  stage.setMeshVisible(meshVisible);
-  meshButton.setAttribute('aria-pressed',String(meshVisible));
-  meshButton.textContent = meshVisible ? 'Hide mesh' : 'Show mesh';
-  stage.setWeightEditing(null);
-  timeline.render();
-  if (editor) timeline.restoreProjectState(editor.timeline);
-  refreshDocument();
-  if (editor) stage.restoreCamera(editor.camera);
-  const scene = next.scene,name = scene.title || source.name;
-  element('document-name').textContent = source.name; document.title = source.name+' · Riglf';
-  element('stage-name').textContent = name;
-  element('empty-stage').hidden = true; element('artboard-size').textContent = format(scene.width)+' × '+format(scene.height)+' · SVG';
-  const labels = make('span'); labels.append(make('strong','',name),make('small','',format(scene.width)+' × '+format(scene.height)));
-  const icon = make('span','artboard-icon'); icon.setAttribute('aria-hidden','true');
-  artboardButton.replaceChildren(icon,labels); artboardButton.disabled = false;
-  artboardButton.setAttribute('aria-pressed',String(next.selection.length === 1 && next.selection[0] === scene.root.id));
-  for (const id of ['zoom-fit','zoom-in','zoom-out']) element<HTMLButtonElement>(id).disabled = false;
-}
-
-function captureProject(): ProjectFile {
-  if (!model || !documentState) throw new Error('Import artwork or open a project before saving.');
+function captureEditor(): ProjectEditor {
+  if (!model) return defaultEditor();
   return {
-    format:PROJECT_FORMAT,version:PROJECT_VERSION,name:documentState.name,
-    source:{filename:documentState.filename,originalSource:documentState.originalSource},
-    document:model.projectState(),
-    editor:{
-      mode:model.animating ? 'animate' : model.mode,selection:model.selection,boneSelection:model.rigSelection,
-      rigVisible,meshVisible:stage.isMeshVisible,expanded:[...expanded].filter(id => model!.nodes.get(id)?.kind === 'group'),
-      camera:stage.projectCamera,timeline:timeline.projectState(),
-    },
+    mode:model.animating ? 'animate' : model.mode,selection:model.selection,boneSelection:model.rigSelection,
+    rigVisible,meshVisible:stage.isMeshVisible,expanded:[...expanded].filter(id => model!.nodes.get(id)?.kind === 'group'),
+    camera:stage.projectCamera,timeline:timeline.projectState(),
   };
 }
 
-function validateProjectView(project: ProjectFile,next: ArtworkDocument): void {
-  // Validate the requested view before publishing any DOM or replacing the old document.
+function rememberBoard(): void {
+  const board = workspace.artboards.find(board => board.id === activeBoardId);
+  if (board && board.document === model) workspace.setEditor(board,captureEditor());
+}
+
+function activateArtboard(): void {
+  const board = workspace.active;
+  if (!board) return;
+  const next = board.document,editor = workspace.editor(board),changed = activeBoardId !== board.id || model !== next;
+  if (!changed) { refreshDocument(); return; }
+  timeline.pause();
+  stage.setScene(next.scene);
+  renderedScene = next.scene;
+  model = next; activeBoardId = board.id;
+  expanded.clear();
+  for (const id of editor.expanded) expanded.add(id);
+  focused = next.selection.at(-1) ?? next.scene.root.id;
+  rigVisible = editor.rigVisible;
+  activeTool = 'select'; stage.setTool('select');
+  for (const tool of ['select','pan','rotate','scale','bone','weights']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
+  stage.setMeshVisible(editor.meshVisible);
+  const meshButton = element('toggle-mesh');
+  meshButton.setAttribute('aria-pressed',String(editor.meshVisible));
+  meshButton.textContent = editor.meshVisible ? 'Hide mesh' : 'Show mesh';
+  stage.setWeightEditing(null);
+  timeline.restoreProjectState(editor.timeline);
+  stage.restoreCamera(editor.camera);
+  refreshDocument();
+  element('empty-stage').hidden = true;
+  for (const id of ['zoom-fit','zoom-in','zoom-out']) element<HTMLButtonElement>(id).disabled = false;
+}
+
+function renderArtboards(): void {
+  const list = element<HTMLSelectElement>('artboard-list');
+  const board = workspace.active;
+  list.replaceChildren(...workspace.artboards.map(board => {
+    const option = make('option','',board.name); option.value = board.id; return option;
+  }));
+  list.value = board?.id ?? ''; list.disabled = !board || fileBusy;
+  const name = element<HTMLInputElement>('artboard-name');
+  if (document.activeElement !== name) name.value = board?.name ?? '';
+  name.disabled = !board || fileBusy;
+  element<HTMLButtonElement>('add-artboard').disabled = fileBusy;
+  element<HTMLButtonElement>('duplicate-artboard').disabled = !board || fileBusy;
+  element<HTMLButtonElement>('delete-artboard').disabled = workspace.artboards.length < 2 || fileBusy;
+  for (const dimension of ['width','height'] as const) {
+    const input = element<HTMLInputElement>('artboard-'+dimension);
+    if (document.activeElement !== input) input.value = board ? String(board.document.scene[dimension]) : '';
+    input.disabled = !board || fileBusy;
+  }
+  element('document-name').textContent = workspace.name; document.title = workspace.name+' · Riglf';
+  if (!board) return;
+  const scene = board.document.scene;
+  element('stage-name').textContent = board.name;
+  element('artboard-size').textContent = format(scene.width)+' × '+format(scene.height)+' · SVG';
+  const labels = make('span'); labels.append(make('strong','',board.name),make('small','',format(scene.width)+' × '+format(scene.height)));
+  const icon = make('span','artboard-icon'); icon.setAttribute('aria-hidden','true');
+  artboardButton.replaceChildren(icon,labels); artboardButton.disabled = false;
+}
+
+function historyCommand(redo: boolean): void {
+  if (!prepareProjectAction()) return;
+  rememberBoard();
+  try {
+    const changed = redo ? workspace.redo() : workspace.undo();
+    activateArtboard();
+    status.textContent = changed ? redo ? 'Redo.' : 'Undo.' : 'No change.';
+  } catch (error) { showError(error); }
+}
+
+function changeArtboards(action: () => void): void {
+  stage.cancelInteractions();
+  timeline.cancelInteractions();
+  if (!prepareProjectAction()) return;
+  rememberBoard(); recoveryObsolete = true; workspaceChanging = true;
+  try { action(); activateArtboard(); }
+  catch (error) { renderArtboards(); showError(error); }
+  finally { workspaceChanging = false; updateActions(); }
+}
+
+element('add-artboard').addEventListener('click',() => changeArtboards(() => {
+  const result = importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"></svg>');
+  if (result.status !== 'ready') throw new Error('Could not create an empty artboard.');
+  const board = workspace.add(new ArtworkDocument(result.scene),'Artboard '+(workspace.artboards.length+1),{filename:'untitled.svg',originalSource:result.originalSource});
+  activateArtboard(); stage.fit(); workspace.setEditor(board,captureEditor());
+}),{signal});
+element('duplicate-artboard').addEventListener('click',() => changeArtboards(() => {
+  if (workspace.active) workspace.duplicate(workspace.active.id);
+}),{signal});
+element('delete-artboard').addEventListener('click',() => changeArtboards(() => {
+  if (workspace.active) workspace.remove(workspace.active.id);
+}),{signal});
+element<HTMLSelectElement>('artboard-list').addEventListener('change',event => {
+  const id = (event.target as HTMLSelectElement).value;
+  changeArtboards(() => workspace.switchTo(id));
+},{signal});
+element<HTMLInputElement>('artboard-name').addEventListener('change',event => {
+  const input = event.target as HTMLInputElement;
+  changeArtboards(() => { if (workspace.active) workspace.rename(workspace.active.id,input.value); });
+  input.value = workspace.active?.name ?? '';
+},{signal});
+element<HTMLInputElement>('artboard-name').addEventListener('keydown',event => {
+  const input = event.target as HTMLInputElement;
+  if (event.key === 'Escape') { input.value = workspace.active?.name ?? ''; input.blur(); }
+  else if (event.key === 'Enter') input.blur();
+},{signal});
+for (const dimension of ['width','height'] as const) {
+  const input = element<HTMLInputElement>('artboard-'+dimension);
+  input.addEventListener('change',() => {
+    const value = input.valueAsNumber;
+    if (!Number.isFinite(value) || value <= 0) {
+      input.setAttribute('aria-invalid','true'); status.textContent = 'Artboard dimensions must be finite and greater than zero.'; return;
+    }
+    runCommand('Artboard resized; artwork and skeleton unchanged.',doc =>
+      doc.resizeArtboard(dimension === 'width' ? value : doc.scene.width,dimension === 'height' ? value : doc.scene.height));
+    input.value = model ? String(model.scene[dimension]) : ''; input.removeAttribute('aria-invalid');
+  },{signal});
+  input.addEventListener('keydown',event => {
+    if (event.key === 'Escape') { input.value = model ? String(model.scene[dimension]) : ''; input.removeAttribute('aria-invalid'); input.blur(); }
+    else if (event.key === 'Enter') input.blur();
+  },{signal});
+}
+
+function captureProject(): ProjectFile {
+  if (!model) throw new Error('Add an artboard, import artwork, or open a project before saving.');
+  rememberBoard();
+  return workspace.capture();
+}
+
+function validateProjectView(board: ProjectArtboard,next: ArtworkDocument): void {
   if (next.animating) {
-    const clip = next.clips.find(candidate => candidate.id === project.editor.timeline.clipId);
-    evaluateAnimationPreview(next.scene,next.rig,next.bindings,next.weightedBindings,clip ?? REST_CLIP,clip ? project.editor.timeline.seconds : 0);
+    const clip = next.clips.find(candidate => candidate.id === board.editor.timeline.clipId);
+    evaluateAnimationPreview(next.scene,next.rig,next.bindings,next.weightedBindings,clip ?? REST_CLIP,clip ? board.editor.timeline.seconds : 0);
   } else {
     const artwork = evaluateRigid(next.scene,next.rig,next.bindings,next.mode);
     for (const [id,binding] of next.weightedBindings) {
@@ -842,14 +945,14 @@ function validateProjectView(project: ProjectFile,next: ArtworkDocument): void {
   }
 }
 
-/** Project shell with neutral editor context, used only to prove a document stays savable. */
-function neutralProject(state: ProjectDocument,source: {originalSource:string;filename:string;name:string}): ProjectFile {
-  return {
-    format:PROJECT_FORMAT,version:PROJECT_VERSION,name:source.name,
-    source:{filename:source.filename,originalSource:source.originalSource},document:state,
-    editor:{mode:'setup',selection:[],boneSelection:null,rigVisible:true,meshVisible:false,expanded:[],
-      camera:{x:0,y:0,zoom:1},timeline:{clipId:null,seconds:0,fps:24,speed:1,loop:true}},
-  };
+function prepareWorkspace(project: ProjectFile): ArtworkWorkspace {
+  const next = ArtworkWorkspace.fromProject(project);
+  for (const board of project.artboards) validateProjectView(board,next.artboards.find(candidate => candidate.id === board.id)!.document);
+  return next;
+}
+
+function publishWorkspace(next: ArtworkWorkspace): void {
+  workspace = next; activeBoardId = null; activateArtboard();
 }
 
 function projectError(error: unknown): void {
@@ -859,7 +962,10 @@ function projectError(error: unknown): void {
 }
 
 element('close-project-error').addEventListener('click',() => projectErrorDialog.close(),{signal});
-openProjectButton.addEventListener('click',() => { if (prepareProjectAction()) projectInput.click(); },{signal});
+openProjectButton.addEventListener('click',() => {
+  stage.cancelInteractions(); timeline.cancelInteractions();
+  if (prepareProjectAction()) projectInput.click();
+},{signal});
 saveProjectButton.addEventListener('click',() => {
   if (!model || !prepareProjectAction()) return;
   try {
@@ -875,14 +981,13 @@ saveProjectButton.addEventListener('click',() => {
 projectInput.addEventListener('change',async () => {
   const file = projectInput.files?.[0]; if (!file) return;
   recoveryObsolete = true;
+  stage.cancelInteractions(); timeline.cancelInteractions();
   if (!prepareProjectAction()) { projectInput.value = ''; return; }
   setFileBusy(true); status.textContent = 'Opening '+file.name+'…';
   try {
     if (file.size > MAX_PROJECT_BYTES) throw new Error(`Project exceeds the ${MAX_PROJECT_BYTES/1024/1024} MiB file limit.`);
     const project = decodeProject(await file.text());
-    const next = ArtworkDocument.fromProject(project);
-    validateProjectView(project,next);
-    publishDocument(next,{...project.source,name:project.name},project.editor);
+    publishWorkspace(prepareWorkspace(project));
     lastReport = []; reportButton.hidden = true;
     status.textContent = 'Opened '+file.name+' · Project restored. History starts fresh; playback is paused.';
   } catch (error) { projectError(error); }
@@ -905,6 +1010,7 @@ importButton.addEventListener('click',() => fileInput.click(),{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
   recoveryObsolete = true;
+  stage.cancelInteractions(); timeline.cancelInteractions();
   if (!prepareProjectAction()) { fileInput.value = ''; return; }
   setFileBusy(true); status.textContent = 'Reading '+file.name+'…'; reportFilename = file.name;
   try {
@@ -914,9 +1020,10 @@ fileInput.addEventListener('change',async () => {
     if (result.status === 'blocked') {
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
-    const source = {originalSource:result.originalSource,filename:file.name,name:file.name.replace(/\.svg$/i,'') || 'Untitled project'};
+    const source = {originalSource:result.originalSource,filename:file.name};
     const next = new ArtworkDocument(result.scene);
-    try { encodeProject(neutralProject(next.projectState(),source)); }
+    rememberBoard();
+    try { workspace.add(next,file.name.replace(/\.svg$/i,'') || 'Untitled artboard',source); }
     catch (error) {
       // Never accept artwork that could be edited but not saved or autosaved.
       lastReport = [...result.report,{severity:'error',code:'project-limit',location:'/',
@@ -925,7 +1032,7 @@ fileInput.addEventListener('change',async () => {
       reportButton.hidden = false;
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
-    publishDocument(next,source);
+    activateArtboard(); stage.fit(); rememberBoard();
     status.textContent = 'Imported '+file.name+' · '+model!.nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
   } catch (error) {
     lastReport = [{severity:'error',code:'read-error',location:file.name,message:error instanceof Error ? error.message : String(error),
@@ -933,14 +1040,14 @@ fileInput.addEventListener('change',async () => {
     reportButton.hidden = false; status.textContent = 'Import failed'+(model ? ' · Previous artwork preserved.' : '.'); showReport();
   } finally { fileInput.value = ''; setFileBusy(false); }
 },{signal});
-rigControls.render(); updateActions();
+rigControls.render(); updateActions(); renderArtboards();
 void recoverLocalProject();
 document.addEventListener('visibilitychange',() => {
   if (document.hidden) void localAutosave.flush().catch(() => { /* Status exposes the storage failure. */ });
 },{signal});
 window.addEventListener('pagehide',() => {
   autosaveStopping = true;
-  abort.abort(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy();
+  abort.abort(); removeNumberScrubbing(); removeResizers(); timeline.destroy(); rigControls.destroy(); stage.destroy();
   // Best effort only: unloading may terminate IndexedDB before this completes.
   void localAutosave.flush().then(() => localAutosave.dispose(),() => localAutosave.dispose());
 },{once:true});

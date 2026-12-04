@@ -1,0 +1,91 @@
+{
+  "character": "10-prism-crystal",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        240,
+        351
+      ],
+      "end": [
+        240,
+        255
+      ],
+      "target": null
+    },
+    {
+      "name": "crown",
+      "parent": "root",
+      "start": [
+        240,
+        255
+      ],
+      "end": [
+        240,
+        121
+      ],
+      "target": null
+    },
+    {
+      "name": "left-arm",
+      "parent": "root",
+      "start": [
+        167,
+        226
+      ],
+      "end": [
+        96,
+        301
+      ],
+      "target": null
+    },
+    {
+      "name": "right-arm",
+      "parent": "root",
+      "start": [
+        313,
+        226
+      ],
+      "end": [
+        386,
+        300
+      ],
+      "target": null
+    },
+    {
+      "name": "left-leg",
+      "parent": "root",
+      "start": [
+        200,
+        340
+      ],
+      "end": [
+        179,
+        438
+      ],
+      "target": null
+    },
+    {
+      "name": "right-leg",
+      "parent": "root",
+      "start": [
+        278,
+        341
+      ],
+      "end": [
+        303,
+        438
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

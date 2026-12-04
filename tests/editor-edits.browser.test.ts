@@ -216,6 +216,40 @@ test('nested imported artwork fields preview real transforms and commit one reve
   });
 });
 
+test('vertical numeric drags preview once, support precision, and cancel without losing redo', {timeout: 30000}, async () => {
+  await withEditor(async page => {
+    await importArtwork(page);
+    const id = await idOf(page, 'left');
+    await row(page, 'left').locator(':scope > .tree-row').click();
+    const initial = await matrix(page, id);
+    const scrub = async (precise = false, cancel = false): Promise<void> => {
+      const box = await page.locator('#edit-x').boundingBox();
+      assert.ok(box);
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      if (precise) await page.keyboard.down('Shift');
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x, y - 30, {steps: 6});
+      if (cancel) await page.keyboard.press('Escape');
+      await page.mouse.up();
+      if (precise) await page.keyboard.up('Shift');
+    };
+    await scrub();
+    const normal = await matrix(page, id);
+    assert.ok(normal.e > initial.e, 'Dragging up moves the artwork right');
+    await undo(page);
+    sameMatrix(await matrix(page, id), initial);
+    assert.equal(await page.locator('#undo').isEnabled(), false, 'A numeric drag is exactly one history entry');
+    await scrub(false, true);
+    sameMatrix(await matrix(page, id), initial);
+    assert.equal(await page.locator('#redo').isEnabled(), true, 'Cancellation preserves redo');
+    await scrub(true);
+    const precise = await matrix(page, id);
+    assert.ok(precise.e > initial.e && precise.e - initial.e < normal.e - initial.e, 'Shift reduces the drag increment');
+    await undo(page);
+    sameMatrix(await matrix(page, id), initial);
+  });
+});
+
 test('multi-selection drives ordering, grouping, safe rename, subtree duplication, deletion and ungrouping', {timeout: 30000}, async () => {
   await withEditor(async page => {
     await importArtwork(page);

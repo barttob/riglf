@@ -94,7 +94,12 @@ test('acceptance arm binds, bends, resets, regenerates and rebinds through real 
     assert.equal(bones.length,2);
     const arm = await select(page,'Continuous arm');
     const original = await page.locator(`#stage [data-node-id="${arm}"]`).getAttribute('d');
-    await page.locator('#bind-weighted').click();
+    await page.locator('#automatic-tight').click();
+    assert.equal(await page.locator('#automatic-preview-status').isVisible(),true);
+    assert.match(await page.locator('#weighted-status').innerText(),/No weighted geometry/,'Initial candidates are not bound yet');
+    await page.locator('#automatic-cancel').click();
+    assert.equal(await page.locator(`#stage [data-node-id="${arm}"]`).getAttribute('d'),original,'Cancel restores unbound authored geometry');
+    await page.locator('#automatic-balanced').click(); await page.locator('#automatic-apply').click();
     assert.match(await page.locator('#weighted-status').innerText(),/1 weighted paths/);
     const rest = await geometry(page,arm);
     await page.locator('#weighted-spacing').fill('32'); await page.locator('#bind-weighted').click();

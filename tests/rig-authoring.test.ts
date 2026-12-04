@@ -313,7 +313,7 @@ test('bone gestures are cumulative, conjugate world deltas, and cancel/no-op ret
   doc.cancelGesture();
 });
 
-test('endpoint edits use parent space, keep the joint, and pose rotation never changes length or rest', () => {
+test('endpoint edits use parent space, keep the joint, and pose stretching never changes rest', () => {
   const doc = document();
   const [root, child] = chain(doc);
   doc.setBoneLocal(root, transform(10, 20, Math.PI / 2, 2, 3));
@@ -330,12 +330,87 @@ test('endpoint edits use parent space, keep the joint, and pose rotation never c
   doc.setMode('pose');
   const poseParent = worlds(doc.rig, 'pose').get(root)!;
   doc.beginBoneGesture(child, 'Pose endpoint');
-  doc.previewBone({ kind: 'endpoint', point: transformPoint(poseParent, { x: 140, y: 0 }) });
+  const posedEndpoint = transformPoint(poseParent, { x: 140, y: 0 });
+  doc.previewBone({ kind: 'endpoint', point: posedEndpoint });
   assert.equal(doc.rig.bones, bones);
-  near(rigLocal(doc.rig, child, 'pose'), transform(40, 0));
+  near(rigLocal(doc.rig, child, 'pose'), transform(40, 0, 0, 5, 1));
+  nearPoint(evaluateRig(doc.rig, 'pose')[1]!.end, posedEndpoint);
   for (const bone of evaluateRig(doc.rig, 'setup')) near(bone.world, rest.get(bone.id)!);
-  assert.throws(() => doc.previewBone({ kind: 'length', length: 100 }), /Setup/);
   doc.commitGesture();
+});
+
+test('endpoint extension and shortening keep connected descendants at tips without snapping offset children', () => {
+  for (const mode of ['setup', 'pose'] as const) {
+    const doc = document(), [root, child] = chain(doc);
+    doc.createBone(child, { x: 0, y: 0 }, { x: 110, y: 20 });
+    const grandchild = doc.rigSelection!.id;
+    doc.createBone(child, { x: 0, y: 0 }, { x: 90, y: 40 });
+    const offset = doc.rigSelection!.id;
+    doc.setBoneLocal(offset, transform(33, 4, 0.2));
+    doc.select(['art']); doc.bindRigid(child);
+    doc.setBoneLocal(root, transform(12, 18, 0.6, 1.3, 0.8));
+    doc.setMode(mode);
+    if (mode === 'pose') doc.setBoneLocal(root, transform(5, 9, -0.3, 0.7, 1.8));
+    const baseline = doc.rig, bindings = doc.bindings, bones = baseline.bones;
+    const parent = worlds(baseline, mode).get(root)!;
+    const local = rigLocal(baseline, child, mode), offsetLocal = rigLocal(baseline, offset, mode);
+    const start = evaluateRig(baseline, mode).find(bone => bone.id === child)!.start;
+    doc.beginBoneGesture(child, 'Stretch endpoint');
+    for (const distance of [75, 12]) {
+      const endpoint = transformPoint(parent, { x: local[4] + distance * 0.6, y: local[5] + distance * 0.8 });
+      doc.previewBone({ kind: 'endpoint', point: endpoint });
+      const evaluated = evaluateRig(doc.rig, mode);
+      const stretched = evaluated.find(bone => bone.id === child)!;
+      nearPoint(stretched.start, start); nearPoint(stretched.end, endpoint);
+      nearPoint(evaluated.find(bone => bone.id === grandchild)!.start, stretched.end);
+      assert.equal(rigLocal(doc.rig, offset, mode), offsetLocal);
+      nearPoint(evaluated.find(bone => bone.id === offset)!.start,
+        transformPoint(stretched.world, { x: offsetLocal[4], y: offsetLocal[5] }));
+      if (mode === 'pose') {
+        assert.equal(doc.rig.bones, bones);
+        assert.equal(doc.bindings, bindings, 'Pose must not rebind artwork');
+        assert.equal(rigLocal(doc.rig, grandchild, mode), rigLocal(baseline, grandchild, mode));
+      }
+    }
+    const stretched = doc.rig;
+    assert.equal(doc.commitGesture(), true);
+    doc.undo(); assert.equal(doc.rig, baseline); assert.equal(doc.bindings, bindings);
+    doc.redo(); assert.equal(doc.rig, stretched);
+  }
+});
+
+test('numeric Pose length scales only the local x column and shares cumulative gesture history', () => {
+  const doc = document(), [root, child] = chain(doc);
+  doc.select(['art']); doc.bindRigid(root);
+  doc.setMode('pose');
+  doc.setBoneLocal(root, [1.5, 0.5, 0.4, -2, 10, 20]);
+  const baseline = doc.rig, bones = baseline.bones, bindings = doc.bindings;
+  const local = rigLocal(baseline, root, 'pose'), oldLength = bones[0]!.length * Math.hypot(local[0], local[1]);
+  doc.beginBoneGesture(root, 'Pose length');
+  doc.previewBone({ kind: 'length', length: oldLength });
+  assert.equal(doc.rig, baseline, 'the current length is a no-op');
+  for (const distance of [90, 15]) {
+    doc.previewBone({ kind: 'length', length: distance });
+    near(rigLocal(doc.rig, root, 'pose'), [local[0] * distance / oldLength, local[1] * distance / oldLength,
+      local[2], local[3], local[4], local[5]]);
+    const evaluated = evaluateRig(doc.rig, 'pose');
+    nearPoint(evaluated.find(bone => bone.id === child)!.start, evaluated[0]!.end);
+    assert.equal(doc.rig.bones, bones); assert.equal(doc.bindings, bindings);
+  }
+  const valid = doc.rig;
+  for (const invalid of [0, -1, NaN, Infinity]) {
+    assert.throws(() => doc.previewBone({ kind: 'length', length: invalid }));
+    assert.equal(doc.rig, valid);
+  }
+  doc.cancelGesture(); assert.equal(doc.rig, baseline);
+  doc.beginBoneGesture(root, 'Pose length');
+  doc.previewBone({ kind: 'length', length: 90 });
+  const stretched = doc.rig;
+  assert.equal(doc.commitGesture(), true);
+  doc.undo(); assert.equal(doc.rig, baseline);
+  doc.redo(); assert.equal(doc.rig, stretched);
+  doc.resetPose();
+  for (const bone of bones) near(rigLocal(doc.rig, bone.id, 'pose'), bone.restLocal);
 });
 
 test('Pose disables artwork and structural commands but allows selection, posing, and history', () => {

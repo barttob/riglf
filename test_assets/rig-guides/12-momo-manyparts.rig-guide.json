@@ -1,0 +1,338 @@
+{
+  "character": "12-momo-manyparts",
+  "coordinate_system": "SVG user coordinates after all artwork transforms",
+  "viewBox": [
+    0.0,
+    0.0,
+    480.0,
+    560.0
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "start": [
+        240,
+        299
+      ],
+      "end": [
+        240,
+        223
+      ],
+      "target": "body"
+    },
+    {
+      "name": "tentacle-1-1",
+      "parent": "root",
+      "start": [
+        115,
+        279
+      ],
+      "end": [
+        109.6,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-1-2",
+      "parent": "tentacle-1-1",
+      "start": [
+        109.6,
+        343
+      ],
+      "end": [
+        120.4,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-1-3",
+      "parent": "tentacle-1-2",
+      "start": [
+        120.4,
+        402
+      ],
+      "end": [
+        97,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-2-1",
+      "parent": "root",
+      "start": [
+        150,
+        279
+      ],
+      "end": [
+        155.4,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-2-2",
+      "parent": "tentacle-2-1",
+      "start": [
+        155.4,
+        343
+      ],
+      "end": [
+        144.6,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-2-3",
+      "parent": "tentacle-2-2",
+      "start": [
+        144.6,
+        402
+      ],
+      "end": [
+        168,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-3-1",
+      "parent": "root",
+      "start": [
+        185,
+        279
+      ],
+      "end": [
+        179.6,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-3-2",
+      "parent": "tentacle-3-1",
+      "start": [
+        179.6,
+        343
+      ],
+      "end": [
+        190.4,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-3-3",
+      "parent": "tentacle-3-2",
+      "start": [
+        190.4,
+        402
+      ],
+      "end": [
+        167,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-4-1",
+      "parent": "root",
+      "start": [
+        220,
+        279
+      ],
+      "end": [
+        225.4,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-4-2",
+      "parent": "tentacle-4-1",
+      "start": [
+        225.4,
+        343
+      ],
+      "end": [
+        214.6,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-4-3",
+      "parent": "tentacle-4-2",
+      "start": [
+        214.6,
+        402
+      ],
+      "end": [
+        238,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-5-1",
+      "parent": "root",
+      "start": [
+        255,
+        279
+      ],
+      "end": [
+        249.6,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-5-2",
+      "parent": "tentacle-5-1",
+      "start": [
+        249.6,
+        343
+      ],
+      "end": [
+        260.4,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-5-3",
+      "parent": "tentacle-5-2",
+      "start": [
+        260.4,
+        402
+      ],
+      "end": [
+        237,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-6-1",
+      "parent": "root",
+      "start": [
+        290,
+        279
+      ],
+      "end": [
+        295.4,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-6-2",
+      "parent": "tentacle-6-1",
+      "start": [
+        295.4,
+        343
+      ],
+      "end": [
+        284.6,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-6-3",
+      "parent": "tentacle-6-2",
+      "start": [
+        284.6,
+        402
+      ],
+      "end": [
+        308,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-7-1",
+      "parent": "root",
+      "start": [
+        325,
+        279
+      ],
+      "end": [
+        319.6,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-7-2",
+      "parent": "tentacle-7-1",
+      "start": [
+        319.6,
+        343
+      ],
+      "end": [
+        330.4,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-7-3",
+      "parent": "tentacle-7-2",
+      "start": [
+        330.4,
+        402
+      ],
+      "end": [
+        307,
+        461
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-8-1",
+      "parent": "root",
+      "start": [
+        360,
+        279
+      ],
+      "end": [
+        365.4,
+        343
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-8-2",
+      "parent": "tentacle-8-1",
+      "start": [
+        365.4,
+        343
+      ],
+      "end": [
+        354.6,
+        402
+      ],
+      "target": null
+    },
+    {
+      "name": "tentacle-8-3",
+      "parent": "tentacle-8-2",
+      "start": [
+        354.6,
+        402
+      ],
+      "end": [
+        378,
+        461
+      ],
+      "target": null
+    }
+  ],
+  "notes": "Suggestions only, not precomputed weights or an engine-specific rig. Null targets indicate weighted influence on selected artwork."
+}

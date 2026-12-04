@@ -105,8 +105,9 @@ export class BindingControls {
     density.value = String(bound[0]?.spacing ?? 4);
     density.disabled = !editable; densityLabel.append(density); weighted.append(densityLabel);
     const weightedActions = make('div','binding-actions');
-    const auto = make('button','quiet-button',bound.length ? 'Regenerate weights' : 'Bind with weights');
+    const auto = make('button','quiet-button',bound.length ? 'Resample & replace weights' : 'Bind with weights');
     auto.type = 'button'; auto.id = 'bind-weighted'; auto.disabled = !editable || !model.rig.bones.length;
+    auto.title = bound.length ? 'Explicitly replace fixed samples and ALL manual corrections. To keep samples, use Automatic weighting previews instead.' : 'Bind supported contours using balanced automatic weights';
     const detachWeighted = make('button','quiet-button','Detach weights');
     detachWeighted.type = 'button'; detachWeighted.id = 'unbind-weighted';
     detachWeighted.disabled = !editable || !bound.length;
@@ -117,7 +118,7 @@ export class BindingControls {
       if (!detachWeighted.disabled) this.options.onCommand('Weighted geometry detached.',document => document.unbindWeighted());
     });
     weightedActions.append(auto,detachWeighted); weighted.append(weightedActions);
-    weighted.append(make('p','selection-note','Smaller spacing adds contour samples. Weights use proximity to all rest-bone segments; regeneration replaces all weights, including manual corrections. Show mesh inspects selected topology. Curved strokes and clipping cannot be weighted.'));
+    weighted.append(make('p','selection-note','Sample spacing is used only when binding or explicitly resampling. Resample & replace weights discards ALL manual corrections and changes topology. For fixed-sample Tighter / Balanced / Smoother previews, use Automatic weighting below; only Apply replaces corrections. Curved strokes and clipping cannot be weighted.'));
     for (const warning of new Set(bound.flatMap(binding => binding.warnings))) weighted.append(make('p','geometry-warning',warning));
     container.append(weighted);
     return container;
