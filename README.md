@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–07 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, and rigid bone attachments with undoable rest rebinding. Weighted deformation, timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–08 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, and automatic weighted contour deformation with undoable rest rebinding. Manual weight correction, timeline, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -12,7 +12,7 @@ npx playwright install chromium
 npm run check
 ```
 
-`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, and rigid binding. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, and rigid attachments. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and all affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid binding, and automatic weighted binding. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, and both binding modes. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
 
 ## Desktop workspace and artwork edits (steps 04–05)
 
@@ -56,7 +56,7 @@ Rig edits, pose/reset, and artwork edits share the same 100-entry history. Conti
 
 `src/rig/authoring.ts` stores stable-ID bone parents and separate pose matrices, compiles parent-first engine bones, and reuses `createSkeleton`/`forwardKinematics`. Rest compilation is cached by immutable bone-array identity so posing does not repeatedly invert unchanged rest data. `ArtworkDocument` owns the rig and shared history; `stage.ts` draws the evaluated overlay and `rig-controls.ts` owns skeleton hierarchy/inspector controls.
 
-Skeleton authoring remains useful without attachments. Unbound artwork stays fixed while posing; rigid attachments described below follow their assigned bone. Weighted binding/deformation and animation remain later steps.
+Skeleton authoring remains useful without attachments. Unbound artwork stays fixed while posing; rigid attachments follow one bone, while weighted contours bend across several bones.
 
 ## Rigid binding and rest rebind (step 07)
 
@@ -79,7 +79,24 @@ evaluated local = inverse(evaluated parent world) * desired world
 
 Artwork transforms update attachment offsets for all affected bound descendants once. Duplicates retain valid bone references with fresh node IDs; deletion removes stale attachments. Grouping keeps descendant bindings; ungrouping an otherwise-neutral bound group transfers its motion to immediate children that lack independent bindings. Existing opacity/clipping flattening guards still apply.
 
-This is single-bone **rigid** following, not a mesh or weight system. The rebind boundary is reusable by step 08, but no weighted controls, project persistence, or production export support are implied.
+This section describes single-bone **rigid** following. Weighted binding below shares the same history/rest-rebind transaction; neither implies project persistence or production export support.
+
+## Automatic weighted binding (step 08)
+
+Import `fixtures/weighted-arm.svg`. Draw a root from shoulder `(60,110)` to elbow `(140,110)`, then its child to wrist `(220,110)`. Select **Continuous arm**, choose **Sample spacing** in the inspector's **Weighted bending** section, and click **Bind with weights**. Bind **Upper arm** and **Forearm** with weights too, or bind them rigidly to their respective bones; attach **Hand** rigidly to the forearm. In Pose, rotate the child by 60° to bend the elbow. **Reset pose** returns to the sampled undeformed artwork. The green marker remains unbound.
+
+- **Show mesh** displays evaluated triangle edges and contour vertices for selected weighted artwork (including selected groups' descendants). These are contour samples and current tessellation, not an interior control cage. Sample count is shown in the inspector. Overlay visibility is view state, not history.
+- Spacing is 1–128 artboard units. Smaller values add samples; **Regenerate weights** replaces geometry and automatic weights in one undoable command. Curve subdivision is bounded; paths exceeding 1,024 samples, 64 subpaths, or 2,048 commands fail with an actionable message. Binding supports up to 256 bones.
+- Automatic weights use distance to rest-bone **segments**, not joints. For distance `d` and `r = max(0.5, spacing / 2)`, raw weight is `r² / (d² + r²)`. The nearest four segments are retained, with stable bone-ID tie-breaking. Duplicate numeric influences merge, zero weights drop, strongest four survive, and retained weights normalize to one. An empty/zero set falls back deterministically to the requested valid bone; bone deletion renormalizes surviving influences and falls back when necessary. Invalid weights/references reject instead of becoming defaults. Automatic binding does not infer a skeleton.
+- `src/geometry/deformation.ts` samples normalized `M/L/C/Q/A/Z` fills, classifies even-odd/nonzero rings, and expands straight monotonic strokes with round/butt/square caps. Holes and disjoint outer rings retain fixed sample order. General curved/cornered strokes, dashes, and local/inherited clipping reject binding atomically; the imported artwork is retained. Ordinary unbound/rigid artwork keeps its broader native SVG support.
+- `src/rig/weighted.ts` stores artboard-space rest samples, normalized influences, stable bone IDs, and inverse binds separately from authored paths. The evaluator reuses numerical linear blend skinning, validates evaluated contours, and tessellates them with Earcut. Native SVG displays those same evaluated filled contours; it does not reconstruct posed Béziers or constant-width strokes.
+- Coarse sampling warnings appear when spacing is large relative to a shape's thin dimension. Contour crossings, collapsed edges/areas, escaped holes, and severely pinched local skinning transforms produce visible pose warnings. Invalid poses retain their evaluated contours but suppress invalid mesh triangles. Contour sample topology stays fixed; valid poses are retessellated rather than reusing arbitrary rest diagonals. Reduce the bend, change density, or revise the rig; automatic weighting is not a universal deformation-quality guarantee.
+- Rest edits refresh weighted inverse binds in the **same command/gesture** as rigid rebinding, preserving visible Setup samples. Cancel/undo restores rig, geometry, weights, attachments, and selection together. Pose/reset never rewrites authored commands. Artwork transforms move descendant rest samples once; duplicate/group/ungroup/delete retain or remove corresponding bindings. A weighted leaf compensates for a rigid parent's pose, avoiding double motion. Direct rigid/weighted binding on the same path is exclusive. **Detach weights** restores the original vector path/stroke in Setup.
+
+Focused acceptance: `node --test tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/editor-weighted.browser.test.ts`. Numerical coverage includes normalization/pruning/fallback, known skinning, rest identity/rebind, and command history. Browser acceptance imports the arm, draws bones, changes density, bends/resets, combines a rigid hand, inspects mesh topology, rebinds rest length, and detaches/undoes. A bent-stage screenshot is written to `.proof/weighted-arm-bent.png`.
+
+No painting, manual influence assignment/numeric editing, smoothing, timeline, save/load, runtime compilation, or production export was added. Those remain step 09 and later.
+
 
 ## Separate deformation proof
 
@@ -113,7 +130,7 @@ sum(weight[i] * skeletonToWorld * poseWorld[i] * inverseBind[i] * artworkToSkele
 
 `artworkToSkeleton` is the bind-time mapping from artwork-local coordinates to skeleton space, including nested artwork transforms. `skeletonToWorld` places the rig on the stage. At rest the result equals `skeletonToWorld * artworkToSkeleton * p`, even if the two spaces differ. Build the palette once per artwork/pose, then reuse it for points.
 
-The numeric prototype requires 1–4 nonnegative finite influences summing to one (tolerance `1e-8`). It rejects invalid references or weights rather than silently normalizing them. Automatic assignment, pruning, painting, and unweighted fallback belong to step 08.
+The numeric skinning kernel requires 1–4 nonnegative finite influences summing to one (tolerance `1e-8`). It rejects invalid references or weights rather than silently normalizing them. Step 08 supplies automatic assignment, deterministic pruning/normalization, and fallback before invoking the kernel; painting/manual correction remains step 09.
 
 ## Shared geometry proof (step 02)
 
@@ -182,13 +199,13 @@ Inkscape `label` and `groupmode` metadata are accepted only in `http://www.inksc
 
 ### Explicit limitations and safety
 
-Gradients, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, general resource/reference attributes, DTD/entity declarations, and processing instructions are rejected; only validated local clip references are resolved. CSS escapes/comments/at-rules, variables/system paints, percentage/relative lengths, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton/weight generation.
+Gradients, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, general resource/reference attributes, DTD/entity declarations, and processing instructions are rejected; only validated local clip references are resolved. CSS escapes/comments/at-rules, variables/system paints, percentage/relative lengths, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton detection; automatic weighting is a separate explicit Setup command.
 
 Title/description become scene metadata; known Inkscape layer labels are normalized into names. Other non-rendering metadata and unused non-clipping definitions remain in `originalSource`, with reports where applicable; unsupported content inside them is still inspected. Other custom metadata namespaces/attributes are not advertised as supported.
 
 Import limits: 2,000,000 source characters, 10,000 elements, and 64 element levels. Individual path/list parsers also bound their inputs and command counts. Malformed XML, geometry, transforms, paints, and viewports never silently become default artwork.
 
-This importer preserves a broader **editable path/stroke model** than the step-02 deformation proof currently renders. General curved-path sampling, stroke outlining, and weighted binding integration remain later work; importing a feature is not a claim that both production exports already support it.
+This importer preserves a broader **editable path/stroke model** than weighted deformation supports. Closed curved-fill sampling and straight-stroke outlining are integrated in step 08; general stroke outlining remains unsupported for weights. Importing or binding a feature is not a claim that production exports support it.
 
 ### Focused verification
 

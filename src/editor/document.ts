@@ -8,7 +8,9 @@ import {
 import type { BoneEdit, RigMode, RigSelection, RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, rebindRigidRest } from '../rig/binding.ts';
 import type { RigidBindings, RigidBinding } from '../rig/binding.ts';
-import type { GroupNode, SceneNode, SvgScene } from '../scene/types.ts';
+import { createWeightedBinding, EMPTY_WEIGHTED_BINDINGS, rebindWeightedRest, transformWeighted } from '../rig/weighted.ts';
+import type { WeightedBinding, WeightedBindings } from '../rig/weighted.ts';
+import type { GroupNode, PathNode, SceneNode, SvgScene } from '../scene/types.ts';
 
 type Direction = 'forward' | 'backward' | 'front' | 'back';
 interface Snapshot {
@@ -16,6 +18,7 @@ interface Snapshot {
   readonly selection: readonly string[];
   readonly rig: RigState;
   readonly bindings: RigidBindings;
+  readonly weightedBindings: WeightedBindings;
   readonly rigSelection: RigSelection | null;
 }
 interface HistoryEntry {
@@ -36,6 +39,7 @@ interface Gesture {
   readonly ancestors: ReadonlySet<string>;
   readonly baselineNodes: ReadonlyMap<string, SceneNode>;
   readonly boundWorlds: ReadonlyMap<string, Affine>;
+  readonly weightedIds: readonly string[];
 }
 interface BoneGesture {
   readonly kind: 'bone';
@@ -58,12 +62,40 @@ function validateTransform(matrix: Affine): void {
   inverse(matrix);
 }
 
+function sameWeightedBinding(a: WeightedBinding, b: WeightedBinding): boolean {
+  return a.spacing === b.spacing
+    && a.boneIds.length === b.boneIds.length
+    && a.boneIds.every((id, index) => id === b.boneIds[index])
+    && a.inverseBinds.every((matrix, index) => sameTransform(matrix, b.inverseBinds[index]!))
+    && a.warnings.length === b.warnings.length
+    && a.warnings.every((warning, index) => warning === b.warnings[index])
+    && a.parts.length === b.parts.length
+    && a.parts.every((part, index) => {
+      const other = b.parts[index]!;
+      return part.fill === other.fill && part.opacity === other.opacity
+        && part.contours.length === other.contours.length
+        && part.contours.every((contour, contourIndex) => {
+          const otherContour = other.contours[contourIndex]!;
+          return contour.length === otherContour.length && contour.every((sample, sampleIndex) => {
+            const otherSample = otherContour[sampleIndex]!;
+            return sample.point.x === otherSample.point.x && sample.point.y === otherSample.point.y
+              && sample.influences.length === otherSample.influences.length
+              && sample.influences.every((influence, influenceIndex) => {
+                const otherInfluence = otherSample.influences[influenceIndex]!;
+                return influence.bone === otherInfluence.bone && influence.weight === otherInfluence.weight;
+              });
+          });
+        });
+    });
+}
+
 /** An immutable artwork scene with selection-aware, bounded command history. */
 export class ArtworkDocument {
   private currentScene: SvgScene;
   private selected: readonly string[] = EMPTY_SELECTION;
   private currentRig: RigState = EMPTY_RIG;
   private currentBindings: RigidBindings = EMPTY_BINDINGS;
+  private currentWeightedBindings: WeightedBindings = EMPTY_WEIGHTED_BINDINGS;
   private selectedBone: RigSelection | null = null;
   private currentMode: RigMode = 'setup';
   private nextBoneId = 1;
@@ -86,6 +118,7 @@ export class ArtworkDocument {
   get selection(): readonly string[] { return this.selected; }
   get rig(): RigState { return this.currentRig; }
   get bindings(): RigidBindings { return this.currentBindings; }
+  get weightedBindings(): WeightedBindings { return this.currentWeightedBindings; }
   get rigSelection(): RigSelection | null { return this.selectedBone; }
   get mode(): RigMode { return this.currentMode; }
   get nodes(): ReadonlyMap<string, SceneNode> { return this.nodeIndex; }
@@ -175,9 +208,11 @@ export class ArtworkDocument {
     if (!gesture || gesture.kind !== 'bone') throw new Error('No bone gesture is active');
     const rig = editRigBone(gesture.before.rig, gesture.id, gesture.mode, edit);
     const compensated = rebindRigidRest(gesture.before.scene, gesture.before.rig, rig, gesture.before.bindings);
+    const weighted = rebindWeightedRest(gesture.before.rig, rig, gesture.before.weightedBindings);
     if (compensated.scene !== this.scene) this.install(compensated.scene);
     this.currentRig = rig;
     this.currentBindings = compensated.bindings;
+    this.currentWeightedBindings = weighted;
   }
 
   bindRigid(boneId: string): boolean {
@@ -190,6 +225,7 @@ export class ArtworkDocument {
     this.requireEditable(roots, true);
     const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
     let bindings: Map<string, RigidBinding> | undefined;
+    let weighted: Map<string, WeightedBinding> | undefined;
     for (const node of roots) {
       if (this.bindings.get(node.id)?.boneId === boneId) continue;
       bindings ??= new Map(this.bindings);
@@ -197,8 +233,12 @@ export class ArtworkDocument {
         nodeId: node.id, boneId, inverseBind: Object.freeze(inverse(bone.world)),
         bindWorld: Object.freeze(evaluation.world(node.id)),
       }));
+      if (this.weightedBindings.has(node.id)) {
+        weighted ??= new Map(this.weightedBindings);
+        weighted.delete(node.id);
+      }
     }
-    return bindings ? this.replace('Bind rigidly', new Map(), this.selected, bindings) : false;
+    return bindings ? this.replace('Bind rigidly', new Map(), this.selected, bindings, weighted ?? this.weightedBindings) : false;
   }
 
   unbindRigid(): boolean {
@@ -217,6 +257,48 @@ export class ArtworkDocument {
     }
     if (bindings.size === this.bindings.size) return false;
     return this.replace('Detach rigid binding', replacements, this.selected, bindings);
+  }
+
+  bindWeighted(spacing: number): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    if (!Number.isFinite(spacing) || spacing <= 0) throw new Error('Sample spacing must be positive and finite');
+    const paths = this.selectedPaths();
+    if (!paths.length) return false;
+    if (!this.rig.bones.length) throw new Error('Create a bone before binding artwork');
+    const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
+    const replacements = new Map<string, readonly SceneNode[]>();
+    let bindings: Map<string, RigidBinding> | undefined;
+    let weighted: Map<string, WeightedBinding> | undefined;
+    for (const node of paths) {
+      const binding = createWeightedBinding(node, evaluation.world(node.id), this.rig, spacing);
+      const previous = this.weightedBindings.get(node.id);
+      if (!previous || !sameWeightedBinding(previous, binding)) {
+        weighted ??= new Map(this.weightedBindings);
+        weighted.set(node.id, binding);
+      }
+      if (this.bindings.has(node.id)) {
+        bindings ??= new Map(this.bindings);
+        bindings.delete(node.id);
+        const transform = evaluation.local(node.id);
+        if (!sameTransform(transform, node.transform)) replacements.set(node.id, [{ ...node, transform }]);
+      }
+    }
+    return this.replace('Bind with automatic weights', replacements, this.selected, bindings ?? this.bindings, weighted ?? this.weightedBindings);
+  }
+
+  unbindWeighted(): boolean {
+    this.requireIdle();
+    this.requireSetup();
+    const paths = this.selectedPaths();
+    if (!paths.length) return false;
+    let weighted: Map<string, WeightedBinding> | undefined;
+    for (const node of paths) {
+      if (!this.weightedBindings.has(node.id)) continue;
+      weighted ??= new Map(this.weightedBindings);
+      weighted.delete(node.id);
+    }
+    return weighted ? this.replace('Detach weighted binding', new Map(), this.selected, this.bindings, weighted) : false;
   }
 
   parentId(id: string): string | null | undefined { return this.parents.get(id); }
@@ -263,7 +345,13 @@ export class ArtworkDocument {
       while (ancestor != null && !rootIds.has(ancestor)) ancestor = this.parents.get(ancestor);
       if (ancestor != null) boundWorlds.set(id, evaluation.world(id));
     }
-    this.gesture = { kind: 'artwork', label, before: this.snapshot(), targets, ancestors, baselineNodes, boundWorlds };
+    const weightedIds: string[] = [];
+    for (const id of this.weightedBindings.keys()) {
+      let ancestor: string | null | undefined = id;
+      while (ancestor != null && !rootIds.has(ancestor)) ancestor = this.parents.get(ancestor);
+      if (ancestor != null) weightedIds.push(id);
+    }
+    this.gesture = { kind: 'artwork', label, before: this.snapshot(), targets, ancestors, baselineNodes, boundWorlds, weightedIds };
   }
 
   previewTransform(delta: Affine): void {
@@ -290,19 +378,27 @@ export class ArtworkDocument {
       }
       bindings = changed;
     }
+    let weighted = gesture.before.weightedBindings;
+    if (!sameTransform(delta, IDENTITY) && gesture.weightedIds.length) {
+      const changed = new Map(weighted);
+      for (const id of gesture.weightedIds) changed.set(id, transformWeighted(weighted.get(id)!, delta));
+      weighted = changed;
+    }
     evaluateRigid(scene, gesture.before.rig, bindings, 'setup');
     // Only affected paths are replaced; geometry, clips and untouched subtrees stay shared.
     for (const [id, node] of gesture.baselineNodes) this.nodeIndex.set(id, node);
     for (const [id, node] of updates) this.nodeIndex.set(id, node);
     this.currentScene = scene;
     this.currentBindings = bindings;
+    this.currentWeightedBindings = weighted;
   }
 
   commitGesture(): boolean {
     const gesture = this.gesture;
     if (!gesture) throw new Error('No artwork gesture is active');
     this.gesture = null;
-    if (this.scene === gesture.before.scene && this.rig === gesture.before.rig && this.bindings === gesture.before.bindings) return false;
+    if (this.scene === gesture.before.scene && this.rig === gesture.before.rig
+      && this.bindings === gesture.before.bindings && this.weightedBindings === gesture.before.weightedBindings) return false;
     this.record(gesture.label, gesture.before);
     return true;
   }
@@ -344,10 +440,13 @@ export class ArtworkDocument {
     if (!roots.length) return false;
     this.requireEditable(roots, true);
     const bindings = new Map(this.bindings);
+    const weighted = new Map(this.weightedBindings);
     const clone = (node: SceneNode): SceneNode => {
       const id = this.freshId();
       const binding = this.bindings.get(node.id);
       if (binding) bindings.set(id, Object.freeze({ ...binding, nodeId: id }));
+      const weightedBinding = this.weightedBindings.get(node.id);
+      if (weightedBinding) weighted.set(id, Object.freeze({ ...weightedBinding, nodeId: id }));
       return node.kind === 'group'
         ? { ...node, id, children: node.children.map(clone) }
         : { ...node, id };
@@ -359,7 +458,7 @@ export class ArtworkDocument {
       replacements.set(node.id, [node, copy]);
       selection.push(copy.id);
     }
-    return this.replace('Duplicate artwork', replacements, selection, bindings);
+    return this.replace('Duplicate artwork', replacements, selection, bindings, weighted);
   }
 
   remove(): boolean {
@@ -369,12 +468,14 @@ export class ArtworkDocument {
     if (!roots.length) return false;
     this.requireEditable(roots, true);
     const bindings = new Map(this.bindings);
+    const weighted = new Map(this.weightedBindings);
     const removeBindings = (node: SceneNode): void => {
       bindings.delete(node.id);
+      weighted.delete(node.id);
       if (node.kind === 'group') for (const child of node.children) removeBindings(child);
     };
     for (const node of roots) removeBindings(node);
-    return this.replace('Delete artwork', new Map(roots.map(node => [node.id, []])), EMPTY_SELECTION, bindings);
+    return this.replace('Delete artwork', new Map(roots.map(node => [node.id, []])), EMPTY_SELECTION, bindings, weighted);
   }
 
   group(): boolean {
@@ -428,7 +529,7 @@ export class ArtworkDocument {
         const transform = bindings.has(child.id)
           ? multiply(parentInverse, evaluation.world(child.id))
           : multiply(groupLocal, child.transform);
-        if (binding && !bindings.has(child.id)) {
+        if (binding && !bindings.has(child.id) && !this.weightedBindings.has(child.id)) {
           bindings.set(child.id, Object.freeze({
             ...binding, nodeId: child.id, bindWorld: Object.freeze(multiply(binding.bindWorld, child.transform)),
           }));
@@ -564,6 +665,24 @@ export class ArtworkDocument {
     }).map(id => this.node(id));
   }
 
+  private selectedPaths(): PathNode[] {
+    const roots = this.selectedRoots();
+    this.requireEditable(roots, true);
+    const paths: PathNode[] = [];
+    const visit = (node: SceneNode): void => {
+      if (node.kind === 'group') for (const child of node.children) visit(child);
+      else paths.push(node);
+    };
+    for (const node of roots) visit(node);
+    this.requireEditable(paths, false);
+    for (const node of paths) {
+      if (this.ancestorFlag(node.id, ancestor => ancestor.clipPath !== null)) {
+        throw new Error(`Cannot deform clipped artwork: ${node.name}`);
+      }
+    }
+    return paths;
+  }
+
   private requireEditable(nodes: readonly SceneNode[], protectDescendants: boolean): void {
     this.requireSetup();
     const checkDescendants = (node: SceneNode): void => {
@@ -598,7 +717,8 @@ export class ArtworkDocument {
   }
 
   private snapshot(): Snapshot {
-    return { scene: this.scene, selection: this.selected, rig: this.rig, bindings: this.bindings, rigSelection: this.selectedBone };
+    return { scene: this.scene, selection: this.selected, rig: this.rig, bindings: this.bindings,
+      weightedBindings: this.weightedBindings, rigSelection: this.selectedBone };
   }
 
   private restore(snapshot: Snapshot): void {
@@ -606,6 +726,7 @@ export class ArtworkDocument {
     this.selected = snapshot.selection;
     this.currentRig = snapshot.rig;
     this.currentBindings = snapshot.bindings;
+    this.currentWeightedBindings = snapshot.weightedBindings;
     this.selectedBone = snapshot.rigSelection;
   }
 
@@ -613,8 +734,10 @@ export class ArtworkDocument {
     if (rig === this.rig) return false;
     const before = this.snapshot();
     const compensated = rebindRigidRest(this.scene, this.rig, rig, this.bindings);
+    const weighted = rebindWeightedRest(this.rig, rig, this.weightedBindings);
     if (compensated.scene !== this.scene) this.install(compensated.scene);
     this.currentBindings = compensated.bindings;
+    this.currentWeightedBindings = weighted;
     this.currentRig = rig;
     this.selectedBone = selection ? Object.freeze({ ...selection }) : null;
     if (selection) this.selected = EMPTY_SELECTION;
@@ -630,16 +753,17 @@ export class ArtworkDocument {
 
   private replace(
     label: string, replacements: ReadonlyMap<string, readonly SceneNode[]>,
-    selection = this.selected, bindings = this.bindings,
+    selection = this.selected, bindings = this.bindings, weighted = this.weightedBindings,
   ): boolean {
-    if (!replacements.size && bindings === this.bindings) return false;
+    if (!replacements.size && bindings === this.bindings && weighted === this.weightedBindings) return false;
     const before = this.snapshot();
     const ancestors = this.ancestorsOf([...replacements.keys()]);
     const scene = this.rewrite(this.scene, replacements, ancestors);
-    if (scene === this.scene && bindings === this.bindings) return false;
+    if (scene === this.scene && bindings === this.bindings && weighted === this.weightedBindings) return false;
     evaluateRigid(scene, this.rig, bindings, 'setup');
     this.install(scene);
     this.currentBindings = bindings;
+    this.currentWeightedBindings = weighted;
     this.selected = Object.freeze([...selection]);
     this.record(label, before);
     return true;

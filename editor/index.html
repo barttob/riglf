@@ -35,7 +35,7 @@
         <div class="hierarchy-heading"><h2 id="skeleton-title" class="section-label">SKELETON</h2><span id="skeleton-count" class="count">0</span></div>
         <div class="skeleton-actions"><button id="new-root-bone" class="quiet-button" type="button" disabled>New root</button><span>Draw with B</span></div>
         <div id="skeleton-tree" role="tree" aria-label="Skeleton hierarchy" aria-disabled="true"><p class="sidebar-empty">Import an SVG, then draw your first bone.</p></div>
-        <p class="rig-scope-note">Rigid attachments follow bones. Weighted bending comes later.</p>
+        <p class="rig-scope-note">Rigid pieces follow one bone. Bind continuous artwork with weights to bend it.</p>
       </section>
       <div class="panel-note">Artwork stays on this device.<br>This session is held in memory.</div>
     </aside>
@@ -63,6 +63,7 @@
           <button id="mode-pose" type="button" aria-pressed="false" disabled>Pose</button>
         </div>
         <button id="reset-pose" type="button" disabled>Reset pose</button>
+        <button id="toggle-mesh" type="button" aria-pressed="false" disabled>Show mesh</button>
         <button id="toggle-skeleton" type="button" aria-pressed="true" disabled>Hide skeleton</button>
       </div>
       <div class="edit-actions" role="group" aria-label="Artwork actions">
@@ -77,6 +78,7 @@
       </div>
       <div id="stage-host" class="stage-host">
         <div id="empty-stage" class="empty-stage"><div class="empty-artboard" aria-hidden="true"><span>SVG</span></div><h2>Bring your artwork in.</h2><p>Import an SVG to explore its layers,<br>inspect its properties, and find your view.</p><span class="empty-caption">VECTOR-FIRST · NO UPLOADS</span></div>
+        <p id="deformation-warning" class="deformation-warning" role="status" hidden></p>
       </div>
       <div class="canvas-caption"><span id="artboard-size">SVG artwork</span><span id="tool-hint">Select / move · Shift / Ctrl / Cmd-click adds layers</span></div>
     </section>

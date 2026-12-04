@@ -136,7 +136,11 @@ function refreshScene(): void {
   if (!model) return;
   if (model.scene !== renderedScene) { stage.updateScene(model.scene); renderedScene = model.scene; }
   stage.select(model.selection);
-  stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
+  stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
+  const warnings = stage.deformationWarnings;
+  element('deformation-warning').textContent = warnings.join(' ');
+  element('deformation-warning').hidden = warnings.length === 0;
+  element<HTMLButtonElement>('toggle-mesh').disabled = model.weightedBindings.size === 0;
 }
 function refreshDocument(): void {
   if (!model) return;
@@ -260,6 +264,10 @@ function renderTree(): void {
     if (model!.bindings.has(node.id)) {
       const badge = make('span','binding-tag','rigid'); badge.setAttribute('aria-hidden','true');
       badge.title = 'Direct rigid attachment'; row.append(badge);
+    }
+    if (model!.weightedBindings.has(node.id)) {
+      const badge = make('span','binding-tag','weighted'); badge.setAttribute('aria-hidden','true');
+      badge.title = 'Automatic weighted deformation'; row.append(badge);
     }
     if (node.id !== model!.scene.root.id) {
       const visible = layerAction((node.visible ? 'Hide ' : 'Show ')+node.name,'visibility',node.visible);
@@ -488,11 +496,17 @@ function setTool(value: EditorTool): void {
     : value === 'pan' ? 'Hand · Drag to pan without editing'
     : value === 'rotate' ? 'Rotate · Drag selection or rotation handle' : value === 'scale' ? 'Scale · Drag selection or corner handle'
       : 'Select / move · Shift / Ctrl / Cmd-click adds layers';
-  if (model) stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
+  if (model) stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
   rigControls.render();
 }
 for (const tool of ['select','pan','rotate','scale','bone'] as const) element('tool-'+tool).addEventListener('click',() => setTool(tool),{signal});
 element('zoom-fit').addEventListener('click',() => stage.fit(),{signal});
+element('toggle-mesh').addEventListener('click',() => {
+  const button = element('toggle-mesh'),visible = button.getAttribute('aria-pressed') !== 'true';
+  button.setAttribute('aria-pressed',String(visible));
+  button.textContent = visible ? 'Hide mesh' : 'Show mesh';
+  stage.setMeshVisible(visible);
+},{signal});
 element('zoom-in').addEventListener('click',() => stage.zoomBy(1.25),{signal});
 element('zoom-out').addEventListener('click',() => stage.zoomBy(0.8),{signal});
 artboardButton.addEventListener('click',() => { if (model) selectNode(model.scene.root.id); },{signal});
@@ -587,7 +601,9 @@ fileInput.addEventListener('change',async () => {
     expandInitial(result.scene.root,0); focused = result.scene.root.id;
     rigVisible = true; activeTool = 'select'; stage.setTool('select');
     for (const tool of ['select','pan','rotate','scale','bone']) element('tool-'+tool).setAttribute('aria-pressed',String(tool === 'select'));
-    stage.select([]); stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings);
+    stage.select([]); stage.setRig(model.rig,model.rigSelection,model.mode,rigVisible,model.bindings,model.weightedBindings);
+    element('deformation-warning').hidden = true;
+    element<HTMLButtonElement>('toggle-mesh').disabled = true;
     renderTree(); rigControls.render(); renderInspector(); updateActions();
     const name = result.scene.title || file.name.replace(/\.svg$/i,'');
     element('document-name').textContent = file.name; document.title = file.name+' · Riglf';

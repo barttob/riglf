@@ -18,8 +18,8 @@ export function skinningPalette(
     multiply(multiply(pose, skeleton.inverseBind[i]!), artworkToSkeleton)));
 }
 
-/** Numeric prototype: requires 1–4 already-normalized nonnegative influences.
- * Weight assignment, pruning and unweighted fallback belong to roadmap step 08.
+/** Requires 1–4 already-normalized nonnegative influences; weighted.ts owns automatic
+ * assignment, duplicate merging, deterministic pruning and unweighted fallback.
  * No matrix or point allocation inside the influence loop. */
 export function skinPoint(point: Point, influences: readonly Influence[], palette: readonly Affine[]): Point {
   if (influences.length === 0 || influences.length > 4) throw new Error('Expected one to four influences');

@@ -1,7 +1,8 @@
 import { pathData } from '../import/path.ts';
-import { IDENTITY, type Affine, type Point } from '../math/affine.ts';
+import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../math/affine.ts';
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
+import { evaluateWeighted, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import type { PaintStyle, SceneNode, SvgScene } from '../scene/types.ts';
 
 export type EditorTool = 'select' | 'pan' | 'rotate' | 'scale' | 'bone';
@@ -57,7 +58,7 @@ function paint(element: SVGElement, style: PaintStyle): void {
 }
 
 interface StageNode {
-  readonly element: SVGGraphicsElement;
+  element: SVGGraphicsElement;
   readonly visible: boolean;
   readonly locked: boolean;
   readonly parentId: string | null;
@@ -112,6 +113,10 @@ export class ArtworkStage {
   private readonly rotationHandle: SVGCircleElement;
   private readonly scaleHandles: readonly SVGRectElement[];
   private readonly skeletonOverlay: SVGGElement;
+  private readonly meshOverlay: SVGGElement;
+  private meshVisible = false;
+  private weightedFrames = new Map<string, WeightedEvaluation>();
+  private readonly originalPaths = new Map<string, SVGGraphicsElement>();
   private readonly observer: ResizeObserver;
   private readonly window: Window & typeof globalThis;
   private readonly options: StageOptions;
@@ -201,8 +206,12 @@ export class ArtworkStage {
     }
     this.handles.append(this.rotationStem, this.rotationHandle, ...this.scaleHandles);
     this.skeletonOverlay = svgElement(document, 'g');
+    this.meshOverlay = svgElement(document, 'g');
+    this.meshOverlay.id = 'mesh-overlay';
+    this.meshOverlay.setAttribute('pointer-events', 'none');
+    this.meshOverlay.setAttribute('clip-path', `url(#${clip.id})`);
     this.skeletonOverlay.id = 'skeleton-overlay';
-    this.cameraElement.append(this.background, this.artwork, this.outline, this.handles, this.skeletonOverlay);
+    this.cameraElement.append(this.background, this.artwork, this.meshOverlay, this.outline, this.handles, this.skeletonOverlay);
     this.svg.append(definitions, this.clipDefinitions, this.cameraElement);
     host.append(this.svg);
 
@@ -234,7 +243,7 @@ export class ArtworkStage {
     this.replaceScene(scene, false);
   }
 
-  setRig(rig: RigState, selection: RigSelection | null, mode: RigMode, visible: boolean, bindings: RigidBindings): void {
+  setRig(rig: RigState, selection: RigSelection | null, mode: RigMode, visible: boolean, bindings: RigidBindings, weighted: WeightedBindings): void {
     this.assertAlive();
     const evaluated = evaluateRig(rig, mode);
     // Validate and evaluate every new override before touching the current view.
@@ -245,6 +254,37 @@ export class ArtworkStage {
       for (const id of bindings.keys()) {
         if (!this.nodes.has(id)) throw new Error(`Unknown scene node: ${id}`);
         overrides.set(id, transformAttribute(artwork.local(id), id));
+      }
+    }
+    const weightedFrames = new Map<string, WeightedEvaluation>();
+    const weightedElements = new Map<string, SVGGElement>();
+    if (weighted.size) {
+      if (!this.scene) throw new Error('Weighted bindings require an artwork scene');
+      const artwork = evaluateRigid(this.scene, rig, bindings, mode);
+      for (const [id, binding] of weighted) {
+        const node = this.nodes.get(id);
+        if (!node || bindings.has(id)) throw new Error(`Invalid weighted artwork layer: ${id}`);
+        const frame = evaluateWeighted(binding, rig, mode);
+        const toLocal = inverse(artwork.world(id));
+        const group = svgElement(this.svg.ownerDocument, 'g');
+        const source = this.originalPaths.get(id) ?? node.element;
+        for (const name of ['data-node-id', 'opacity', 'display', 'pointer-events']) {
+          const value = source.getAttribute(name);
+          if (value !== null) group.setAttribute(name, value);
+        }
+        transform(group, artwork.local(id), id);
+        group.dataset.weighted = 'true';
+        for (const part of frame.parts) {
+          const path = svgElement(this.svg.ownerDocument, 'path');
+          path.setAttribute('d', this.contourData(part.contours.map(ring => ring.map(point => transformPoint(toLocal, point)))));
+          path.setAttribute('fill', part.fill);
+          path.setAttribute('fill-rule', 'evenodd');
+          path.setAttribute('fill-opacity', String(part.opacity));
+          path.setAttribute('stroke', 'none');
+          group.append(path);
+        }
+        weightedFrames.set(id, frame);
+        weightedElements.set(id, group);
       }
     }
     const drag = this.drag;
@@ -272,6 +312,25 @@ export class ArtworkStage {
       if (element.getAttribute('transform') !== value) element.setAttribute('transform', value);
     }
     this.bindings = bindings;
+    for (const [id, original] of this.originalPaths) {
+      if (weighted.has(id)) continue;
+      const node = this.nodes.get(id);
+      if (node) {
+        node.element.replaceWith(original); node.element = original;
+        const override = overrides.get(id);
+        if (override) original.setAttribute('transform', override);
+        else transform(original, node.transform, id);
+      }
+      this.originalPaths.delete(id);
+    }
+    for (const [id, group] of weightedElements) {
+      const node = this.nodes.get(id)!;
+      if (!this.originalPaths.has(id)) this.originalPaths.set(id, node.element);
+      node.element.replaceWith(group);
+      node.element = group;
+    }
+    this.weightedFrames = weightedFrames;
+    this.renderMesh();
     // Publish overrides before cancellation too: rollback can synchronously refresh scene and rig.
     if (cancel) {
       this.pendingClick = { id: null, additive: false, suppress: true };
@@ -279,6 +338,50 @@ export class ArtworkStage {
     }
     this.renderRig();
     this.renderSelection();
+  }
+
+  get deformationWarnings(): readonly string[] {
+    return [...new Set([...this.weightedFrames.values()].flatMap(frame => frame.warnings))];
+  }
+
+  setMeshVisible(visible: boolean): void {
+    this.meshVisible = visible;
+    this.renderMesh();
+  }
+
+  private contourData(contours: readonly (readonly Point[])[]): string {
+    return contours.map(ring => ring.map((point, index) => `${index ? 'L' : 'M'}${point.x} ${point.y}`).join(' ') + ' Z').join(' ');
+  }
+
+  private renderMesh(): void {
+    this.meshOverlay.replaceChildren();
+    if (!this.meshVisible) return;
+    for (const [id, frame] of this.weightedFrames) {
+      const node = this.nodes.get(id);
+      if (!node?.visible) continue;
+      let ancestor: string | null = id;
+      while (ancestor !== null && !this.selectedIds.includes(ancestor)) ancestor = this.nodes.get(ancestor)?.parentId ?? null;
+      if (ancestor === null) continue;
+      for (const part of frame.parts) {
+        const points = part.contours.flat();
+        const edges: string[] = [];
+        for (let index = 0; index < part.triangles.length; index += 3) {
+          const a = points[part.triangles[index]!]!, b = points[part.triangles[index + 1]!]!, c = points[part.triangles[index + 2]!]!;
+          edges.push(`M${a.x} ${a.y}L${b.x} ${b.y}L${c.x} ${c.y}Z`);
+        }
+        const mesh = svgElement(this.svg.ownerDocument, 'path');
+        mesh.setAttribute('d', edges.join(' '));
+        mesh.setAttribute('class', 'mesh-edges');
+        this.meshOverlay.append(mesh);
+        for (const point of points) {
+          const vertex = svgElement(this.svg.ownerDocument, 'circle');
+          vertex.setAttribute('cx', String(point.x)); vertex.setAttribute('cy', String(point.y));
+          vertex.setAttribute('r', String(2 / this.camera.zoom));
+          vertex.setAttribute('class', 'mesh-vertex');
+          this.meshOverlay.append(vertex);
+        }
+      }
+    }
   }
 
   private replaceScene(scene: SvgScene, reset: boolean): void {
@@ -349,10 +452,13 @@ export class ArtworkStage {
       this.rigMode = 'setup';
       this.evaluatedRig = [];
       this.bindings = EMPTY_BINDINGS;
+      this.weightedFrames.clear();
+      this.meshOverlay.replaceChildren();
       this.renderRig();
     }
     this.scene = scene;
     this.selectedIds = reset ? [] : this.selectedIds.filter(id => nodes.has(id));
+    this.originalPaths.clear();
     this.nodes = nodes;
     this.clipDefinitions.replaceChildren(definitions);
     this.artwork.replaceChildren(root);
@@ -373,6 +479,7 @@ export class ArtworkStage {
     }
     this.selectedIds = [...new Set(ids)];
     this.renderSelection();
+    this.renderMesh();
   }
 
   setTool(tool: EditorTool): void {
@@ -489,6 +596,7 @@ export class ArtworkStage {
     this.renderCamera();
     this.renderSelection();
     this.renderRig();
+    this.renderMesh();
     this.options.onCameraChange({ ...this.camera });
   }
 

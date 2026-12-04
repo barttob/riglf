@@ -1,4 +1,6 @@
 import type { ArtworkDocument } from './document.ts';
+import { MIN_WEIGHTED_SPACING, MAX_WEIGHTED_SPACING } from '../rig/weighted.ts';
+import type { SceneNode } from '../scene/types.ts';
 
 export interface BindingControlsOptions {
   readonly getDocument: () => ArtworkDocument | null;
@@ -83,6 +85,41 @@ export class BindingControls {
       : !model.rig.bones.length ? 'Draw bones in Setup, then choose a target bone here.'
       : 'The piece follows one bone without bending. Rest-skeleton edits automatically rebind in the same undo entry.';
     container.append(make('p','selection-note',hint));
+    const weighted = make('section','weighted-section');
+    weighted.append(make('h3','','Weighted bending'));
+    const leaves: string[] = [];
+    const collect = (node: SceneNode): void => {
+      if (node.kind === 'group') node.children.forEach(collect);
+      else leaves.push(node.id);
+    };
+    for (const id of roots) collect(model.nodes.get(id)!);
+    const bound = leaves.map(id => model.weightedBindings.get(id)).filter(value => value !== undefined);
+    const note = make('p','selection-note'); note.id = 'weighted-status';
+    const vertexCount = bound.reduce((sum,binding) => sum + binding.parts.reduce((count,part) =>
+      count + part.contours.reduce((total,ring) => total + ring.length,0),0),0);
+    note.textContent = bound.length ? `${bound.length} weighted paths · ${vertexCount} contour vertices · up to four bones per vertex.` : 'No weighted geometry on this selection.';
+    weighted.append(note);
+    const densityLabel = make('label','edit-field','Sample spacing · artboard units'),density = make('input');
+    density.type = 'number'; density.id = 'weighted-spacing'; density.min = String(MIN_WEIGHTED_SPACING);
+    density.max = String(MAX_WEIGHTED_SPACING); density.step = '1';
+    density.value = String(bound[0]?.spacing ?? 4);
+    density.disabled = !editable; densityLabel.append(density); weighted.append(densityLabel);
+    const weightedActions = make('div','binding-actions');
+    const auto = make('button','quiet-button',bound.length ? 'Regenerate weights' : 'Bind with weights');
+    auto.type = 'button'; auto.id = 'bind-weighted'; auto.disabled = !editable || !model.rig.bones.length;
+    const detachWeighted = make('button','quiet-button','Detach weights');
+    detachWeighted.type = 'button'; detachWeighted.id = 'unbind-weighted';
+    detachWeighted.disabled = !editable || !bound.length;
+    auto.addEventListener('click',() => {
+      if (!auto.disabled) this.options.onCommand('Weighted geometry generated.',document => document.bindWeighted(Number(density.value)));
+    });
+    detachWeighted.addEventListener('click',() => {
+      if (!detachWeighted.disabled) this.options.onCommand('Weighted geometry detached.',document => document.unbindWeighted());
+    });
+    weightedActions.append(auto,detachWeighted); weighted.append(weightedActions);
+    weighted.append(make('p','selection-note','Smaller spacing adds contour samples. Weights use proximity to all rest-bone segments; regeneration replaces automatic weights. Show mesh inspects selected topology. Curved strokes and clipping cannot be weighted.'));
+    for (const warning of new Set(bound.flatMap(binding => binding.warnings))) weighted.append(make('p','geometry-warning',warning));
+    container.append(weighted);
     return container;
   }
 }
