@@ -16,11 +16,14 @@ import { TimelineControls } from './timeline-controls.ts';
 import { evaluateAnimationPreview } from '../animation/preview.ts';
 import { decodeProject, encodeProject, MAX_PROJECT_BYTES } from '../project/codec.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION } from '../project/types.ts';
-import type { ProjectEditor, ProjectFile } from '../project/types.ts';
+import type { ProjectDocument, ProjectEditor, ProjectFile } from '../project/types.ts';
+import type { AnimationClip } from '../animation/clips.ts';
 import { evaluateRigid } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
 import { createAutosaveStorage, LocalAutosave } from '../project/autosave.ts';
 import type { AutosaveStatus } from '../project/autosave.ts';
+/** Empty clip: Animate evaluates rest-based defaults until the user creates a clip. Frozen for preview caching. */
+const REST_CLIP: AnimationClip = Object.freeze({id:'rest',name:'Rest',duration:1,tracks:Object.freeze([])});
 
 function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
@@ -121,12 +124,14 @@ const stage = new ArtworkStage(element('stage-host'),{
       }
       if (!weightGesture) return false;
       if (phase === 'preview') { model.previewWeightStroke(points,brush); refreshScene(); return true; }
+      let changed = false;
       if (phase === 'cancel') model.cancelGesture();
-      else model.commitGesture();
+      else changed = model.commitGesture();
       weightGesture = false; refreshDocument();
       status.textContent = phase === 'cancel' ? 'Weight stroke cancelled.'
-        : points.length >= MAX_WEIGHT_STROKE_POINTS ? `Stroke reached the ${format(MAX_WEIGHT_STROKE_POINTS)}-sample limit and was committed; start a new stroke to continue.`
-          : 'Weight stroke committed.';
+        : !changed ? 'Stroke changed no weights (it missed the target mesh or had zero strength).'
+          : points.length >= MAX_WEIGHT_STROKE_POINTS ? `Stroke reached the ${format(MAX_WEIGHT_STROKE_POINTS)}-sample limit and was committed; start a new stroke to continue.`
+            : 'Weight stroke committed.';
       return true;
     } catch (error) {
       if (weightGesture) { model.cancelGesture(); weightGesture = false; refreshDocument(); }
@@ -265,10 +270,13 @@ function refreshScene(): void {
   if (!model) return;
   if (model.scene !== renderedScene) { stage.updateScene(model.scene); renderedScene = model.scene; }
   stage.select(model.selection);
+  // Animate always evaluates a clip; without one, a frozen empty clip shows the rest-based defaults
+  // rather than the retained manual Pose, so creating the first clip causes no jump.
   const preview = timeline.preview;
-  const clip = preview && model.clips.find(candidate => candidate.id === preview.clipId);
-  if (preview && clip) {
-    const frame = evaluateAnimationPreview(model.scene,model.rig,model.bindings,model.weightedBindings,clip,preview.seconds,preview.loop);
+  const clip = model.animating ? (preview && model.clips.find(candidate => candidate.id === preview.clipId)) || REST_CLIP : null;
+  if (clip) {
+    const frame = evaluateAnimationPreview(model.scene,model.rig,model.bindings,model.weightedBindings,clip,
+      clip === REST_CLIP ? 0 : preview!.seconds,clip === REST_CLIP ? false : preview!.loop);
     stage.setRig(frame.rig,model.rigSelection,'pose',rigVisible,model.bindings,model.weightedBindings);
     stage.setWeightEditing(null);
     stage.setAnimationPreview(frame);
@@ -512,8 +520,9 @@ function previewField(): void {
   fieldGesture.valid = input.value.trim() !== '' && Number.isFinite(value) && (!field.startsWith('scale') || value > 0);
   input.setAttribute('aria-invalid',String(!fieldGesture.valid)); if (!fieldGesture.valid) return;
   let delta = IDENTITY;
-  if (field === 'x') delta = transform(value-bounds.x,0);
-  else if (field === 'y') delta = transform(0,value-bounds.y);
+  // A retyped displayed (rounded) coordinate is an exact no-op, not a sub-unit move that clears redo.
+  if (field === 'x') delta = value === Number(bounds.x.toFixed(5)) ? IDENTITY : transform(value-bounds.x,0);
+  else if (field === 'y') delta = value === Number(bounds.y.toFixed(5)) ? IDENTITY : transform(0,value-bounds.y);
   else if (field === 'rotation') delta = around(bounds,transform(0,0,(value%360)*Math.PI/180));
   else delta = around(bounds,transform(0,0,0,field === 'scale-x' ? value/100 : 1,field === 'scale-y' ? value/100 : 1));
   try { model.previewTransform(delta); refreshScene(); }
@@ -587,7 +596,7 @@ function renderInspector(): void {
   identity.append(heading);
   if (single) {
     const label = make('label','edit-field','Layer name'),rename = make('input'); rename.type = 'text'; rename.id = 'rename-node';
-    rename.value = node.name; rename.setAttribute('aria-label','Layer name'); rename.disabled = !editable;
+    rename.value = node.name; rename.setAttribute('aria-label','Layer name'); rename.disabled = !model.canRename(node.id);
     const commit = () => {
       if (!model || rename.value === model.nodes.get(node.id)?.name) return;
       try {
@@ -688,7 +697,7 @@ for (const [id,label,command] of [
   ['send-backward','Sent backward.',(doc:ArtworkDocument) => doc.reorder('backward')],
 ] as const) element(id).addEventListener('click',() => runCommand(label,command),{signal});
 window.addEventListener('keydown',event => {
-  if (event.defaultPrevented || reportDialog.open) return;
+  if (event.defaultPrevented || reportDialog.open || projectErrorDialog.open) return;
   const target = event.target as Element;
   if (target.closest('input,textarea,select,[contenteditable="true"]')) return;
   const key = event.key.toLowerCase(),modifier = event.ctrlKey || event.metaKey;
@@ -703,7 +712,9 @@ window.addEventListener('keydown',event => {
     event.preventDefault(); return;
   }
   if (modifier || event.altKey) return;
-  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) && !target.closest('#hierarchy')) {
+  // Arrows nudge only from the stage or an unfocused page, never from toolbar buttons or separators.
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)
+    && (target === document.body || target === document.documentElement || target.closest('#stage'))) {
     if (!model || !model.canEditSelection()) return;
     event.preventDefault();
     try {
@@ -762,6 +773,13 @@ function publishDocument(next: ArtworkDocument,source: {originalSource:string;fi
   stage.setScene(next.scene);
   renderedScene = next.scene;
   model = next; documentState = source;
+  // Rejects any command whose result could no longer be saved or autosaved, rolling it back.
+  next.setCommitValidator(state => {
+    try { encodeProject(neutralProject(state,source)); }
+    catch (error) {
+      throw new Error('This edit was not applied because the project could no longer be saved: '+(error instanceof Error ? error.message : String(error)));
+    }
+  });
   expanded.clear();
   if (editor) for (const id of editor.expanded) expanded.add(id);
   else {
@@ -813,15 +831,25 @@ function captureProject(): ProjectFile {
 
 function validateProjectView(project: ProjectFile,next: ArtworkDocument): void {
   // Validate the requested view before publishing any DOM or replacing the old document.
-  const clip = next.clips.find(candidate => candidate.id === project.editor.timeline.clipId);
-  if (next.animating && clip) {
-    evaluateAnimationPreview(next.scene,next.rig,next.bindings,next.weightedBindings,clip,project.editor.timeline.seconds);
+  if (next.animating) {
+    const clip = next.clips.find(candidate => candidate.id === project.editor.timeline.clipId);
+    evaluateAnimationPreview(next.scene,next.rig,next.bindings,next.weightedBindings,clip ?? REST_CLIP,clip ? project.editor.timeline.seconds : 0);
   } else {
     const artwork = evaluateRigid(next.scene,next.rig,next.bindings,next.mode);
     for (const [id,binding] of next.weightedBindings) {
       evaluateWeighted(binding,next.rig,next.mode); inverse(artwork.world(id));
     }
   }
+}
+
+/** Project shell with neutral editor context, used only to prove a document stays savable. */
+function neutralProject(state: ProjectDocument,source: {originalSource:string;filename:string;name:string}): ProjectFile {
+  return {
+    format:PROJECT_FORMAT,version:PROJECT_VERSION,name:source.name,
+    source:{filename:source.filename,originalSource:source.originalSource},document:state,
+    editor:{mode:'setup',selection:[],boneSelection:null,rigVisible:true,meshVisible:false,expanded:[],
+      camera:{x:0,y:0,zoom:1},timeline:{clipId:null,seconds:0,fps:24,speed:1,loop:true}},
+  };
 }
 
 function projectError(error: unknown): void {
@@ -886,9 +914,18 @@ fileInput.addEventListener('change',async () => {
     if (result.status === 'blocked') {
       status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
     }
-    publishDocument(new ArtworkDocument(result.scene),{
-      originalSource:result.originalSource,filename:file.name,name:file.name.replace(/\.svg$/i,''),
-    });
+    const source = {originalSource:result.originalSource,filename:file.name,name:file.name.replace(/\.svg$/i,'') || 'Untitled project'};
+    const next = new ArtworkDocument(result.scene);
+    try { encodeProject(neutralProject(next.projectState(),source)); }
+    catch (error) {
+      // Never accept artwork that could be edited but not saved or autosaved.
+      lastReport = [...result.report,{severity:'error',code:'project-limit',location:'/',
+        message:'This SVG cannot be stored as an editable Riglf project: '+(error instanceof Error ? error.message : String(error)),
+        suggestion:'Reduce path commands, metadata length or coordinate range, use invertible transforms, then import it again.'}];
+      reportButton.hidden = false;
+      status.textContent = 'Import blocked'+(model ? ' · Previous artwork preserved.' : ' · Fix the source and retry.'); showReport(); return;
+    }
+    publishDocument(next,source);
     status.textContent = 'Imported '+file.name+' · '+model!.nodes.size+' layers'+(lastReport.length ? ' · '+lastReport.length+' import notes' : '');
   } catch (error) {
     lastReport = [{severity:'error',code:'read-error',location:file.name,message:error instanceof Error ? error.message : String(error),

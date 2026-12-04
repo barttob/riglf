@@ -17,8 +17,8 @@ export interface SampledPart {
 }
 export interface SampledGeometry {
   readonly parts: readonly SampledPart[];
-  readonly warnings: readonly string[];
 }
+export const COARSE_SPACING_WARNING = 'Coarse contour spacing relative to artwork thickness; reduce spacing for smoother bends';
 
 function distance(a: Point, b: Point): number { return Math.hypot(a.x - b.x, a.y - b.y); }
 function midpoint(a: Point, b: Point): Point { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
@@ -262,20 +262,37 @@ export function samplePathGeometry(node: PathNode, spacing: number): SampledGeom
   if (!parts.length) throw new Error('Selected path has no supported visible filled geometry or straight stroke');
   const count = parts.reduce((sum, part) => sum + part.contours.reduce((total, ring) => total + ring.length, 0), 0);
   if (count > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
-  const warnings: string[] = [];
-  for (const part of parts) {
-    assertSimpleShape({ id: node.id, fill: part.fill, contours: part.contours });
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const point of part.contours[0]!) {
-      minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
-      maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y);
+  for (const part of parts) assertSimpleShape({ id: node.id, fill: part.fill, contours: part.contours });
+  return { parts };
+}
+
+/** Minimum width of the convex hull: the thinnest dimension at any orientation, unlike an axis-aligned box. */
+export function minimumWidth(points: readonly Point[]): number {
+  const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const chain = (input: readonly Point[]): Point[] => {
+    const result: Point[] = [];
+    for (const point of input) {
+      while (result.length >= 2 && cross(result[result.length - 2]!, result[result.length - 1]!, point) <= 0) result.pop();
+      result.push(point);
     }
-    if (spacing * 2 >= Math.min(maxX - minX, maxY - minY)) {
-      warnings.push('Coarse contour spacing relative to artwork thickness; reduce spacing for smoother bends');
-      break;
-    }
+    return result.slice(0, -1);
+  };
+  const hull = [...chain(sorted), ...chain([...sorted].reverse())];
+  if (hull.length < 3) return 0;
+  let width = Infinity;
+  for (let index = 0; index < hull.length; index++) {
+    const a = hull[index]!, b = hull[(index + 1) % hull.length]!, edge = distance(a, b);
+    if (edge === 0) continue;
+    let far = 0;
+    for (const point of hull) far = Math.max(far, Math.abs(cross(a, b, point)) / edge);
+    width = Math.min(width, far);
   }
-  return { parts, warnings };
+  return width;
+}
+
+/** Compare spacing and thickness in the same (artboard) space, so rotation and scale cannot hide coarse sampling. */
+export function coarseSpacingWarnings(outerRings: readonly (readonly Point[])[], spacing: number): readonly string[] {
+  return outerRings.some(ring => spacing * 2 >= minimumWidth(ring)) ? [COARSE_SPACING_WARNING] : [];
 }
 
 /** Separate outer parts may become overlapping under a pose even when each ring stays

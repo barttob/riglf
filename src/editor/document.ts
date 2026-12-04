@@ -165,6 +165,7 @@ export class ArtworkDocument {
   private readonly past: HistoryEntry[] = [];
   private readonly future: HistoryEntry[] = [];
   private gesture: Gesture | BoneGesture | WeightGesture | null = null;
+  private commitValidator: ((state: ProjectDocument) => void) | null = null;
 
   constructor(scene: SvgScene) {
     this.currentScene = scene;
@@ -204,9 +205,19 @@ export class ArtworkDocument {
     return document;
   }
 
-  /** Capture only completed authoring state; map containers and allocator reservations stay private. */
+  /** Capture only completed authoring state; map containers stay private. Reservations list live
+   * scene/clip IDs: counters already exceed every generated `edit-N`, and history is never saved. */
   projectState(): ProjectDocument {
     this.requireIdle();
+    return this.captureState();
+  }
+
+  /** Every recorded command must still produce a savable project; a rejection rolls the command back. */
+  setCommitValidator(validator: ((state: ProjectDocument) => void) | null): void {
+    this.commitValidator = validator;
+  }
+
+  private captureState(): ProjectDocument {
     return Object.freeze({
       scene: this.scene, rig: this.rig,
       bindings: Object.freeze([...this.bindings.values()]),
@@ -214,7 +225,7 @@ export class ArtworkDocument {
       clips: this.clips,
       ids: Object.freeze({
         nextNode: this.nextId, nextBone: this.nextBoneId, nextClip: this.nextClipId,
-        usedNodeIds: Object.freeze([...this.usedIds]),
+        usedNodeIds: Object.freeze([...this.nodeIndex.keys(), ...this.scene.clipPaths.map(clip => clip.id)]),
       }),
     });
   }
@@ -270,8 +281,11 @@ export class ArtworkDocument {
     this.requireIdle();
     this.requireAnimating();
     const clip: AnimationClip = { id: `clip-${this.nextClipId}`, name, duration: 2, tracks: [] };
-    const changed = this.replaceClips('Create clip', [...this.clips, clip]);
-    if (changed) this.nextClipId++;
+    // Reserve the counter first: the commit validator must see it exceed the new clip ID.
+    this.nextClipId++;
+    let changed = false;
+    try { changed = this.replaceClips('Create clip', [...this.clips, clip]); }
+    finally { if (!changed) this.nextClipId--; }
     return changed;
   }
 
@@ -575,6 +589,16 @@ export class ArtworkDocument {
     if (this.mode !== 'setup' || !this.selected.length) return false;
     try {
       this.requireEditable(this.selectedRoots(), true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Renaming changes no geometry, so locked descendants do not protect it (unlike transforms). */
+  canRename(id: string): boolean {
+    try {
+      this.requireEditable([this.node(id)], false);
       return true;
     } catch {
       return false;
@@ -1081,6 +1105,13 @@ export class ArtworkDocument {
   }
 
   private record(label: string, before: Snapshot): void {
+    if (this.commitValidator) {
+      try { this.commitValidator(this.captureState()); }
+      catch (error) {
+        this.restore(before);
+        throw error;
+      }
+    }
     this.past.push({ label, before, after: this.snapshot() });
     if (this.past.length > HISTORY_LIMIT) this.past.shift();
     this.future.length = 0;

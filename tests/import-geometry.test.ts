@@ -162,6 +162,13 @@ test('rounded rectangles mirror omitted radii, clamp each axis, and respect expl
   assert.deepEqual(normalizeShape('rect', { width: '10', height: '6', rx: '2', ry: '0' }), parsePath('M0 0L10 0L10 6L0 6Z'));
 });
 
+test('ellipses with one omitted radius use the other, matching SVG 2 auto', () => {
+  const circle = normalizeShape('circle', { cx: '5', cy: '6', r: '3' });
+  assert.ok(circle.length > 0);
+  assert.deepEqual(normalizeShape('ellipse', { cx: '5', cy: '6', rx: '3' }), circle);
+  assert.deepEqual(normalizeShape('ellipse', { cx: '5', cy: '6', ry: '3' }), circle);
+});
+
 test('zero-area primitives vanish without discarding potentially visible zero-length strokes', () => {
   assert.deepEqual(normalizeShape('rect', { width: '0', height: '5' }), []);
   assert.deepEqual(normalizeShape('circle', { r: '0' }), []);

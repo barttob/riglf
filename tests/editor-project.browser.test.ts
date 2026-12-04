@@ -68,7 +68,10 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     await page.locator('#bone-rotation').fill('15'); await page.locator('#bone-rotation').press('Enter');
     const manualPose = await artwork(page);
     await page.locator('#mode-animate').click();
+    const animateRest = await artwork(page);
+    assert.notDeepEqual(animateRest, manualPose, 'Animate without a clip shows rest-based defaults, not the manual Pose');
     await field(page, 'timeline-clip-name', 'Elbow'); await page.locator('#timeline-create').click();
+    assert.deepEqual(await artwork(page), animateRest, 'Creating the first clip causes no jump');
     await field(page, 'timeline-fps', '30'); await page.locator('#timeline-property').selectOption('rotation');
     await field(page, 'timeline-key-value', '0'); await page.locator('#timeline-insert-key').click();
     await field(page, 'timeline-frame', '60'); await field(page, 'timeline-key-value', '60');
@@ -133,6 +136,13 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     await page.locator('#status').filter({ hasText: 'Project restored' }).waitFor();
     assert.deepEqual(await artwork(page), visible, 'Source XML is preserved as text, not reimported or mounted');
     assert.equal(await page.evaluate(() => '__projectSourceExecuted' in window), false);
+    // Artwork the project format cannot store is blocked at import instead of failing later on save.
+    const oversized = `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>${'x'.repeat(70_000)}</title><rect width="5" height="5"/></svg>`;
+    await page.locator('#svg-file').setInputFiles({ name: 'oversized.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(oversized) });
+    await page.locator('#import-report').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#report-list').textContent() ?? '', /cannot be stored as an editable Riglf project.*Exceeds 65536 characters/);
+    await page.locator('#close-report').click();
+    assert.deepEqual(await artwork(page), visible, 'Blocked import keeps the current document');
     assert.deepEqual(external, []); assert.deepEqual(errors, []);
   } finally { await browser.close(); await server.close(); await rm(directory, { recursive: true, force: true }); }
 });

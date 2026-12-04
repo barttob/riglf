@@ -66,6 +66,12 @@ test('timeline authors and edits a weighted elbow clip with shared undo and dete
     await field(page, 'timeline-frame', '60');
     await field(page, 'timeline-key-value', '60');
     await page.locator('#timeline-insert-key').click();
+    // Focus is still on Insert key inside the timeline: global undo/redo shortcuts must still work.
+    const keyAtEnd = page.locator('#timeline-tracks button[data-key-time="2"]');
+    await page.keyboard.press('Control+z');
+    assert.equal(await keyAtEnd.count(), 0, 'Ctrl+Z inside the timeline undoes the key insertion');
+    await page.keyboard.press('Control+y');
+    assert.equal(await keyAtEnd.count(), 1, 'Ctrl+Y inside the timeline redoes it');
     const bent = await geometry(page);
     assert.notDeepEqual(bent, original);
     const endTip = await tip(page, child);
@@ -76,9 +82,14 @@ test('timeline authors and edits a weighted elbow clip with shared undo and dete
 
     const endKey = page.locator('#timeline-tracks button[data-track-index="0"][data-key-time="2"]');
     await page.locator('#timeline-tracks button[data-track-index="0"][data-key-time="0"]').click();
+    // Easing-only edits on several keys must not copy the first key's value onto the others.
+    await endKey.click({ modifiers: ['Control'] });
     await page.locator('#timeline-easing').selectOption('stepped');
     await page.locator('#timeline-apply-keys').click();
     near(await tip(page, child), { x: 220, y: 110 });
+    await field(page, 'timeline-frame', '60');
+    near(await tip(page, child), endTip);
+    await field(page, 'timeline-frame', '30');
     await page.locator('#undo').click();
     near(await tip(page, child), middle);
     await endKey.click();
@@ -97,6 +108,11 @@ test('timeline authors and edits a weighted elbow clip with shared undo and dete
     assert.equal(await page.locator('#timeline-tracks button[data-key-time="1.5"]').count(), 1);
     await page.locator('#redo').click();
 
+    await page.locator('#timeline-panel').focus();
+    await page.keyboard.press(' ');
+    assert.equal(await page.locator('#timeline-play').textContent(), 'Pause', 'Space on the focused timeline starts playback');
+    await page.keyboard.press(' ');
+    assert.equal(await page.locator('#timeline-play').textContent(), 'Play');
     // Playback reaches the exact terminal pose; paused scrubbing reaches the same result.
     await page.locator('#timeline-loop').uncheck();
     await field(page, 'timeline-frame', '0');

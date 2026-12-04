@@ -58,15 +58,22 @@ test('reload recovers completed rig, binding and clip edits, not an interrupted 
     await field(page, 'timeline-frame', '60'); await field(page, 'timeline-key-value', '60');
     await page.locator('#timeline-insert-key').click(); await field(page, 'timeline-frame', '30');
     await field(page, 'timeline-clip-name', 'Recovery bend'); await page.locator('#timeline-rename').click();
-    const expected = await geometry(page); assert.ok(expected.length);
+    const animated = await geometry(page); assert.ok(animated.length);
     await saved(page);
+    // Recover into Pose, where geometry depends on the retained Pose; Animate would ignore it.
     await page.locator('#mode-pose').click();
+    await page.locator('#bone-rotation').fill('15'); await page.locator('#bone-rotation').press('Enter');
+    await saved(page);
+    const committedPose = await geometry(page);
+    assert.notDeepEqual(committedPose, animated);
     await page.locator('#bone-rotation').fill('75');
-    assert.notDeepEqual(await geometry(page), expected, 'The uncommitted preview visibly changes geometry');
+    assert.notDeepEqual(await geometry(page), committedPose, 'The uncommitted preview visibly changes geometry');
     await page.reload();
     await page.locator('#status').filter({ hasText: 'Recovered local autosave' }).waitFor();
-    assert.deepEqual(await geometry(page), expected);
-    assert.equal(await page.locator('#mode-animate').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#mode-pose').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await geometry(page), committedPose, 'The committed 15° Pose is recovered; the interrupted 75° preview is not');
+    await page.locator('#mode-animate').click();
+    assert.deepEqual(await geometry(page), animated, 'The clip and playhead are recovered too');
     assert.equal(await page.locator('#timeline-frame').inputValue(), '30');
     assert.equal(await page.locator('#timeline-clip-name').inputValue(), 'Recovery bend');
     assert.equal(await page.locator('#undo').isDisabled(), true);

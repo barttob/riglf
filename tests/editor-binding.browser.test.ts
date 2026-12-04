@@ -195,14 +195,21 @@ test('real file binding preserves clipped stroked artwork, follows pose with the
     await selectArt(page, assembly);
     assert.equal(await page.locator('#bind-rigid').isDisabled(), true, 'An artwork-only document has no binding target');
     const {root} = await skeleton(page);
+    // Choose a bone first, so a disabled Bind below proves protection rather than a missing target.
+    await selectArt(page, assembly);
+    await page.locator('#binding-bone').selectOption(root);
+    assert.equal(await page.locator('#bind-rigid').isEnabled(), true, 'Editable artwork with a chosen bone can bind');
     await selectArt(page, await idOf(page, 'Rigid binding artwork'));
+    assert.equal(await page.locator('#binding-bone').inputValue(), root);
     assert.equal(await page.locator('#bind-rigid').isDisabled(), true, 'The artboard cannot bind');
     await selectArt(page, assembly);
     await row(page, 'assembly').getByRole('button', {name: 'Lock assembly', exact: true}).click();
-    assert.equal(await page.locator('#bind-rigid').isDisabled(), true);
+    assert.equal(await page.locator('#binding-bone').inputValue(), root);
+    assert.equal(await page.locator('#bind-rigid').isDisabled(), true, 'Locked artwork cannot bind');
     await row(page, 'assembly').getByRole('button', {name: 'Unlock assembly', exact: true}).click();
     await row(page, 'assembly').getByRole('button', {name: 'Hide assembly', exact: true}).click();
-    assert.equal(await page.locator('#bind-rigid').isDisabled(), true);
+    assert.equal(await page.locator('#binding-bone').inputValue(), root);
+    assert.equal(await page.locator('#bind-rigid').isDisabled(), true, 'Hidden artwork cannot bind');
     await row(page, 'assembly').getByRole('button', {name: 'Show assembly', exact: true}).click();
     const ids = [assembly, shell, leaf, independent];
     const initial = await Promise.all(ids.map(id => matrix(page, id)));
@@ -214,9 +221,9 @@ test('real file binding preserves clipped stroked artwork, follows pose with the
       sameBounds(await bounds(page, id), initialBounds[index]!);
     }
     assert.deepEqual(await fidelity(page), original, 'Binding does not rewrite paths, paint, clips, or hierarchy');
-    const title = await page.locator('#undo').getAttribute('title');
-    if (await page.locator('#bind-rigid').isEnabled()) await page.locator('#bind-rigid').click();
-    assert.equal(await page.locator('#undo').getAttribute('title'), title, 'Binding to the same target records no command');
+    // The model-level no-op is covered in rigid-binding.test.ts; the UI must not offer it at all.
+    assert.equal(await page.locator('#bind-rigid').isDisabled(), true, 'Rebinding to the current bone is not offered');
+    assert.match(await page.locator('#bind-rigid').getAttribute('title') ?? '', /Already bound/);
     await selectArt(page, leaf);
     assert.equal(await page.locator('#unbind-rigid').isDisabled(), true);
     assert.match(await page.locator('#binding-status').innerText(), /inherit|ancestor|parent/i);

@@ -170,6 +170,12 @@ test('invalid rest rings and excessive geometry are rejected before triangulatio
   assert.throws(() => createWeightedBinding(path(), IDENTITY, oneBone(), MAX_WEIGHTED_SPACING + 1), /spacing/);
   assert.throws(() => createWeightedBinding(path(), IDENTITY, EMPTY_RIG, 12), /at least one bone/);
   assert.match(createWeightedBinding(path(), IDENTITY, oneBone(), 128).warnings.join(' '), /Coarse/);
+  // Thickness is measured in artboard space at any orientation, not as an axis-aligned local box.
+  const diagonal = path('M0 0 L113 113', { fill: null, stroke: '#123456', strokeWidth: 28 });
+  assert.match(createWeightedBinding(diagonal, IDENTITY, oneBone(), 32).warnings.join(' '), /Coarse/);
+  assert.deepEqual(createWeightedBinding(diagonal, IDENTITY, oneBone(), 8).warnings, []);
+  const squashed = createWeightedBinding(path('M0 0 H100 V28 H0 Z'), [1, 0, 0, 0.25, 0, 0], oneBone(), 12);
+  assert.match(squashed.warnings.join(' '), /Coarse/);
 });
 
 test('degenerate and folded poses keep visible samples, warn, and withhold invalid mesh indices', () => {
@@ -241,4 +247,36 @@ test('formerly disjoint filled islands warn on overlap instead of silently publi
   assert.match(evaluated.warnings.join(' '), /overlap/);
   assert.equal(evaluated.parts.length, 2);
   assert.ok(evaluated.parts.every(part => part.triangles.length === 0 && part.contours[0]!.length > 0));
+});
+
+test('automatic weights follow r²/(d²+r²) with distance to bone segments, not joints', () => {
+  // The long bone's joints are ~200 units away, but its segment passes 20–60 units below the square.
+  let rig = createRigBone(EMPTY_RIG, 'long', null, { x: -200, y: 60 }, { x: 240, y: 60 });
+  rig = createRigBone(rig, 'short', null, { x: 20, y: -20 }, { x: 30, y: -20 });
+  const spacing = 8, radius = Math.max(0.5, spacing / 2);
+  const binding = createWeightedBinding(path('M0 0 H40 V40 H0 Z'), IDENTITY, rig, spacing);
+  const bones = new Map(evaluateRig(rig, 'setup').map(bone => [bone.id, bone]));
+  const segmentDistance = (point: Point, start: Point, end: Point): number => {
+    const dx = end.x - start.x, dy = end.y - start.y;
+    const t = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(point.x - start.x - t * dx, point.y - start.y - t * dy);
+  };
+  let checked = 0;
+  for (const sample of binding.parts.flatMap(part => part.contours.flat())) {
+    const raw = binding.boneIds.map(id => {
+      const bone = bones.get(id)!, distance = segmentDistance(sample.point, bone.start, bone.end);
+      return radius * radius / (distance * distance + radius * radius);
+    });
+    const total = raw.reduce((sum, value) => sum + value, 0);
+    for (const [index, value] of raw.entries()) {
+      const actual = sample.influences.find(influence => influence.bone === index)?.weight ?? 0;
+      assert.ok(Math.abs(actual - value / total) < 1e-12, `${binding.boneIds[index]} at ${sample.point.x},${sample.point.y}: ${actual} != ${value / total}`);
+    }
+    checked++;
+  }
+  assert.ok(checked > 8);
+  const corner = binding.parts[0]!.contours[0]!.find(sample => sample.point.x === 0 && sample.point.y === 40)!;
+  const long = binding.boneIds.indexOf('long');
+  // Joint distances would give the long bone under 10%; segment distance makes it dominant.
+  assert.ok(corner.influences.find(influence => influence.bone === long)!.weight > 0.9);
 });

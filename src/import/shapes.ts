@@ -51,8 +51,11 @@ export function normalizeShape(tag: string, attributes: Readonly<Record<string, 
     case 'circle':
     case 'ellipse': {
       const cx = length('cx'), cy = length('cy');
-      const rx = tag === 'circle' ? nonnegative('r') : nonnegative('rx');
-      const ry = tag === 'circle' ? rx : nonnegative('ry');
+      let rx = tag === 'circle' ? nonnegative('r') : nonnegative('rx');
+      let ry = tag === 'circle' ? rx : nonnegative('ry');
+      // SVG 2 `auto` (the initial value) uses the other radius, as rect already does.
+      if (tag === 'ellipse' && attributes.rx === undefined) rx = ry;
+      if (tag === 'ellipse' && attributes.ry === undefined) ry = rx;
       if (rx === 0 || ry === 0) return [];
       const right = finite(cx + rx), left = finite(cx - rx);
       // Even though these extrema are not command endpoints, the ellipse must remain finite.

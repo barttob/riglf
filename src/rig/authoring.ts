@@ -199,7 +199,9 @@ export function setRigLength(rig: RigState, id: string, value: number): RigState
     if (candidate.id === id) return Object.freeze({ ...candidate, length: value });
     if (candidate.parentId !== id) return candidate;
     const local = candidate.restLocal;
-    if (local[4] !== bone.length || local[5] !== 0) return candidate;
+    // Reparent round-trips leave the tip origin a few ulps off; still treat it as connected.
+    const tolerance = 1e-9 * Math.max(1, bone.length);
+    if (Math.abs(local[4] - bone.length) > tolerance || Math.abs(local[5]) > tolerance) return candidate;
     const restLocal = matrix([local[0], local[1], local[2], local[3], value, 0]);
     const oldPose = rigLocal(rig, candidate.id, 'pose');
     pose[candidate.id] = sameMatrix(oldPose, local)

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ArtworkDocument } from '../src/editor/document.ts';
 import { IDENTITY, inverse, multiply, transform, transformPoint } from '../src/math/affine.ts';
 import type { Affine, Point } from '../src/math/affine.ts';
-import { EMPTY_RIG, evaluateRig, rigDescendants, rigLocal } from '../src/rig/authoring.ts';
+import { createRigBone, EMPTY_RIG, evaluateRig, reparentRigBone, rigDescendants, rigLocal, setRigLength } from '../src/rig/authoring.ts';
 import type { RigBone, RigMode, RigState } from '../src/rig/authoring.ts';
 import type { PaintStyle, SvgScene } from '../src/scene/types.ts';
 
@@ -43,6 +43,18 @@ function chain(doc: ArtworkDocument): readonly [string, string] {
 function worlds(rig: RigState, mode: RigMode): ReadonlyMap<string, Affine> {
   return new Map(evaluateRig(rig, mode).map(bone => [bone.id, bone.world]));
 }
+
+test('a connected child still follows length changes after a rounding reparent round-trip', () => {
+  // These angles leave the round-tripped child origin a few ulps away from the parent tip.
+  for (const angle of [0.7, 2.3]) {
+    let rig = createRigBone(EMPTY_RIG, 'a', null, { x: 10, y: 20 }, { x: 10 + 40 * Math.cos(angle), y: 20 + 40 * Math.sin(angle) });
+    const tip = evaluateRig(rig, 'setup')[0]!.end;
+    rig = createRigBone(rig, 'b', 'a', tip, { x: tip.x + 30, y: tip.y + 5 });
+    rig = setRigLength(reparentRigBone(reparentRigBone(rig, 'b', null), 'b', 'a'), 'a', 55);
+    const bones = evaluateRig(rig, 'setup');
+    nearPoint(bones.find(bone => bone.id === 'b')!.start, bones.find(bone => bone.id === 'a')!.end);
+  }
+});
 
 test('empty state is immutable and creation connects children at the rest tip, independently of pointer start', () => {
   assert.ok(Object.isFrozen(EMPTY_RIG) && Object.isFrozen(EMPTY_RIG.bones) && Object.isFrozen(EMPTY_RIG.pose));
@@ -399,4 +411,24 @@ test('pose gesture deltas conjugate through the posed rather than rest parent fr
   doc.cancelGesture();
   assert.equal(doc.rig, baseline);
   assert.deepEqual(doc.rigSelection, { id: child, part: 'joint' });
+});
+
+test('reparent undo and redo restore the parent link with unchanged rest and posed worlds', () => {
+  const doc = document();
+  const [root, child] = chain(doc);
+  doc.setMode('pose');
+  doc.setBoneLocal(root, transform(10, 20, 0.4));
+  doc.setMode('setup');
+  const before = doc.rig, setup = worlds(before, 'setup'), pose = worlds(before, 'pose');
+  assert.equal(doc.reparentBone(child, null), true);
+  const after = doc.rig;
+  assert.equal(after.bones.find(bone => bone.id === child)!.parentId, null);
+  for (const [id, world] of worlds(after, 'setup')) near(world, setup.get(id)!);
+  for (const [id, world] of worlds(after, 'pose')) near(world, pose.get(id)!);
+  assert.equal(doc.undoLabel, 'Reparent bone');
+  assert.equal(doc.undo(), true);
+  assert.equal(doc.rig, before, 'Undo restores the exact previous rig');
+  assert.equal(doc.rig.bones.find(bone => bone.id === child)!.parentId, root);
+  assert.equal(doc.redo(), true);
+  assert.equal(doc.rig, after, 'Redo restores the exact reparented rig');
 });

@@ -2,7 +2,7 @@ import { IDENTITY, inverse, multiply, transformPoint } from '../math/affine.ts';
 import type { Affine, Point } from '../math/affine.ts';
 import { assertSimpleShape } from '../geometry/contours.ts';
 import type { ContourSample } from '../geometry/contours.ts';
-import { assertDisjointParts, samplePathGeometry, triangulateContours } from '../geometry/deformation.ts';
+import { assertDisjointParts, coarseSpacingWarnings, samplePathGeometry, triangulateContours } from '../geometry/deformation.ts';
 import type { PathNode } from '../scene/types.ts';
 import { evaluateRig } from './authoring.ts';
 import type { EvaluatedRigBone, RigMode, RigState } from './authoring.ts';
@@ -137,7 +137,7 @@ export function createWeightedBinding(node: PathNode, artworkWorld: Affine, rig:
   return Object.freeze({
     nodeId: node.id, spacing, boneIds: Object.freeze(bones.map(bone => bone.id)),
     inverseBinds: Object.freeze(bones.map(bone => Object.freeze(inverse(bone.world)))),
-    parts, warnings: Object.freeze([...geometry.warnings]),
+    parts, warnings: Object.freeze([...coarseSpacingWarnings(parts.map(part => part.contours[0]!.map(sample => sample.point)), spacing)]),
   });
 }
 

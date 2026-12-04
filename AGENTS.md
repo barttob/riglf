@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–09 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, and manual weight correction. Timeline, save/load, and production exports are not implemented.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–13 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, and IndexedDB autosave/recovery. Runtime asset compilation, the player, and production exports (steps 14+) are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -12,7 +12,11 @@ Current flow: `affine.ts` → `skeleton.ts` rest hierarchy/inverse binds and pos
 
 Import flow: inert browser XML parsing → allowlist/security diagnostics → inherited paint and primitive/path normalization → `src/scene/types.ts` hierarchy. `importSvg` preserves raw `originalSource` separately. Unsupported/unsafe/invalid content returns a blocked result with `scene: null`; never mount original SVG or publish a partial scene.
 
-Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable scene/selection/history → safe native SVG stage and ordered hierarchy → synchronized editable inspector. `main.ts` coordinates controls and tree expansion/focus; `stage.ts` owns camera/hit/gesture feedback; `panels.ts` owns layout. Blocked imports retain the previous document/view. Never mount raw SVG or put camera/panel state in artwork.
+Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable scene/selection/history → safe native SVG stage and ordered hierarchy → synchronized editable inspector. `main.ts` coordinates controls and tree expansion/focus; `stage.ts` owns camera/hit/gesture feedback; `panels.ts` owns layout; `timeline-controls.ts` owns clip/key/transport view state. Blocked imports retain the previous document/view. Never mount raw SVG or put camera/panel state in artwork.
+
+Animation flow: `ArtworkDocument.clips` (authored keys) → `animation/clips.ts` `compileAnimation` (absolute seconds, unwrapped rotation, linear/stepped/cubic easing, loop endpoints) → `animation/preview.ts` shared frame (rest-default TRS × QR residual, then existing rigid/weighted evaluators) → `stage.setAnimationPreview`. Previews never write rest, Pose, or keys.
+
+Persistence flow: `ArtworkDocument.projectState()` + editor context → `project/codec.ts` (`encodeProject`/`decodeProject`, strict v1, bounded) → download/open, and `project/autosave.ts` (serialized debounced IndexedDB checkpoint) → startup recovery through the same decoder. Opening never reimports `originalSource`.
 
 - Matrices follow SVG `[a,b,c,d,e,f]`; column vectors, parent × local, radians, y-down.
 - Bones are parent-first, with an earlier parent index or `null`, and extend along local +x. Poses are absolute local matrices, not deltas; omitted pose evaluates rest. Rest skeleton data is frozen.
@@ -36,6 +40,11 @@ Editor flow: file input → existing `importSvg` → `ArtworkDocument` immutable
 - Rest edits rebind affected attachments in the same command/preview from the begin snapshot, preserving visible Setup worlds. Bone deletion detaches driven art in place; undo restores both. Artwork transforms, duplication, grouping/ungrouping, and deletion must maintain attachment offsets/references.
 - `WeightedBinding` stores fixed artboard-space contour samples, normalized influences, stable bone IDs and inverse rest binds separately from authored paths. `geometry/deformation.ts` samples closed `M/L/C/Q/A/Z` fills (winding-aware holes/islands) and straight monotonic strokes; curved/cornered strokes, dashes and clipping reject binding. Evaluation skins fixed samples, validates contours, and retessellates valid poses; Setup returns stored samples. Rest edits refresh inverse binds in the same transaction as rigid rebinding.
 - Weight corrections are Setup-only document commands/gestures. Numeric edits set the selected bone's absolute scalar and scale others proportionally (≤4 influences, nearest-segment fallback). Brush strokes derive from the begin snapshot and cumulative swept polyline (event-density independent), commit once, and cap at `MAX_WEIGHT_STROKE_POINTS`. Smoothing stays within one closed ring. Target mesh, vertex selection (cleared on topology change) and brush settings are editor view state.
+- Clips are scoped per artboard with explicit TRS/opacity tracks; keys are absolute local values. Rotation is unwrapped radians (UI degrees), so full turns are intentional. Play-once clamps to `[0,duration]`; loops wrap half-open `[0,duration)` with no inserted hold. Animation defaults come from authored rest locals via QR decomposition (shear kept as a residual), never from the transient Pose.
+- Animate is `doc.animating` view state forcing Pose; `RigMode` stays `setup`/`pose`. Clip/key edits are document commands sharing history; scrubbing/playback/FPS/speed/key selection are view state. Animate always previews a clip (an empty rest clip when none exists). Bone deformation precedes artwork-local animation deltas; independently bound descendants do not double-inherit bone motion. Authored transforms must be invertible.
+- Projects are `format: "riglf-project"`, `version: 1` JSON: normalized scene, rig, bindings, weights, clips, allocator counters and live reserved IDs, and edit context; never history, gestures, evaluated poses, or panel sizes. Decoding is strict and bounded; unsupported versions reject (no migrator exists yet). Original SVG and metadata stay opaque text.
+- Every document stays savable: imports the codec cannot store are blocked (`project-limit` report), and `ArtworkDocument.setCommitValidator` rejects and rolls back any committed command whose result would fail `encodeProject`, preserving redo.
+- Autosave stores one checkpoint per origin; snapshots are captured at command completion (never mid-gesture), writes are serialized latest-wins, and "saved" means IndexedDB transaction completion. Storage failure shows a persistent warning while Save project remains available.
 
 Planned boundaries remain separate: sanitizing importer, normalized scene, rig, shared geometry/timeline evaluator, rendering/hit testing, editor tools/history, project serialization, runtime compilation, SVG baking, and standalone player. The editor, player, and baker must reuse evaluated geometry rather than duplicate animation math. Keep rest data, authored keys, evaluated poses, and editor state separate. Runtime assets exclude editor state; exports never mutate projects. Engine/player remain framework-independent.
 
@@ -51,7 +60,9 @@ Planned boundaries remain separate: sanitizing importer, normalized scene, rig, 
 - `src/proof/`, `proof/`: fixture evaluation, fidelity measurements, and browser proof controls.
 - `scripts/`: loopback esbuild proof server.
 - `fixtures/`: SVG sources for math/proof and actual importer fidelity checks.
-- `src/editor/`: plain TypeScript workspace coordination, artwork view/navigation, panel resizing, rig/binding/weight controls.
+- `src/editor/`: plain TypeScript workspace coordination, artwork view/navigation, panel resizing, rig/binding/weight/timeline controls.
+- `src/animation/`: clip evaluation, animation defaults/QR decomposition, shared preview frames.
+- `src/project/`: editable project schema, strict bounded codec, IndexedDB autosave.
 - `editor/`: real workspace HTML and centralized theme/layout CSS.
 
 Do not treat future modules or package layouts as already established.
@@ -71,7 +82,7 @@ npm run proof
 npm run check
 ```
 
-`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, affected math/artwork/rig/binding/weight models, and all six editor browser files; `test:import` checks types/import behavior. `check` runs types, ten numerical/serialization/command files, and eight browser files. No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
+`dev` serves the workspace at `http://127.0.0.1:4174/editor/`; `proof` serves the separate deformation page at port 4173. `test:editor` checks types, the model/animation/project unit files, and every editor browser file; `test:import` checks types/import behavior. `check` runs types, all unit files listed in `npm test`, and all browser files listed in `test:browser` (see `package.json` for the exact lists). No production packaging, lint, formatting, coverage, or CI command exists. Generated bundles and verification artifacts are ignored under `.proof/`.
 
 ## Code Conventions & Common Patterns
 
@@ -81,7 +92,7 @@ The workspace is plain DOM TypeScript. Keep scene/rig/binding snapshots immutabl
 
 Pure numerical functions return results without mutating caller data. Skeleton construction copies/freezes rest data; invalid hierarchy, singular binds, mismatched poses, and invalid influences throw actionable `Error`s. Avoid per-influence matrix/point allocations.
 
-The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. It resolves only validated local static clip definitions (direct shapes/paths, userSpaceOnUse/objectBoundingBox, transforms and clip-rule). No external URL resolution, DTD/entities, scripts/handlers, CSS sheets/escapes/comments, gradients, or masks. Supported inline declarations override presentation attributes and respect `!important`; inherited `currentColor` paints resolve against each element's own `color`. Original XML and metadata remain untrusted text. Future work must validate project references/cycles/sizes, group continuous gestures for undo, and evaluate animation from absolute seconds. SVG baking requires compatible path topology across samples.
+The importer rejects unimplemented features rather than silently dropping them; preserve actionable reports and source locations. It resolves only validated local static clip definitions (direct shapes/paths, userSpaceOnUse/objectBoundingBox, transforms and clip-rule). No external URL resolution, DTD/entities, scripts/handlers, CSS sheets/escapes/comments, gradients, or masks. Supported inline declarations override presentation attributes and respect `!important`; inherited `currentColor` paints resolve against each element's own `color`. Original XML and metadata remain untrusted text. Project files and autosave checkpoints are untrusted input: validate through the codec before publishing anything. Future export work must reuse the shared evaluator; SVG baking requires compatible path topology across samples.
 
 ## Important Files
 
@@ -104,6 +115,10 @@ The importer rejects unimplemented features rather than silently dropping them; 
 - `src/rig/binding.ts`, `src/editor/binding-controls.ts`, `tests/rigid-binding.test.ts`, `tests/editor-binding.browser.test.ts`: shared rigid transform/rebind math, Setup attach/detach UI, binding-aware commands/history, and no-pop pose/rest regressions.
 - `src/geometry/deformation.ts`, `src/rig/weighted.ts`, `tests/weighted-binding.test.ts`, `tests/weighted-document.test.ts`, `tests/editor-weighted.browser.test.ts`, `fixtures/weighted-arm.svg`: contour sampling, automatic weights, weighted evaluation/rebind, and the acceptance arm.
 - `src/rig/weight-edit.ts`, `src/editor/weight-controls.ts`, `tests/weight-edit.test.ts`, `tests/editor-weights.browser.test.ts`: manual/numeric/brush weight correction, its inspector, and elbow-correction acceptance.
+- `src/animation/clips.ts`, `src/animation/authoring.ts`, `src/animation/preview.ts`, `tests/clips.test.ts`, `tests/animation-preview.test.ts`: clip evaluation, rest defaults, and shared preview frames.
+- `src/editor/timeline-controls.ts`, `tests/timeline.test.ts`, `tests/editor-timeline.browser.test.ts`: Animate mode, clip/key commands, transport, and straight-to-bent acceptance.
+- `src/project/types.ts`, `src/project/codec.ts`, `tests/project.test.ts`, `tests/project-document.test.ts`, `tests/editor-project.browser.test.ts`: editable project schema, validation, hydration, and save/reopen acceptance.
+- `src/project/autosave.ts`, `tests/autosave.test.ts`, `tests/editor-autosave.browser.test.ts`: IndexedDB checkpoint, ordering/failure behavior, and reload recovery.
 - `docs.md`: product requirements; its player API is proposed, not implemented.
 - `roadmap.md`: dependency-ordered incremental steps.
 
@@ -113,12 +128,12 @@ Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separ
 
 ## Testing & QA
 
-Use `node:test` and `node:assert/strict`. `npm test` covers math, geometry, SVG serialization/import, artwork/rig commands/history, rigid/weighted binding, and weight correction. Browser files cover proof, importer, workspace, editing, rigs, attachments, weighted deformation and weight correction. Install Chromium before browser checks. `test:editor` uses numerical invariants and actual file/mouse/keyboard actions; verify the surface visually. Test unbound artwork stays fixed and bound pieces follow without rewriting geometry; rest rebind, cancellation, detach and undo must preserve the appropriate visible worlds. Weighted rebind tests must check Pose results (Setup returns stored samples unskinned).
+Use `node:test` and `node:assert/strict`. `npm test` covers math, geometry, SVG serialization/import, artwork/rig commands/history, rigid/weighted binding, weight correction, clips/timeline/preview, project validation/hydration, and autosave ordering. Browser files cover proof, importer, workspace, editing, rigs, attachments, weighted deformation, weight correction, timeline authoring, project save/reopen, and IndexedDB recovery/failure. Install Chromium before browser checks. `test:editor` uses numerical invariants and actual file/mouse/keyboard actions; verify the surface visually. Test unbound artwork stays fixed and bound pieces follow without rewriting geometry; rest rebind, cancellation, detach and undo must preserve the appropriate visible worlds. Weighted rebind tests must check Pose results (Setup returns stored samples unskinned).
 
 Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `README.md` for the method. No percentage code-coverage threshold is defined.
 
 Importer QA preserves primitives/curves, nested placement, viewBox alignment, both fill rules/holes, strokes, style inheritance, and group opacity. Source/normalized previews compare at 1×/2× with ≤1% coverage-normalized alpha error and ≤0.5% common opaque pixels exceeding 3 RGB levels. Security tests require blocked, actionable reports, zero execution, and zero network requests. Import supports a broader editable model, not broader production-export claims.
 
-This is not a general SVG support claim or release cross-browser certification. Future QA must cover save/load, authored timeline evaluation, full exports, resize/DPR/lifecycle, inline/image SVG in Chrome/Firefox/Safari, multiple inline instances, and reduced motion. Record actual browser/device results; never present plans as passing checks.
+This is not a general SVG support claim or release cross-browser certification. Future QA must cover runtime assets, the player, full exports, resize/DPR/lifecycle, inline/image SVG in Chrome/Firefox/Safari, multiple inline instances, and reduced motion. Record actual browser/device results; never present plans as passing checks.
 
 The release acceptance workflow is import arm → draw bones → bind rigid/weighted art → bend/correct weights → animate → save/reopen → independently play both exports. See `docs.md` sections 16–17.

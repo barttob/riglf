@@ -449,3 +449,73 @@ test('real drag and handles are single history gestures; pan, cancellation, visi
     sameMatrix(await matrix(page, left), initial);
   });
 });
+
+test('retyped fields, focused buttons, locked children and the error dialog cause no unintended edits', {timeout: 30000}, async () => {
+  await withEditor(async page => {
+    await importArtwork(page);
+    const middle = await idOf(page, 'middle');
+    await row(page, 'middle').locator(':scope > .tree-row').click();
+    const initial = await matrix(page, middle);
+    const x = page.locator('#edit-x');
+    await x.fill(await x.inputValue()); await x.press('Enter');
+    sameMatrix(await matrix(page, middle), initial);
+    assert.equal(await page.locator('#undo').isEnabled(), false, 'Retyping the displayed coordinate records no edit');
+    await page.locator('#duplicate').focus(); await page.keyboard.press('ArrowDown');
+    sameMatrix(await matrix(page, middle), initial);
+    assert.equal(await page.locator('#undo').isEnabled(), false, 'Arrows on a focused toolbar button do not nudge artwork');
+    await page.locator('#stage').focus();
+    for (let index = 0; index < 3; index++) await page.keyboard.down('ArrowRight');
+    await page.keyboard.up('ArrowRight');
+    sameMatrix(await matrix(page, middle), {...initial, e: initial.e + 3});
+    await undo(page);
+    sameMatrix(await matrix(page, middle), initial);
+    assert.equal(await page.locator('#undo').isEnabled(), false, 'A held arrow key (auto-repeat) is one history entry');
+    await row(page, 'middle').getByRole('button', {name: 'Lock middle', exact: true}).click();
+    await row(page, 'assembly').locator(':scope > .tree-row').click();
+    assert.equal(await page.locator('#edit-x').isDisabled(), true, 'A locked child still protects group transforms');
+    await page.locator('#rename-node').fill('Renamed assembly'); await page.locator('#rename-node').press('Enter');
+    await row(page, 'Renamed assembly').waitFor();
+    await row(page, 'independent').locator(':scope > .tree-row').click();
+    await page.locator('#project-file').setInputFiles({name: 'bad.riglf.json', mimeType: 'application/json', buffer: Buffer.from('{}')});
+    await page.locator('#project-error').waitFor({state: 'visible'});
+    await page.keyboard.press('Delete');
+    await page.locator('#close-project-error').click();
+    assert.equal(await row(page, 'independent').count(), 1, 'Delete behind the project-error dialog does not delete artwork');
+  });
+});
+
+test('Ctrl/Cmd shortcuts duplicate, group, ungroup, reorder, undo and redo through real key presses', {timeout: 30000}, async () => {
+  await withEditor(async page => {
+    await importArtwork(page);
+    const stageNodes = () => page.locator('#stage [data-node-id]').count();
+    const parentOf = (id: string) => node(page, id).evaluate(element => element.parentElement!.getAttribute('data-node-id'));
+    const independent = await idOf(page, 'independent');
+    await row(page, 'independent').locator(':scope > .tree-row').click();
+    const count = await stageNodes();
+    await page.keyboard.press('Control+d');
+    assert.equal(await stageNodes(), count + 1, 'Ctrl+D duplicates');
+    assert.notEqual(await singleSelection(page), independent, 'The duplicate is selected');
+    for (const [keys, expected] of [['Control+z', count], ['Control+Shift+z', count + 1], ['Meta+z', count], ['Control+y', count + 1], ['Control+z', count]] as const) {
+      await page.keyboard.press(keys);
+      assert.equal(await stageNodes(), expected, keys);
+    }
+    const middle = await idOf(page, 'middle'), right = await idOf(page, 'right');
+    const assembly = await parentOf(middle);
+    await row(page, 'middle').locator(':scope > .tree-row').click();
+    await row(page, 'right').locator(':scope > .tree-row').click({modifiers: ['Control']});
+    assert.deepEqual((await selection(page)).sort(), [middle, right].sort());
+    await page.keyboard.press('Control+g');
+    assert.equal(await stageNodes(), count + 1, 'Ctrl+G adds one group');
+    const group = await parentOf(middle);
+    assert.notEqual(group, assembly);
+    assert.equal(await parentOf(right), group, 'Both siblings move into the new group');
+    await page.keyboard.press('Control+Shift+g');
+    assert.equal(await stageNodes(), count, 'Ctrl+Shift+G ungroups');
+    assert.equal(await parentOf(middle), assembly);
+    const left = await idOf(page, 'left');
+    await row(page, 'left').locator(':scope > .tree-row').click();
+    const before = await siblings(page, left);
+    await page.keyboard.press('Control+BracketRight');
+    assert.equal((await siblings(page, left)).indexOf(left), before.indexOf(left) + 1, 'Ctrl+] brings the layer forward');
+  });
+});

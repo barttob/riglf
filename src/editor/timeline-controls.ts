@@ -64,6 +64,8 @@ export class TimelineControls {
   private running = false;
   private request = 0;
   private originTime = 0;
+  /** Apply sends a value only after the user edits the field; otherwise easing-only edits keep each key's value. */
+  private valueEdited = false;
   private originSeconds = 0;
 
   constructor(options: TimelineControlsOptions) {
@@ -157,18 +159,20 @@ export class TimelineControls {
     on('timeline-move-keys', () => this.moveKeys(false));
     on('timeline-duplicate-keys', () => this.moveKeys(true));
     on('timeline-delete-keys', () => this.deleteKeys());
+    this.value.addEventListener('input', () => { this.valueEdited = true; }, { signal });
     on('timeline-apply-keys', () => {
       const id = this.clipId, keys = this.selectedKeys();
       if (!id || !keys.length) return;
       const easing = this.readEasing();
       const property = keys[0]!.track.property;
-      const change = keys.every(entry => entry.track.property === property)
+      const change = this.valueEdited && keys.every(entry => entry.track.property === property)
         ? { value: authoredValue(property, this.readNumber(this.value)), easing } : { easing };
-      this.command('Edit animation keys', doc => doc.updateKeys(id, keys.map(entry => entry.ref), change));
+      this.command('Edit animation keys', doc => doc.updateKeys(id, keys.map(entry => entry.ref), change), () => { this.valueEdited = false; });
     });
     this.tracks.addEventListener('click', event => this.guard(() => this.selectKey(event)), { signal });
-    // Timeline controls never invoke the workspace's artwork/bone shortcuts.
+    // Timeline controls never invoke the workspace's artwork/bone shortcuts, except global undo/redo.
     this.panel.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(event.key.toLowerCase())) return;
       event.stopPropagation();
       if (!(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLSelectElement)) {
         if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -228,6 +232,7 @@ export class TimelineControls {
     this.clipContext = null;
     this.trackContext = '';
     this.value.value = '';
+    this.valueEdited = false;
     this.value.title = '';
     this.keyTime.value = '0';
     this.keyFrame.value = '0';
@@ -302,6 +307,7 @@ export class TimelineControls {
     const context = JSON.stringify([target, this.property.value, [...this.selected]]);
     if (context !== this.valueContext) {
       this.valueContext = context;
+      this.valueEdited = false;
       const selected = keys[0];
       if (selected) {
         this.value.value = String(displayValue(selected.track.property, selected.key.value));

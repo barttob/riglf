@@ -127,7 +127,8 @@ test('allocator counters and reservations survive undone node, bone and clip bra
   document.undo();
   assert.equal(document.canRedo, true);
   const state = document.projectState();
-  assert.deepEqual(state.ids, { nextNode: 3, nextBone: 3, nextClip: 3, usedNodeIds: ['root', 'weighted', 'rigid', 'edit-1', 'edit-2'] });
+  // Live IDs only: the counters, not removed-ID reservations, prevent reuse across save/reopen.
+  assert.deepEqual(state.ids, { nextNode: 3, nextBone: 3, nextClip: 3, usedNodeIds: ['root', 'weighted', 'rigid', 'edit-1'] });
   const restored = ArtworkDocument.fromProject(decodeProject(encodeProject(project(document))));
   assert.equal(restored.canRedo, false);
   for (const current of [document, restored]) {
@@ -142,6 +143,22 @@ test('allocator counters and reservations survive undone node, bone and clip bra
     assert.equal(current.clips.at(-1)!.id, 'clip-3');
   }
   assert.deepEqual(restored.projectState(), document.projectState());
+});
+
+test('a commit validator rejection rolls the command back without consuming redo', () => {
+  const document = new ArtworkDocument(scene());
+  document.select(['weighted']);
+  document.rename('weighted', 'Renamed');
+  document.undo();
+  const before = document.projectState();
+  document.setCommitValidator(state => { if (state.scene.root.children.length > 3) throw new Error('Project limit reached'); });
+  document.select(['weighted']);
+  assert.throws(() => document.duplicate(), /Project limit reached/);
+  assert.deepEqual(document.projectState().scene, before.scene);
+  assert.deepEqual(document.selection, ['weighted']);
+  assert.equal(document.canUndo, false);
+  assert.equal(document.redo(), true, 'The rejected command did not clear redo');
+  assert.equal(document.nodes.get('weighted')!.name, 'Renamed');
 });
 
 test('opened projects start fresh history and subsequent authored commands undo and redo normally', () => {
