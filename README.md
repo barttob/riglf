@@ -1,6 +1,6 @@
 # Riglf
 
-SVG animation editor project. **Roadmap steps 01–09 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, and manual weight correction. Timeline, save/load, and production exports remain later steps.
+SVG animation editor project. **Roadmap steps 01–10 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, and clip evaluation. Timeline authoring, save/load, and production exports remain later steps.
 
 ## Setup and checks
 
@@ -111,7 +111,17 @@ After binding continuous artwork, click **Weights** (**W**) or **Edit weights** 
 
 Focused correction acceptance: `node --test tests/weight-edit.test.ts tests/editor-weights.browser.test.ts`. The browser deliberately creates a shoulder-only bind that cannot bend at the elbow, corrects the forearm with painting, exercises numeric assignment/removal and smoothing, checks one-stroke undo/redo and cancellation, and reads all bone overlays to verify normalization. The corrected Pose screenshot is written to `.proof/weight-correction.png`.
 
-No timeline, clips, save/load, runtime compilation, or production export was added. Those remain step 10 and later.
+## Clip evaluation (step 10)
+
+`src/animation/clips.ts` defines named clips scoped to an artboard, scalar tracks, explicit baseline values, and `compileAnimation(artboard)`. Compile once to validate/copy authored data; call a returned evaluator's `evaluate(absoluteSeconds, loop = false)` to obtain independent immutable bone local pose matrices and artwork local transforms/opacity. No editor or playback clock is required.
+
+- Bone/artwork channels are absolute parent-local `x`, `y`, `rotation`, `scaleX`, and `scaleY`; artwork also supports local compositing `opacity`. Matrices use translation × rotation × scale. Supply explicit TRS defaults for every target; missing channels use these defaults, never the transient editor Pose. Arbitrary sheared imported matrices are not automatically decomposed or replaced by this API.
+- Rotation uses unwrapped radians with direct scalar interpolation: `0 → 4π` intentionally makes two turns, not a shortest-path rotation. Positive turns follow SVG's clockwise convention. Scale may be negative or zero; singular evaluated poses remain subject to downstream geometry validation.
+- Keys must be strictly increasing within a positive clip duration. Single keys hold throughout; outside a track's key range its first/last value holds. Each key controls its outgoing segment: linear by default, stepped (hold until the next exact key), or cubic Bézier. Cubic timing inverts the x curve; control coordinates are bounded to 0–1 (no overshoot).
+- Play-once clamps to `[0, duration]`, retaining the final pose. Looping wraps into `[0, duration)`, including negative pre-roll; an exact multiple returns time zero. No terminal key, hold, or seam blending is inserted. Author matching first/last values for a seamless loop; mismatches deliberately jump.
+- Compilation rejects missing targets, duplicate property tracks, duplicate clip IDs/names per artboard, nonfinite values, invalid opacity/easing, and unordered/out-of-range keys. Results and compiled snapshots do not mutate authored defaults, keys, rest bones, or earlier evaluations.
+
+Focused acceptance: `node --test tests/clips.test.ts` covers channel interpolation, existing FK consumption, intentional full turns, cubic/stepped easing, sparse keys, deterministic seeking, snapshot isolation, and loop/play-once endpoints. This is a data/evaluation API only: timeline UI, clip editing/history, project storage, runtime compilation, and production exports remain step 11 and later.
 
 ## Separate deformation proof
 

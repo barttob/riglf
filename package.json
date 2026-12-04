@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "dev": "node scripts/editor.ts",
-    "test": "node --test tests/math.test.ts tests/geometry.test.ts tests/svg.test.ts tests/import-geometry.test.ts tests/editor-document.test.ts tests/rig-authoring.test.ts tests/rigid-binding.test.ts tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/weight-edit.test.ts",
+    "test": "node --test tests/math.test.ts tests/geometry.test.ts tests/svg.test.ts tests/import-geometry.test.ts tests/editor-document.test.ts tests/rig-authoring.test.ts tests/rigid-binding.test.ts tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/weight-edit.test.ts tests/clips.test.ts",
     "proof": "node scripts/proof.ts",
     "test:browser": "node --test tests/proof.browser.test.ts tests/import.browser.test.ts tests/editor.browser.test.ts tests/editor-edits.browser.test.ts tests/editor-rig.browser.test.ts tests/editor-binding.browser.test.ts tests/editor-weighted.browser.test.ts tests/editor-weights.browser.test.ts",
     "test:import": "npm run typecheck && node --test tests/import-geometry.test.ts tests/import.browser.test.ts",
