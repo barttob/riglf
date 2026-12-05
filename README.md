@@ -106,7 +106,7 @@ fixtures/    Sample SVG files
 - [x] Skeletons, rigid and weighted binding, weight correction
 - [x] Timeline animation
 - [x] Project files and autosave
-- [ ] Runtime asset compilation
+- [x] Runtime asset compilation
 - [ ] Standalone player
 - [ ] Animated SVG and JSON exports
 

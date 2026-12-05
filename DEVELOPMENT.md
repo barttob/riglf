@@ -216,6 +216,33 @@ Storage belongs to this browser profile and exact origin (including hostname and
 
 Focused acceptance: `node --test tests/autosave.test.ts tests/editor-autosave.browser.test.ts`. Browser acceptance recovers a rigged/weighted keyed arm after reload, verifies an interrupted preview is not restored, aborts a real IndexedDB write and recovers the prior checkpoint, and denies IndexedDB access while still downloading a project. Screenshots: `.proof/autosave-recovered.png` and `.proof/autosave-failed.png`. No runtime/export work was added.
 
+## Runtime asset compiler (step 14)
+
+`src/runtime/asset.ts` compiles a validated `ProjectFile` into a playback-only JSON asset. It is a library API; editor export UI arrives in step 18 and the player in step 15.
+
+- `compileRuntimeAsset(project)` reads the project and returns a frozen, validated asset that shares no structure with it; the project is never mutated.
+- `encodeRuntimeAsset(asset)` validates and serializes (exact numbers, including `-0`). `decodeRuntimeAsset(source)` parses untrusted JSON under the project character/byte/depth/value budgets and validates it.
+- `evaluateRuntimeClip(asset, artboardId, clipId, seconds, loop?)` returns the same `AnimationPreview` as the editor, through the shared `evaluateAnimationPreview`.
+
+Schema (`format: "riglf-runtime"`, `version: 1`; any other format/version is rejected with an actionable error, and there is no migrator):
+
+```text
+{ format, version, name, artboards: [ {
+    id, name,
+    scene: { width, height, viewBox{minX,minY,width,height}, preserveAspectRatio,
+             root: Node, clipPaths: [{id, units, display, transform, shapes:[{transform, commands, clipRule, visible}]}],
+             linearGradients: [{id, units, transform, x1, y1, x2, y2, stops:[{offset, color, opacity}]}] },
+    rig: { bones: [{id, name, parentId, length, restLocal}] },
+    bindings: [{nodeId, boneId, inverseBind, bindWorld}],
+    weightedBindings: [{nodeId, boneIds, inverseBinds, parts:[{fill, opacity, layer?, gradient?, contours:[[{point{x,y}, influences:[{bone, weight}]}]]}]}],
+    clips: [{id, name, duration, tracks:[{target: "bone"|"artwork", id, property, keys:[{time, value, easing?}]}]}] } ] }
+Node = { id, name, kind: "group"|"path", transform, opacity, visible, paint, clipPath, children | commands }
+```
+
+Coordinates, matrices, paints, path commands, easing and clip semantics are exactly those of the editable project (`[a,b,c,d,e,f]`, y-down, radians, absolute seconds, rest-default TRS with QR residuals). Bone poses come only from clips; artwork/bone defaults are the rest locals. Omitted: original SVG, filenames, `sourceId`/`sourceKind`, locks, scene title/description, transient pose, bone influence, automatic-weight settings, manual-correction keys, binding warnings/spacing, allocator IDs, and all editor context. Validation reuses the project codec's reference, hierarchy-cycle, binding, normalized-influence, topology and clip checks; any editor-only field present in an asset is an unknown field. Clip events are not supported in version 1 because the editor authors none; the field is absent rather than empty.
+
+Focused acceptance: `node --test tests/runtime.test.ts` checks that compiling leaves the project byte-identical, the asset contains no editor-only fields, encode/decode is stable, the decoded asset matches editor-preview rig poses, artwork transforms/opacity and weighted contours exactly at equal timestamps (play-once and loop, including pre-roll and post-end), and that wrong formats/versions, editor fields and broken references are rejected.
+
 ## Separate deformation proof
 
 ```sh

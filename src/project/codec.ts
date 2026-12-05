@@ -556,12 +556,16 @@ class Reader {
       timeline: { clipId, seconds, fps: positive(timeline.fps, `${path}.timeline.fps`), speed: positive(timeline.speed, `${path}.timeline.speed`), loop: bool(timeline.loop, `${path}.timeline.loop`) } };
   }
 }
-function readArtboard(root: Record<string, unknown>, path: string, budget: Budget, boardId: string, name: string, legacy = false): ProjectArtboard {
-  const source = fields(root.source, `${path}.source`, ['filename','originalSource']);
-  const originalSource = text(source.originalSource, `${path}.source.originalSource`, PROJECT_LIMITS.originalSource);
-  budget.add('originalSource', originalSource.length, `${path}.source.originalSource`, 'original source character');
-  const at = `${path}.document`, doc = fields(root.document, at, ['scene','rig','bindings','weightedBindings','clips','ids']);
-  const reader = new Reader(budget, legacy), scene = reader.scene(doc.scene, `${at}.scene`), rig = reader.rig(doc.rig, `${at}.rig`);
+/** Playback content shared by editable projects and runtime assets; validated identically by both. */
+export interface PlaybackDocument {
+  readonly scene: SvgScene;
+  readonly rig: RigState;
+  readonly bindings: readonly RigidBinding[];
+  readonly weightedBindings: readonly WeightedBinding[];
+  readonly clips: readonly AnimationClip[];
+}
+function readPlayback(reader: Reader, doc: Record<string, unknown>, at: string): PlaybackDocument {
+  const scene = reader.scene(doc.scene, `${at}.scene`), rig = reader.rig(doc.rig, `${at}.rig`);
   const bindings = reader.rigid(doc.bindings, `${at}.bindings`, scene), weightedBindings = reader.weighted(doc.weightedBindings, `${at}.weightedBindings`, scene, rig);
   for (const mode of ['setup','pose'] as const) checked(`${at}.bindings (${mode})`, () => {
     const result = evaluateRigid(scene, rig, new Map(bindings.map(b => [b.nodeId, b])), mode);
@@ -569,6 +573,27 @@ function readArtboard(root: Record<string, unknown>, path: string, budget: Budge
   });
   const clips = reader.clips(doc.clips, `${at}.clips`);
   if (clips.length) checked(`${at}.clips`, () => compileAnimation({ artboardId: scene.root.id, defaults: animationDefaults(scene, rig), clips }));
+  return { scene, rig, bindings, weightedBindings, clips };
+}
+/** Parse untrusted JSON under the project character, byte, depth and value budgets. */
+export function parseBoundedJson(source: string): unknown {
+  if (typeof source !== 'string') fail('$', 'Source must be a string');
+  sourceBounds(source);
+  const value: unknown = checked('$ (JSON)', () => JSON.parse(source));
+  inspect(value);
+  return value;
+}
+/** Validates `{scene,rig,bindings,weightedBindings,clips}` documents against one cumulative budget. */
+export function playbackValidator(): (value: unknown, path: string) => PlaybackDocument {
+  const budget = new Budget();
+  return (value, path) => freeze(readPlayback(new Reader(budget), fields(value, path, ['scene','rig','bindings','weightedBindings','clips']), path));
+}
+function readArtboard(root: Record<string, unknown>, path: string, budget: Budget, boardId: string, name: string, legacy = false): ProjectArtboard {
+  const source = fields(root.source, `${path}.source`, ['filename','originalSource']);
+  const originalSource = text(source.originalSource, `${path}.source.originalSource`, PROJECT_LIMITS.originalSource);
+  budget.add('originalSource', originalSource.length, `${path}.source.originalSource`, 'original source character');
+  const at = `${path}.document`, doc = fields(root.document, at, ['scene','rig','bindings','weightedBindings','clips','ids']);
+  const reader = new Reader(budget, legacy), { scene, rig, bindings, weightedBindings, clips } = readPlayback(reader, doc, at);
   const allocator = fields(doc.ids, `${at}.ids`, ['nextNode','nextBone','nextClip','usedNodeIds']), reservations = new Set<string>();
   const values = array(allocator.usedNodeIds, `${at}.ids.usedNodeIds`, PROJECT_LIMITS.reservations);
   budget.add('reservations', values.length, `${at}.ids.usedNodeIds`, 'ID reservation');
@@ -611,11 +636,15 @@ export function decodeProject(source: string): ProjectFile {
 }
 /** Validate and copy using exactly the decode contract; never mutate or repair authoring data. */
 export function encodeProject(project: ProjectFile): string {
-  const trusted = reconstruct(project), chunks: string[] = [];
+  return stringifyBounded(reconstruct(project));
+}
+/** Exact JSON (keeps -0) under the project character/byte budgets. Callers validate first. */
+export function stringifyBounded(trusted: unknown): string {
+  const chunks: string[] = [];
   let characters = 0, bytes = 0;
   const append = (chunk: string): void => {
     characters += chunk.length; bytes += byteLength(chunk);
-    if (characters > MAX_PROJECT_CHARACTERS || bytes > MAX_PROJECT_BYTES) fail('$', 'Serialized project exceeds character or UTF-8 byte budget; reduce project size');
+    if (characters > MAX_PROJECT_CHARACTERS || bytes > MAX_PROJECT_BYTES) fail('$', 'Serialized output exceeds character or UTF-8 byte budget; reduce its size');
     chunks.push(chunk);
   };
   // JSON.stringify changes -0 to 0. Affine inverses routinely contain -0, so emit

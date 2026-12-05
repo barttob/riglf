@@ -1,0 +1,214 @@
+import { evaluateAnimationPreview, type AnimationPreview } from '../animation/preview.ts';
+import type { AnimationClip } from '../animation/clips.ts';
+import type { PathCommand } from '../import/path.ts';
+import type { Affine } from '../math/affine.ts';
+import { parseBoundedJson, playbackValidator, stringifyBounded, type PlaybackDocument } from '../project/codec.ts';
+import type { ProjectFile } from '../project/types.ts';
+import type { RigidBinding, RigidBindings } from '../rig/binding.ts';
+import type { WeightedBindings, WeightedPart } from '../rig/weighted.ts';
+import type { GradientCoordinate, PaintStyle, SceneNode } from '../scene/types.ts';
+
+export const RUNTIME_FORMAT = 'riglf-runtime';
+export const RUNTIME_VERSION = 1;
+
+interface RuntimeNodeBase {
+  readonly id: string;
+  readonly name: string;
+  readonly transform: Affine;
+  readonly opacity: number;
+  readonly visible: boolean;
+  readonly paint: PaintStyle;
+  readonly clipPath: string | null;
+}
+export interface RuntimeGroup extends RuntimeNodeBase { readonly kind: 'group'; readonly children: readonly RuntimeNode[] }
+export interface RuntimePath extends RuntimeNodeBase { readonly kind: 'path'; readonly commands: readonly PathCommand[] }
+export type RuntimeNode = RuntimeGroup | RuntimePath;
+export interface RuntimeClipPath {
+  readonly id: string;
+  readonly units: 'userSpaceOnUse' | 'objectBoundingBox';
+  readonly display: boolean;
+  readonly transform: Affine;
+  readonly shapes: readonly { readonly transform: Affine; readonly commands: readonly PathCommand[]; readonly clipRule: 'nonzero' | 'evenodd'; readonly visible: boolean }[];
+}
+export interface RuntimeLinearGradient {
+  readonly id: string;
+  readonly units: 'userSpaceOnUse' | 'objectBoundingBox';
+  readonly transform: Affine;
+  readonly x1: GradientCoordinate; readonly y1: GradientCoordinate;
+  readonly x2: GradientCoordinate; readonly y2: GradientCoordinate;
+  readonly stops: readonly { readonly offset: number; readonly color: string; readonly opacity: number }[];
+}
+export interface RuntimeScene {
+  readonly width: number;
+  readonly height: number;
+  readonly viewBox: { readonly minX: number; readonly minY: number; readonly width: number; readonly height: number };
+  readonly preserveAspectRatio: string;
+  readonly root: RuntimeGroup;
+  readonly clipPaths: readonly RuntimeClipPath[];
+  readonly linearGradients: readonly RuntimeLinearGradient[];
+}
+export interface RuntimeBone {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly length: number;
+  readonly restLocal: Affine;
+}
+export interface RuntimeWeightedBinding {
+  readonly nodeId: string;
+  readonly boneIds: readonly string[];
+  readonly inverseBinds: readonly Affine[];
+  readonly parts: readonly WeightedPart[];
+}
+export interface RuntimeArtboard {
+  readonly id: string;
+  readonly name: string;
+  readonly scene: RuntimeScene;
+  /** Rest hierarchy only; playback poses come from clips. */
+  readonly rig: { readonly bones: readonly RuntimeBone[] };
+  readonly bindings: readonly RigidBinding[];
+  readonly weightedBindings: readonly RuntimeWeightedBinding[];
+  readonly clips: readonly AnimationClip[];
+}
+/** Playback-only asset: no editor state, history, authoring metadata or original SVG source. */
+export interface RuntimeAsset {
+  readonly format: typeof RUNTIME_FORMAT;
+  readonly version: typeof RUNTIME_VERSION;
+  readonly name: string;
+  readonly artboards: readonly RuntimeArtboard[];
+}
+interface Prepared extends PlaybackDocument {
+  readonly rigidMap: RigidBindings;
+  readonly weightedMap: WeightedBindings;
+}
+const prepared = new WeakMap<RuntimeArtboard, Prepared>();
+
+function fail(path: string, message: string): never { throw new Error(`${path}: ${message}`); }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function only(value: unknown, path: string, keys: readonly string[]): Record<string, unknown> {
+  if (!isRecord(value)) fail(path, 'Expected an object');
+  for (const key of Object.keys(value)) if (!keys.includes(key)) fail(`${path}.${key}`, 'Unknown field');
+  for (const key of keys) if (!Object.hasOwn(value, key)) fail(`${path}.${key}`, 'Missing required field');
+  return value;
+}
+/** Adds editor-only defaults; any runtime-provided copy of those fields is an unknown field. */
+function withDefaults(value: unknown, path: string, defaults: Record<string, unknown>, forbidden: readonly string[] = []): unknown {
+  if (!isRecord(value)) return value;
+  for (const key of [...Object.keys(defaults), ...forbidden]) if (Object.hasOwn(value, key)) fail(`${path}.${key}`, 'Unknown field');
+  return { ...value, ...defaults };
+}
+function list(value: unknown, map: (item: unknown, index: number) => unknown): unknown {
+  return Array.isArray(value) ? value.map(map) : value;
+}
+function hydrateNode(value: unknown, path: string): unknown {
+  const node = withDefaults(value, path, isRecord(value) && value.kind === 'path'
+    ? { sourceId: null, locked: false, sourceKind: 'path' } : { sourceId: null, locked: false });
+  if (!isRecord(node) || !Object.hasOwn(node, 'children')) return node;
+  return { ...node, children: list(node.children, (child, i) => hydrateNode(child, `${path}.children[${i}]`)) };
+}
+/** Maps strict runtime JSON onto the editable playback shape so both share one validator. */
+function hydrate(board: Record<string, unknown>, path: string): unknown {
+  const sceneAt = `${path}.scene`;
+  const scene = withDefaults(board.scene, sceneAt, { title: '', description: '' });
+  const rig = withDefaults(board.rig, `${path}.rig`, { pose: null }), bones = isRecord(rig) ? rig.bones : undefined;
+  // The validator rejects malformed bones before reading pose; rest is the playback default.
+  const pose: Record<string, unknown> = Object.create(null);
+  if (Array.isArray(bones)) for (const bone of bones) {
+    if (isRecord(bone) && typeof bone.id === 'string' && !Object.hasOwn(pose, bone.id)) pose[bone.id] = bone.restLocal;
+  }
+  return {
+    scene: isRecord(scene) ? { ...scene,
+      ...(Object.hasOwn(scene, 'root') ? { root: hydrateNode(scene.root, `${sceneAt}.root`) } : {}),
+      ...(Object.hasOwn(scene, 'clipPaths') ? { clipPaths: list(scene.clipPaths, (c, i) => withDefaults(c, `${sceneAt}.clipPaths[${i}]`, { sourceId: '' })) } : {}),
+      ...(Object.hasOwn(scene, 'linearGradients') ? { linearGradients: list(scene.linearGradients, (g, i) =>
+        withDefaults(g, `${sceneAt}.linearGradients[${i}]`, { sourceId: isRecord(g) ? g.id : null })) } : {}),
+    } : scene,
+    rig: isRecord(rig) ? { ...rig, pose,
+      ...(Object.hasOwn(rig, 'bones') ? { bones: list(bones, (b, i) => withDefaults(b, `${path}.rig.bones[${i}]`, {}, ['influence'])) } : {}) } : rig,
+    bindings: board.bindings,
+    weightedBindings: list(board.weightedBindings, (b, i) =>
+      withDefaults(b, `${path}.weightedBindings[${i}]`, { spacing: 1, warnings: [] }, ['automatic', 'manual'])),
+    clips: board.clips,
+  };
+}
+function runtimeNode(node: SceneNode): RuntimeNode {
+  const base = { id: node.id, name: node.name, transform: node.transform, opacity: node.opacity,
+    visible: node.visible, paint: node.paint, clipPath: node.clipPath };
+  return node.kind === 'group' ? { ...base, kind: 'group', children: node.children.map(runtimeNode) }
+    : { ...base, kind: 'path', commands: node.commands };
+}
+function runtimeArtboard(id: string, name: string, doc: PlaybackDocument): RuntimeArtboard {
+  const { scene } = doc;
+  return {
+    id, name,
+    scene: { width: scene.width, height: scene.height, viewBox: scene.viewBox, preserveAspectRatio: scene.preserveAspectRatio,
+      root: runtimeNode(scene.root) as RuntimeGroup,
+      clipPaths: scene.clipPaths.map(c => ({ id: c.id, units: c.units, display: c.display, transform: c.transform, shapes: c.shapes })),
+      linearGradients: (scene.linearGradients ?? []).map(g => ({ id: g.id, units: g.units, transform: g.transform,
+        x1: g.x1, y1: g.y1, x2: g.x2, y2: g.y2, stops: g.stops })) },
+    rig: { bones: doc.rig.bones.map(b => ({ id: b.id, name: b.name, parentId: b.parentId, length: b.length, restLocal: b.restLocal })) },
+    bindings: doc.bindings.map(b => ({ nodeId: b.nodeId, boneId: b.boneId, inverseBind: b.inverseBind, bindWorld: b.bindWorld })),
+    weightedBindings: doc.weightedBindings.map(b => ({ nodeId: b.nodeId, boneIds: b.boneIds, inverseBinds: b.inverseBinds, parts: b.parts })),
+    clips: doc.clips,
+  };
+}
+function freeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) freeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+function remember(board: RuntimeArtboard, doc: PlaybackDocument): void {
+  prepared.set(board, { ...doc, rigidMap: new Map(doc.bindings.map(b => [b.nodeId, b])),
+    weightedMap: new Map(doc.weightedBindings.map(b => [b.nodeId, b])) });
+}
+function validate(value: unknown): RuntimeAsset {
+  const header = isRecord(value) ? value : fail('$', 'Expected an object');
+  if (header.format !== RUNTIME_FORMAT) fail('$.format', `Expected "${RUNTIME_FORMAT}"; choose a Riglf runtime asset, not an editable project`);
+  if (header.version !== RUNTIME_VERSION) fail('$.version', `Unsupported or missing runtime version${typeof header.version === 'number' ? ` ${header.version}` : ''}; this runtime reads version ${RUNTIME_VERSION} only`);
+  const root = only(value, '$', ['format', 'version', 'name', 'artboards']);
+  if (typeof root.name !== 'string' || !root.name.trim() || root.name.length > 65_536) fail('$.name', 'Expected a nonempty name');
+  if (!Array.isArray(root.artboards) || !root.artboards.length || root.artboards.length > 256) fail('$.artboards', 'Expected 1–256 artboards');
+  const check = playbackValidator(), ids = new Set<string>(), boards = new Map<RuntimeArtboard, PlaybackDocument>();
+  const artboards = root.artboards.map((value: unknown, i) => {
+    const path = `$.artboards[${i}]`, board = only(value, path, ['id', 'name', 'scene', 'rig', 'bindings', 'weightedBindings', 'clips']);
+    if (typeof board.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_.:-]{0,255}$/.test(board.id)) fail(`${path}.id`, 'Expected a safe local ID');
+    if (ids.has(board.id)) fail(`${path}.id`, `Duplicate ID ${board.id}`);
+    ids.add(board.id);
+    if (typeof board.name !== 'string' || !board.name.trim() || board.name.length > 65_536) fail(`${path}.name`, 'Expected a nonempty name');
+    const doc = check(hydrate(board, path), path), result = runtimeArtboard(board.id, board.name, doc);
+    boards.set(result, doc);
+    return result;
+  });
+  const asset = freeze({ format: RUNTIME_FORMAT, version: RUNTIME_VERSION, name: root.name, artboards } as RuntimeAsset);
+  for (const [board, doc] of boards) remember(board, doc);
+  return asset;
+}
+
+/** Compile a validated project into a playback asset. The project is read, never mutated;
+ * the result shares no mutable structure with it. */
+export function compileRuntimeAsset(project: ProjectFile): RuntimeAsset {
+  return validate(JSON.parse(stringifyBounded({ format: RUNTIME_FORMAT, version: RUNTIME_VERSION, name: project.name,
+    artboards: project.artboards.map(board => runtimeArtboard(board.id, board.name, board.document)) })));
+}
+/** Serialize after full validation; -0 in inverse binds is preserved exactly. */
+export function encodeRuntimeAsset(asset: RuntimeAsset): string {
+  return stringifyBounded(validate(JSON.parse(stringifyBounded(asset))));
+}
+/** Parse and validate untrusted runtime JSON: version, references, hierarchy, weights and clips. */
+export function decodeRuntimeAsset(source: string): RuntimeAsset {
+  return validate(parseBoundedJson(source));
+}
+/** Evaluate a clip with the same shared evaluator the editor previews use. */
+export function evaluateRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string, seconds: number, loop = false): AnimationPreview {
+  const board = asset.artboards.find(candidate => candidate.id === artboardId);
+  if (!board) throw new Error(`Unknown runtime artboard ${artboardId}`);
+  const doc = prepared.get(board);
+  if (!doc) throw new Error('Runtime artboards must come from decodeRuntimeAsset or compileRuntimeAsset');
+  const clip = doc.clips.find(candidate => candidate.id === clipId);
+  if (!clip) throw new Error(`Unknown clip ${clipId} on artboard ${artboardId}`);
+  return evaluateAnimationPreview(doc.scene, doc.rig, doc.rigidMap, doc.weightedMap, clip, seconds, loop);
+}
