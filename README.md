@@ -110,6 +110,7 @@ fixtures/    Sample SVG files
 - [x] Standalone player, `@riglf/player` package and React wrapper
 - [x] Fixed-rate animated SVG baker and posters (library API)
 - [x] Animated SVG and JSON exports from the editor (Export window)
+- [x] Adaptive SVG sampling within an error tolerance
 
 ## Built with
 

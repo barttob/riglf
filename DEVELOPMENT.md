@@ -345,7 +345,7 @@ Not yet verified in Firefox or Safari, as `<img>`, or for reduced-motion poster 
   - **Output:** width/height and viewBox.
   - **Poster time.**
 
-  The summary shows file and gzip size, sample count, the poster size, and fidelity, using `bakeFidelity`. Fidelity is the largest distance in artboard units between SVG's linear interpolation and the exact evaluator at every midpoint between samples (rigid-path bbox corners and every weighted outline sample). It falls roughly with the square of the rate: about 0.08 at 30/s and 0.02 at 60/s for the arm. The preview is the baked SVG itself, animating in an `<img>`. **Download poster SVG** writes `bakePosterSvg` at the poster time with the same framing and precision.
+  The summary shows file and gzip size, sample count, the poster size, and fidelity, using `bakeFidelity`. Fidelity is the largest distance in artboard units between SVG's linear interpolation and the exact evaluator, measured at seven interior points (eighths) of every interval between samples (since step 19; rigid-path bbox corners and every weighted outline sample). It falls roughly with the square of the rate: about 0.08 at 30/s and 0.02 at 60/s for the arm. The preview is the baked SVG itself, animating in an `<img>`. **Download poster SVG** writes `bakePosterSvg` at the poster time with the same framing and precision.
 - **Explanations and snippets:** the window explains baked motion (fixed clip, no input, no JavaScript) versus interactive playback (live clips, crossfades, overrides, events; needs JavaScript). An **Embedding** snippet gives a `<picture>` with a `prefers-reduced-motion: reduce` poster source for SVG, or a player snippet for JSON (the player skips autoplay under reduced motion).
 - **Errors:** invalid inputs, such as a malformed viewBox or an out-of-range time, are shown inline and disable Download.
 - **Baker changes:** `BakeOptions` gained `start`/`end` and `width`/`height`/`viewBox`, posters gained framing, and the new `bakeFidelity` provides the metric.
@@ -362,6 +362,33 @@ Focused acceptance: `node --test tests/bake.test.ts` covers range offsets, frami
 It then confirms the downloaded JSON plays in the standalone player page, the SVG deforms with JavaScript disabled while making no requests beyond itself, and the poster renders a static bent frame. With the exported files in `/examples/svg/`, `<picture>` picks the animation normally and the poster under reduced motion. Screenshot: `.proof/editor-export.png`.
 
 Not verified: Firefox and Safari, or SVG playback inside `<img>` in other browsers (the preview relies on Chromium's SMIL-in-image support).
+
+## SVG optimization (step 19)
+
+`BakeOptions.tolerance` (artboard units) switches `bakeAnimatedSvg` from fixed-rate to adaptive sampling; `opacityTolerance` defaults to 1/255. Without `tolerance`, output is exactly the step-17 fixed-rate document. In the editor this is **Sampling → Adaptive (within tolerance)** with a **Tolerance** field.
+
+- **Error measure:** the same as `bakeFidelity`. It is what SVG `calcMode="linear"` shows: rigid nodes interpolate their translate/rotate/scale/skew components, composed through interpolated parents, and weighted outlines interpolate their sample points. Geometry is measured as the largest artboard-unit distance from the exact evaluator (rigid-path bbox corners, every outline sample), and opacity as the largest local opacity difference. Coordinate rounding (geometry quality) comes on top and is not counted.
+- **Adaptive refinement:** starting from the fixed-rate grid at the chosen samples per second, each interval is halved until interpolation is within tolerance at its 1/4, 1/2 and 3/4 points, up to 16 samples per original interval (more than 20,000 samples is rejected).
+- **Redundant-sample removal:** from each kept sample, the next kept sample is the farthest one for which every skipped dense sample, and the quarter points of every dense interval in between, stays within tolerance.
+- **Preserved:** first and last samples are always kept, so timing, the loop wrap and the play-once final frame are unchanged. One shared `keyTimes` list keeps every animation in lockstep. Path command topology and self-contained output are unchanged.
+- **Not measured:** weighted material-gradient frames share the chosen samples but are not part of the error measure, since their per-sample frame is already approximate.
+- **Independent check:** `bakeFidelity` measures the output at seven interior points (eighths) of every baked interval and reports `samples` against `fixedSamples`. The Export window shows both, plus a **Versus fixed rate** row with size and maximum deviation.
+
+The arm's Bend clip (2 s; continuous eased motion; precision 3; measured with `bakeFidelity`):
+
+| Output | Samples | Size | Max deviation (artboard units) |
+| --- | --- | --- | --- |
+| Fixed 30/s | 61 | 122,225 B | 0.076 |
+| Fixed 60/s | 121 | 240,847 B | 0.019 |
+| Adaptive 60/s, tolerance 0.1 | 59 | 118,501 B | 0.093 |
+| Adaptive 30/s, tolerance 0.25 | 49 | 98,597 B | 0.247 |
+| Adaptive 30/s, tolerance 0.005 | 241 (refined) | 478,011 B | 0.0048 |
+
+Continuous eased bending leaves little to remove. Held or linear sections compress far more: a hold clip keeps no samples inside its 1-second hold.
+
+Focused acceptance: `node --test tests/bake.test.ts` checks adaptive Bend (60/s, tolerance 0.1). It confirms there are fewer samples and fewer bytes than fixed rate, endpoints at keyTimes 0 and 1, and identical path command letters. It also interpolates the baked document itself (SMIL linear over its own `keyTimes`/`values`) at arbitrary intermediate times every 0.00731 s, which are not planner check points. The on-curve outline points and the hand's bbox corners stay within tolerance + 0.002 (rounding), and endpoints are exact. A hold clip has no samples inside the hold, is within tolerance at intermediate times, and a tight 0.005 tolerance adds samples beyond the fixed rate.
+
+`node --test tests/bake.browser.test.ts` adds adaptive renders paused between its sparser samples (0.37, 1.23 and 1.99 s) and at the loop boundary, compared with the exact poster frames: alpha error 0.02–0.07%, and ≤ 0.52% of common opaque pixels differ by more than 3 RGB levels. `node --test tests/editor-export.browser.test.ts` selects Adaptive at 0.1 in the Export window. It checks the comparison row (fixed 121 samples, size reduction) and that the downloaded SVG has fewer than 121 keyTimes with fixed endpoints. Screenshot: `.proof/editor-export-adaptive.png`.
 
 ## Separate deformation proof
 
