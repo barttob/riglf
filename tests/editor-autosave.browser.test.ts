@@ -137,3 +137,39 @@ test('denied IndexedDB access shows a clear error without disabling editing or p
     assert.deepEqual(errors, []);
   } finally { await browser.close(); await server.close(); }
 });
+
+test('projects window starts a new project and reopens a recent one, also after reload', { timeout: 20000 }, async () => {
+  const server = await startEditorServer(),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } }); page.setDefaultTimeout(5000);
+    const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.url);
+    await page.locator('#projects-button').click();
+    await page.locator('#projects-recent').getByText('No recent projects yet').waitFor();
+    await page.locator('#close-projects').click();
+    await importSimple(page); await saved(page);
+    const recent = page.locator('#projects-recent .recent-project');
+    await page.locator('#projects-button').click();
+    await recent.filter({ hasText: 'local' }).filter({ hasText: 'Open now' }).waitFor();
+    await page.locator('#projects-new').click();
+    await page.locator('#status').filter({ hasText: 'New project' }).waitFor();
+    assert.equal(await page.locator('#projects-dialog').evaluate(dialog => (dialog as HTMLDialogElement).open), false);
+    assert.equal(await page.locator('#hierarchy').getByRole('treeitem', { name: 'Original artwork', exact: true }).count(), 0, 'New project starts empty');
+    assert.equal(await page.locator('#undo').isDisabled(), true, 'New project starts with fresh history');
+    await field(page, 'artboard-name', 'Second board'); await saved(page);
+    await page.reload();
+    await page.locator('#status').filter({ hasText: 'Recovered local autosave' }).waitFor();
+    await page.locator('#projects-button').click();
+    await recent.nth(1).waitFor();
+    assert.equal(await recent.count(), 2, 'Both projects stay listed after reload');
+    await recent.filter({ hasText: 'Open now' }).waitFor();
+    await recent.filter({ hasText: 'local' }).click();
+    await page.locator('#status').filter({ hasText: 'Opened recent project · local' }).waitFor();
+    await page.locator('#hierarchy').getByRole('treeitem', { name: 'Original artwork', exact: true }).waitFor();
+    await saved(page);
+    await page.locator('#projects-button').click();
+    await recent.nth(1).waitFor();
+    assert.match(await recent.first().innerText(), /local[\s\S]*Open now/, 'The reopened project moves to the top and is marked open');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); await server.close(); }
+});

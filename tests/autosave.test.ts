@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as tick } from 'node:timers/promises';
 import { IDENTITY } from '../src/math/affine.ts';
 import { createAutosaveStorage, LocalAutosave } from '../src/project/autosave.ts';
-import type { AutosaveRecord, AutosaveStatus, AutosaveStorage } from '../src/project/autosave.ts';
+import type { AutosaveRecord, AutosaveStatus, AutosaveStorage, RecentProject } from '../src/project/autosave.ts';
 import { decodeProject, encodeProject } from '../src/project/codec.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION } from '../src/project/types.ts';
 import type { ProjectFile } from '../src/project/types.ts';
@@ -42,6 +42,8 @@ class DeferredStorage implements AutosaveStorage {
     this.begin();
     return completion.promise.then(() => { this.record = { ...copy }; }).finally(() => { this.active--; });
   }
+  list(): Promise<RecentProject[]> { return Promise.resolve([]); }
+  load(): Promise<AutosaveRecord | null> { return Promise.resolve(null); }
   close(): void { this.closeCount++; }
   private begin(): void { this.active++; this.maxActive = Math.max(this.maxActive, this.active); }
 }

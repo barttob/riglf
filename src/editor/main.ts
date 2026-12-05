@@ -72,6 +72,8 @@ let autosaveIdentity: readonly unknown[] | null = null;
 let restoringAutosave = false;
 let recoveryObsolete = false;
 let autosaveStopping = false;
+/** Local identity of the open project in the recent-projects library. */
+let projectId: string = crypto.randomUUID();
 
 const stage = new ArtworkStage(element('stage-host'),{
   onSelect:(id,additive) => selectNode(id,additive ? 'toggle' : 'replace'),
@@ -255,7 +257,7 @@ function scheduleCompletedAutosave(): void {
     // Capture now, never from a later timer that might observe an uncommitted gesture.
     const project = captureProject();
     autosaveIdentity = identity;
-    localAutosave.schedule(project);
+    localAutosave.schedule(project,projectId);
   } catch (error) { localAutosave.reportError(error); }
 }
 
@@ -267,6 +269,7 @@ async function recoverLocalProject(): Promise<void> {
     const project = decodeProject(checkpoint.source),next = prepareWorkspace(project);
     restoringAutosave = true;
     try {
+      if (checkpoint.id) projectId = checkpoint.id;
       publishWorkspace(next);
       autosaveIdentity = authoredIdentity();
     } finally { restoringAutosave = false; }
@@ -1004,8 +1007,11 @@ projectInput.addEventListener('change',async () => {
   setFileBusy(true); status.textContent = 'Opening '+file.name+'…';
   try {
     if (file.size > MAX_PROJECT_BYTES) throw new Error(`Project exceeds the ${MAX_PROJECT_BYTES/1024/1024} MiB file limit.`);
-    const project = decodeProject(await file.text());
-    publishWorkspace(prepareWorkspace(project));
+    const project = decodeProject(await file.text()),next = prepareWorkspace(project);
+    // Write the previous project's pending edit under its own id before switching.
+    await localAutosave.flush().catch(() => undefined);
+    projectId = crypto.randomUUID();
+    publishWorkspace(next); projectsDialog.close();
     lastReport = []; reportButton.hidden = true;
     status.textContent = 'Opened '+file.name+' · Project restored. History starts fresh; playback is paused.';
   } catch (error) { projectError(error); }
@@ -1057,7 +1063,72 @@ guideInput.addEventListener('change',async () => {
 let placeRequested = false;
 importButton.addEventListener('click',() => { placeRequested = false; fileInput.click(); },{signal});
 element('empty-import').addEventListener('click',() => importButton.click(),{signal});
-element('empty-open').addEventListener('click',() => openProjectButton.click(),{signal});
+element('empty-open').addEventListener('click',() => void showProjects(),{signal});
+
+const projectsDialog = element<HTMLDialogElement>('projects-dialog');
+const recentDate = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+async function showProjects(): Promise<void> {
+  const list = element('projects-recent');
+  list.replaceChildren(make('li','projects-empty','Loading recent projects…'));
+  if (!projectsDialog.open) projectsDialog.showModal();
+  let recent: Awaited<ReturnType<typeof localAutosave.listRecent>>;
+  try { recent = await localAutosave.listRecent(); }
+  catch (error) {
+    list.replaceChildren(make('li','projects-empty','Recent projects are unavailable: '+(error instanceof Error ? error.message : String(error))));
+    return;
+  }
+  if (!recent.length) { list.replaceChildren(make('li','projects-empty','No recent projects yet. Projects you edit appear here automatically.')); return; }
+  list.replaceChildren(...recent.map(entry => {
+    const item = make('li'),button = make('button','recent-project'); button.type = 'button';
+    const current = !!model && entry.id === projectId;
+    const text = make('span'); text.append(make('strong','',entry.name || 'Untitled project'),make('small','',recentDate.format(entry.savedAt)));
+    button.append(text);
+    if (current) { button.setAttribute('aria-current','true'); button.append(make('span','recent-badge','Open now')); }
+    button.addEventListener('click',() => void (current ? projectsDialog.close() : openRecent(entry.id)));
+    item.append(button); return item;
+  }));
+}
+async function openRecent(id: string): Promise<void> {
+  stage.cancelInteractions(); timeline.cancelInteractions();
+  if (!prepareProjectAction()) return;
+  recoveryObsolete = true;
+  setFileBusy(true); status.textContent = 'Opening recent project…';
+  try {
+    await localAutosave.flush().catch(() => undefined);
+    const record = await localAutosave.loadRecent(id);
+    if (!record) throw new Error('This recent project is no longer stored in this browser.');
+    // Stored projects are untrusted input: validate through the codec before publishing.
+    const project = decodeProject(record.source),next = prepareWorkspace(project);
+    projectId = id;
+    publishWorkspace(next); projectsDialog.close();
+    lastReport = []; reportButton.hidden = true;
+    status.textContent = 'Opened recent project · '+project.name+'. History starts fresh; playback is paused.';
+  } catch (error) { projectError(error); }
+  finally { setFileBusy(false); }
+}
+async function newProject(): Promise<void> {
+  stage.cancelInteractions(); timeline.cancelInteractions();
+  if (!prepareProjectAction()) return;
+  recoveryObsolete = true;
+  setFileBusy(true);
+  try {
+    await localAutosave.flush().catch(() => undefined);
+    const result = importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"></svg>');
+    if (result.status !== 'ready') throw new Error('Could not create an empty artboard.');
+    const next = new ArtworkWorkspace();
+    next.add(new ArtworkDocument(result.scene),'Artboard 1',{filename:'untitled.svg',originalSource:result.originalSource});
+    projectId = crypto.randomUUID();
+    publishWorkspace(next); stage.fit(); workspace.setEditor(workspace.active!,captureEditor());
+    projectsDialog.close();
+    lastReport = []; reportButton.hidden = true;
+    status.textContent = 'New project · Import or place an SVG to start.';
+  } catch (error) { projectError(error); }
+  finally { setFileBusy(false); }
+}
+element('projects-button').addEventListener('click',() => void showProjects(),{signal});
+element('close-projects').addEventListener('click',() => projectsDialog.close(),{signal});
+element('projects-new').addEventListener('click',() => void newProject(),{signal});
+element('projects-open-file').addEventListener('click',() => openProjectButton.click(),{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;

@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="topbar" aria-label="Project toolbar">
-    <div class="brand"><img class="brand-mark" src="../logo.svg" alt="" width="24" height="24"><span class="brand-name">Riglf</span></div>
+    <button id="projects-button" class="brand" type="button" aria-haspopup="dialog" aria-label="Projects" title="Projects: new or recent"><img class="brand-mark" src="../logo.svg" alt="" width="24" height="24"><span class="brand-name">Riglf</span><svg class="brand-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
     <div class="tool-switch" role="group" aria-label="Stage tools">
       <button id="tool-select" class="tool-button" type="button" aria-label="Select tool" title="Select (V)" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3 19 13 12 14 9 21Z"/></svg></button>
       <button id="tool-pan" class="tool-button" type="button" aria-label="Hand tool" title="Pan (H)" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6c0 4-2 7-6 7h-1c-2 0-3-1-4-3l-5-6a1.5 1.5 0 0 1 2-2Z"/></svg></button>
@@ -91,7 +91,7 @@
       </div>
       <p id="autosave-error" class="autosave-error" role="alert" hidden></p>
       <div id="stage-host" class="stage-host">
-        <div id="empty-stage" class="empty-stage"><div class="empty-artboard" aria-hidden="true"><img src="../logo.svg" alt="" width="40" height="40"></div><h2>Bring your artwork in</h2><p>Import an SVG to rig and animate it, or open a saved project.</p><div class="empty-actions"><button id="empty-import" class="primary-button" type="button">Import an SVG</button><button id="empty-open" class="quiet-button" type="button">Open a project</button></div><span class="empty-caption">Runs locally · nothing is uploaded</span></div>
+        <div id="empty-stage" class="empty-stage"><div class="empty-artboard" aria-hidden="true"><img src="../logo.svg" alt="" width="40" height="40"></div><h2>Bring your artwork in</h2><p>Import an SVG to rig and animate it, or open a saved project.</p><div class="empty-actions"><button id="empty-import" class="primary-button" type="button">Import an SVG</button><button id="empty-open" class="quiet-button" type="button" aria-haspopup="dialog">Open a project</button></div><span class="empty-caption">Runs locally · nothing is uploaded</span></div>
         <p id="deformation-warning" class="deformation-warning" role="status" hidden></p>
       </div>
       <section id="timeline-panel" class="timeline-panel" aria-label="Animation timeline" tabindex="-1" hidden>
@@ -177,6 +177,16 @@
     </aside>
   </main>
   <footer class="statusbar"><p id="status" role="status">No SVG imported.</p><span id="tool-hint" class="tool-hint">Select / move · Shift / Ctrl / Cmd-click adds layers</span><span id="artboard-size">SVG artwork</span><span id="history-status">No artwork edits</span><output id="autosave-status" class="autosave-status" role="status" data-state="idle" title="Autosaves in this browser. Save project downloads a backup file.">Checking local autosave…</output></footer>
+  <dialog id="projects-dialog" class="projects-dialog" aria-labelledby="projects-title">
+    <div class="report-heading"><h2 id="projects-title">Projects</h2><button id="close-projects" class="icon-button" type="button" aria-label="Close projects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="project-starts">
+      <button id="projects-new" class="project-tile" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14 M5 12h14"/></svg><span><strong>New project</strong><small>Start with an empty artboard</small></span></button>
+      <button id="projects-open-file" class="project-tile" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span><strong>Open file…</strong><small>A downloaded .riglf.json project</small></span></button>
+    </div>
+    <h3 class="projects-subtitle">Recent</h3>
+    <ul id="projects-recent" class="projects-recent" aria-label="Recent projects"></ul>
+    <p class="report-help">Recent projects are kept in this browser (the latest 12). Use Save project to keep a backup file.</p>
+  </dialog>
   <dialog id="import-report" aria-labelledby="report-title" aria-describedby="report-summary"><div class="report-heading"><div><span class="section-label">SVG IMPORT</span><h2 id="report-title">Import report</h2></div><button id="close-report" class="quiet-button" type="button">Close report</button></div><p id="report-summary"></p><ol id="report-list"></ol><p class="report-help">Fix the reported features in the source SVG, then import it again. Unsupported artwork is never silently removed.</p></dialog>
   <dialog id="project-error" aria-labelledby="project-error-title"><div class="report-heading"><h2 id="project-error-title">Project could not be opened or saved</h2><button id="close-project-error" class="quiet-button" type="button">Close</button></div><p id="project-error-message" class="report-help"></p><p class="report-help">The current document is retained. Open a supported Riglf project file or correct the reported field and try again.</p></dialog>
 </body>

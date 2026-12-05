@@ -4,10 +4,21 @@ import type { ProjectFile } from './types.ts';
 export interface AutosaveRecord {
   readonly source: string;
   readonly savedAt: number;
+  /** Local project identity; records with an id are also kept in the recent-projects library. */
+  readonly id?: string;
+  readonly name?: string;
+}
+export interface RecentProject {
+  readonly id: string;
+  readonly name: string;
+  readonly savedAt: number;
 }
 export interface AutosaveStorage {
   read(): Promise<AutosaveRecord | null>;
   write(record: AutosaveRecord): Promise<void>;
+  /** Most recent first. A corrupt index reads as empty instead of blocking autosave. */
+  list(): Promise<RecentProject[]>;
+  load(id: string): Promise<AutosaveRecord | null>;
   close(): void;
 }
 export type AutosaveStatus = {
@@ -19,6 +30,11 @@ export type AutosaveStatus = {
 const DATABASE = 'riglf-local-project';
 const STORE = 'checkpoints';
 const KEY = 'latest';
+const RECENT = 'recent';
+const PROJECTS = 'projects';
+export const MAX_RECENT_PROJECTS = 12;
+const MAX_ID_LENGTH = 100;
+const MAX_NAME_LENGTH = 1000;
 const SAVE_ADVICE = 'Use Save project to download a project file.';
 
 function message(error: unknown): string {
@@ -32,8 +48,10 @@ function checkpoint(value: unknown): AutosaveRecord {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw failure('Local checkpoint envelope is corrupt; the stored data was left intact.');
   }
-  const { source, savedAt } = value as Partial<AutosaveRecord>;
-  if (typeof source !== 'string' || typeof savedAt !== 'number' || !Number.isFinite(savedAt)) {
+  const { source, savedAt, id, name } = value as Partial<AutosaveRecord>;
+  if (typeof source !== 'string' || typeof savedAt !== 'number' || !Number.isFinite(savedAt)
+    || (id !== undefined && (typeof id !== 'string' || !id || id.length > MAX_ID_LENGTH))
+    || (name !== undefined && (typeof name !== 'string' || name.length > MAX_NAME_LENGTH))) {
     throw failure('Local checkpoint envelope is corrupt; the stored data was left intact.');
   }
   if (source.length > MAX_PROJECT_CHARACTERS) {
@@ -51,7 +69,15 @@ function checkpoint(value: unknown): AutosaveRecord {
       throw failure(`Local checkpoint exceeds the ${MAX_PROJECT_BYTES}-byte project limit; the stored data was left intact.`);
     }
   }
-  return { source, savedAt };
+  return { source, savedAt, ...(id === undefined ? {} : { id }), ...(name === undefined ? {} : { name }) };
+}
+function recentList(value: unknown): RecentProject[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is RecentProject => entry !== null && typeof entry === 'object'
+    && typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= MAX_ID_LENGTH
+    && typeof entry.name === 'string' && entry.name.length <= MAX_NAME_LENGTH
+    && typeof entry.savedAt === 'number' && Number.isFinite(entry.savedAt))
+    .slice(0, MAX_RECENT_PROJECTS).map(({ id, name, savedAt }) => ({ id, name, savedAt }));
 }
 
 /** A successful write means browser transaction completion, not guaranteed durable disk storage. */
@@ -92,14 +118,14 @@ export function createAutosaveStorage(factory?: IDBFactory): AutosaveStorage {
         return;
       }
       let request: IDBOpenDBRequest;
-      try { request = availableFactory.open(DATABASE, 1); }
+      try { request = availableFactory.open(DATABASE, 2); }
       catch (error) { fail(failure('Could not open the local checkpoint database', error)); return; }
       request.onblocked = () => fail(failure('Local checkpoint database opening is blocked. Close other Riglf tabs and reload this tab.'));
       request.onerror = () => fail(failure('Could not open the local checkpoint database', request.error));
       request.onupgradeneeded = () => {
         if (settled || closed) { request.transaction?.abort(); return; }
         try {
-          if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
+          for (const name of [STORE, PROJECTS]) if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
         } catch (error) {
           fail(failure('Could not create the local checkpoint store', error));
           request.transaction?.abort();
@@ -120,13 +146,14 @@ export function createAutosaveStorage(factory?: IDBFactory): AutosaveStorage {
   };
   const transact = async <T, R>(
     mode: IDBTransactionMode,
-    create: (store: IDBObjectStore) => IDBRequest<R>,
-    result: (value: R) => T,
+    stores: string[],
+    create: (transaction: IDBTransaction) => IDBRequest<R>,
+    result: (value: R, transaction: IDBTransaction) => T,
   ): Promise<T> => {
     const connection = await connect();
     if (unavailable) throw unavailable;
     let transaction: IDBTransaction;
-    try { transaction = connection.transaction(STORE, mode); }
+    try { transaction = connection.transaction(stores, mode); }
     catch (error) { throw failure('Could not start a local checkpoint transaction', error); }
     return new Promise<T>((resolve, reject) => {
       let settled = false;
@@ -149,21 +176,37 @@ export function createAutosaveStorage(factory?: IDBFactory): AutosaveStorage {
       transaction.onabort = () => fail(failure('Local checkpoint transaction was aborted; the previous checkpoint was retained', transaction.error));
       transaction.onerror = () => fail(failure('Local checkpoint transaction failed; the previous checkpoint was retained', transaction.error ?? request?.error));
       try {
-        request = create(transaction.objectStore(STORE));
+        request = create(transaction);
         request.onerror = () => fail(failure('Local checkpoint request failed; the previous checkpoint was retained', request?.error));
         request.onsuccess = () => {
-          try { value = result(request!.result); }
+          try { value = result(request!.result, transaction); }
           catch (error) { fail(failure('Could not read the local checkpoint', error)); }
         };
       } catch (error) { fail(failure('Could not access the local checkpoint store', error)); }
     });
   };
   return {
-    read: () => transact('readonly', store => store.get(KEY), value => value === undefined ? null : checkpoint(value)),
+    read: () => transact('readonly', [STORE], tx => tx.objectStore(STORE).get(KEY), value => value === undefined ? null : checkpoint(value)),
     write: async record => {
       const copy = checkpoint(record);
-      await transact('readwrite', store => store.put(copy, KEY), () => undefined);
+      if (copy.id === undefined) {
+        await transact('readwrite', [STORE], tx => tx.objectStore(STORE).put(copy, KEY), () => undefined);
+        return;
+      }
+      const id = copy.id;
+      // One transaction: the latest checkpoint, the library entry and the recent index change together.
+      await transact('readwrite', [STORE, PROJECTS], tx => {
+        tx.objectStore(STORE).put(copy, KEY);
+        tx.objectStore(PROJECTS).put(copy, id);
+        return tx.objectStore(STORE).get(RECENT);
+      }, (value, tx) => {
+        const next = [{ id, name: copy.name ?? '', savedAt: copy.savedAt }, ...recentList(value).filter(entry => entry.id !== id)];
+        tx.objectStore(STORE).put(next.slice(0, MAX_RECENT_PROJECTS), RECENT);
+        for (const dropped of next.slice(MAX_RECENT_PROJECTS)) tx.objectStore(PROJECTS).delete(dropped.id);
+      });
     },
+    list: () => transact('readonly', [STORE], tx => tx.objectStore(STORE).get(RECENT), recentList),
+    load: id => transact('readonly', [PROJECTS], tx => tx.objectStore(PROJECTS).get(id), value => value === undefined ? null : checkpoint(value)),
     close: () => {
       if (closed) return;
       closed = true;
@@ -178,7 +221,7 @@ export class LocalAutosave {
   private readonly onStatus: (status: AutosaveStatus) => void;
   private readonly delayMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private pending: ProjectFile | null = null;
+  private pending: { readonly project: ProjectFile; readonly id: string | undefined } | null = null;
   private tail: Promise<void> = Promise.resolve();
   private running: Promise<void> | null = null;
   private disposed = false;
@@ -192,9 +235,10 @@ export class LocalAutosave {
     this.emit({ state: 'idle' });
   }
 
-  schedule(project: ProjectFile): void {
+  /** With an id, the snapshot is also stored as that recent project. */
+  schedule(project: ProjectFile, id?: string): void {
     if (this.disposed) return;
-    this.pending = project;
+    this.pending = { project, id };
     this.progress({ state: 'pending' });
     this.clearTimer();
     this.timer = setTimeout(() => {
@@ -235,6 +279,15 @@ export class LocalAutosave {
     });
   }
 
+  /** Serialized after queued writes, so the list reflects every completed checkpoint. */
+  listRecent(): Promise<RecentProject[]> {
+    return this.enqueue(() => this.storage.list());
+  }
+
+  loadRecent(id: string): Promise<AutosaveRecord | null> {
+    return this.enqueue(() => this.storage.load(id));
+  }
+
   reportError(error: unknown): void {
     if (this.disposed) return;
     this.error = message(error);
@@ -258,7 +311,7 @@ export class LocalAutosave {
 
   private async drain(): Promise<void> {
     while (!this.disposed && this.pending) {
-      const project = this.pending;
+      const { project, id } = this.pending;
       this.pending = null;
       this.clearTimer();
       const revision = this.errorRevision;
@@ -267,11 +320,11 @@ export class LocalAutosave {
       try {
         const source = encodeProject(project);
         savedAt = Date.now();
-        await this.storage.write({ source, savedAt });
+        await this.storage.write(id === undefined ? { source, savedAt } : { source, savedAt, id, name: project.name });
       } catch (error) {
         if (!this.disposed) {
           // A newer snapshot, if present, supersedes the failed one.
-          this.pending ??= project;
+          this.pending ??= { project, id };
           this.clearTimer();
           this.reportError(error);
         }

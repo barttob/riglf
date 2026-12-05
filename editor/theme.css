@@ -116,6 +116,7 @@
   --selection-symbol-size: 28px;
   --empty-artboard-size: 72px;
   --dialog-max-width: 640px;
+  --project-tile-min-width: 200px;
   --divider-height: 16px;
   --history-status-max-width: 200px;
   --shadow-dialog: 0 16px 48px #0009;
