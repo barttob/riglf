@@ -100,7 +100,7 @@ The importer rejects unimplemented features rather than silently dropping them; 
 
 ## Important Files
 
-- `README.md`: actual setup, coordinate contracts, commands, and current limitations.
+- `README.md`: project overview. `DEVELOPMENT.md`: actual setup, coordinate contracts, commands, and current limitations.
 - `package.json`, `package-lock.json`, `tsconfig.json`: scripts, pinned dev tooling, strict compiler settings.
 - `src/math/affine.ts`, `src/rig/skeleton.ts`, `src/rig/skinning.ts`: prototype implementation.
 - `tests/math.test.ts`: current numerical acceptance checks.
@@ -134,7 +134,7 @@ Use Node.js 24.x and npm. Native type stripping runs tests; `tsc --noEmit` separ
 
 Use `node:test` and `node:assert/strict`. `npm test` covers math, geometry, SVG serialization/import, artwork/rig commands/history, rigid/weighted binding, weight correction, clips/timeline/preview, project validation/hydration, and autosave ordering. Browser files cover proof, importer, workspace, editing, rigs, attachments, weighted deformation, weight correction, timeline authoring, project save/reopen, and IndexedDB recovery/failure. Install Chromium before browser checks. `test:editor` uses numerical invariants and actual file/mouse/keyboard actions; verify the surface visually. Test unbound artwork stays fixed and bound pieces follow without rewriting geometry; rest rebind, cancellation, detach and undo must preserve the appropriate visible worlds. Weighted rebind tests must check Pose results (Setup returns stored samples unskinned).
 
-Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `README.md` for the method. No percentage code-coverage threshold is defined.
+Current gates include numerical identity (`1e-9`), stable contour topology, holes/nonfolding geometry, fixture rest fidelity, and WebGL/SVG agreement at 1× and 3×. Coverage-normalized alpha error must be ≤2.5%, common opaque RGB differences ≤2, and half-sample point error <0.15 scene units. Browser measurements and screenshots are written to `.proof/`; see `DEVELOPMENT.md` for the method. No percentage code-coverage threshold is defined.
 
 Importer QA preserves primitives/curves, nested placement, viewBox alignment, both fill rules/holes, strokes, style inheritance, and group opacity. Source/normalized previews compare at 1×/2× with ≤1% coverage-normalized alpha error and ≤0.5% common opaque pixels exceeding 3 RGB levels. Security tests require blocked, actionable reports, zero execution, and zero network requests. Import supports a broader editable model, not broader production-export claims.
 

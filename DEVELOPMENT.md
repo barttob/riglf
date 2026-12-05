@@ -1,0 +1,338 @@
+# Riglf
+
+SVG animation editor project. **Roadmap steps 01–13 are implemented:** numerical/deformation proofs, safe SVG import, artwork editing/history, skeleton authoring, rigid attachments, automatic weighted deformation, manual weight correction, clip evaluation, timeline authoring, editable project download/open, and local autosave/recovery. Runtime compilation and production exports remain later steps.
+
+## Setup and checks
+
+Use Node.js 24.x and npm. Dependencies are locked in `package-lock.json`. Earcut (ISC) triangulates polygons; esbuild (MIT) and Playwright (Apache-2.0) are development-only tools.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run check
+```
+
+`npm run typecheck` checks strict TypeScript without emitting files. `npm test` covers math, geometry, SVG serialization/import, artwork/history, rig authoring, rigid/weighted binding, manual weight correction, clip/timeline models, project validation/roundtrips, and autosave ordering/failures. `npm run test:browser` covers proof, importer, workspace, artwork edits, rigs, both binding modes, weight correction, timeline authoring, project download/open, and real IndexedDB recovery/failure behavior. `npm run test:import` checks types/import behavior; `npm run test:editor` checks types and affected math/model/editor browser workflows. `npm run check` runs all checks. No production packaging or lint command is configured.
+
+## Desktop workspace and artwork edits (steps 04–05)
+
+```sh
+npm run dev
+```
+
+Open `http://127.0.0.1:2137/editor/`, create an empty artboard or click **Import SVG** and choose a supported file such as `fixtures/import-primitives.svg`. There is no hardcoded imported artwork. Import fills an empty active artboard and otherwise adds an independent artboard; **Place SVG** adds artwork to the current board. Blocked imports show actionable diagnostics and preserve all existing artboards, selection, and view.
+
+- Select a layer or painted path to synchronize the hierarchy, outline, and inspector. Shift/Ctrl/Cmd-click toggles multi-selection; tree Shift+arrows extends it. Group disclosure buttons and tree arrows navigate; stage selection opens ancestors. The artboard context selects its canvas settings, not editable artwork.
+- **V** selects Select/Move; drag artwork to translate it. **R** selects Rotate and **S** Scale. Rotation/corner handles also perform real pivot transforms. The inspector edits artboard-space X/Y, rotation by degrees, and independent positive X/Y scale percentages. Rotation/scale pivot around the initial selection center. Numeric fields preview while focused; Enter or blur commits, Escape cancels. Selecting a parent and its child transforms the parent only, never twice.
+- Wheel zoom anchors at the pointer; +/− zoom at the viewport center. **F** or **Fit** fits the artboard. **H**, middle-drag, or Space-drag pans without editing. Escape clears idle selection; tree arrows/Home/End/Enter/Space navigate and select.
+- Drag either panel separator, or focus it and use Left/Right (Shift for a larger step), Home, or End. Resize limits retain a useful canvas. Zoom ranges from 1% to 1600%.
+- Completed edits autosave locally; the footer distinguishes pending, saving, saved, and failed checkpoints. Reload restores the latest completed local autosave. **Save project** still downloads an independent editable `.riglf.json` backup; **Open project** restores one. Invalid projects and blocked SVG imports retain the current document. Hidden/locked items remain inspectable in the hierarchy but cannot be hit or edited on the stage.
+
+The editor uses plain TypeScript DOM modules with no framework dependency. `src/editor/document.ts` owns immutable scene edits, selection, and bounded history; `main.ts` coordinates controls/tree state; `stage.ts` safely renders normalized artwork with camera and capture-preserving edit refresh; `panels.ts` owns editor-only layout. Imported source remains unchanged and separate. SVG is used here for authoring; the deformation proof still defines future shared runtime/baking geometry.
+
+`editor/theme.css` centralizes the provisional dark palette, typography, spacing, component sizes, radii, icon size, and panel dimensions/limits; `editor/workspace.css` consumes those tokens and lays out the shell. The compact-layout breakpoint stays a literal in `workspace.css` because CSS custom properties cannot be used in media queries (its value is recorded in `theme.css`). Desktop authoring starts at 900px wide; no mobile-authoring support is claimed. No nonfunctional edit, rig, timeline, or export controls are shown.
+
+### Artboard management
+
+Projects contain independent artboards with their own artwork, skeleton, bindings, weights, clips, and editor context. Add an empty board, switch boards, rename, duplicate, or delete one using the artboard controls. The last board cannot be deleted. Switching preserves each board's camera and selection; it does not merge artwork or rig coordinates.
+
+**Import SVG** fills the active board when it is empty (adopting the SVG's size) and otherwise opens a new board; **Place SVG** adds the file into the open board as one new group with fresh IDs (one undo). Inactive boards appear as static previews beside the active board; click one to switch. Drag the active board's right, bottom, or corner handle to resize it (whole units, one undo).
+
+Width and height change the canvas extent only: artwork transforms, bone positions, contour samples, and animation keys are not scaled. Artwork outside a smaller canvas is retained. Board changes participate in project history and the same save/autosave workflow as artwork edits.
+
+Focused artboard acceptance: `node --test tests/editor-workspace.test.ts tests/editor-artboards.browser.test.ts`.
+
+### Layer commands and history
+
+The toolbar provides Duplicate, Delete, Group/Ungroup, Bring forward, Send backward, Undo, and Redo. Rename the selected layer in the inspector (**F2** focuses it); names are plain text. Per-layer eye and lock controls explicitly hide/show or lock/unlock, including recovery of hidden/locked layers. Operations on protected selections reject atomically; a locked descendant also protects a selected group from transform/structural changes.
+
+Grouping wraps selected **siblings** under a neutral group at the first selected position, preserving selected and remaining sibling order. Cross-parent grouping is rejected rather than dropping inherited clipping/compositing. Ungroup composes child transforms, but rejects groups with opacity other than 1 or a local clip, where flattening would change appearance. Duplicates retain local geometry/paint/clip references and receive fresh subtree IDs; they initially overlay their source. Later children are in front; reorder controls operate within each selected parent.
+
+History keeps the latest 100 commands, restoring both scene and selection. One pointer drag, focused numeric-field edit, or held-arrow nudge is one entry. Exact no-ops, camera navigation, and selection changes do not create entries or discard redo. Escape/pointer cancellation rolls back previews. A new committed edit clears redo; fresh IDs are not reused across undo branches.
+
+Shortcuts (Ctrl or Cmd): **Z** undo, **Shift+Z/Y** redo, **D** duplicate, **G** group, **Shift+G** ungroup, **] / [** forward/backward (add Shift for front/back). **Delete/Backspace** deletes. Stage arrow keys nudge by 1 artboard unit, Shift by 10. Text/number inputs retain their normal text shortcuts while editing.
+
+Numeric boxes also support vertical scrubbing: drag upward to increase or downward to decrease, hold **Shift** for finer adjustment, and press **Escape** to cancel. A click without dragging retains ordinary text entry. Each completed drag is one editing gesture.
+
+Focused acceptance: `npm run test:editor` covers numerical nested-space transforms and command invariants, then real multi-selection, fields/drags/handles, all layer actions, visibility/locking, undo/redo grouping, navigation, blocked imports, and static clipping.
+
+## Skeleton and Pose mode (step 06)
+
+Import artwork, choose **New root** or **B**, and drag a bone on the canvas in **Setup**. A selected bone continues the chain from its tip; choose **New root** again (or clear selection) to begin a separate root. The skeleton hierarchy and stage synchronize selection. Bodies, starting joints, and tips can be selected independently. Bone names and positive lengths are editable in the inspector; Parent choices disable self/descendants, and the model rejects cycles/missing parents atomically.
+
+Setup displays/edits local rest transforms. **Pose** displays separate local pose matrices; rotate a bone body, move a joint, drag its tip to aim/stretch it, or use local X/Y/rotation fields. Children follow through the existing forward-kinematics evaluator. Pose stretching changes pose scale without changing rest lengths or bind data. **Reset pose** restores all local pose matrices from rest; mode switching itself never changes either configuration. The skeleton toggle hides only the overlay and disables hidden bone edits, retaining authored state and pose.
+
+Setup tip edits rotate/resize a bone; changing its length moves directly connected child origins to the new tip, while deliberately offset children retain offsets. Rest edits retain existing local pose deltas. New children start with identity local pose deltas so they also follow an already-posed parent. Reparenting preserves both rest and posed world configurations rather than snapping joints. Delete removes a bone's **whole subtree**, with structural undo/redo restoring stable IDs and selection.
+
+Rig edits, pose/reset, and artwork edits share the same 100-entry history. Continuous fields/drags commit once; Escape/capture cancellation rolls back. Setup enables artwork editing; Pose allows artwork inspection/navigation but rejects artwork mutations. All bone coordinates are in artboard units, independent of imported artwork's nested transforms.
+
+`src/rig/authoring.ts` stores stable-ID bone parents and separate pose matrices, compiles parent-first engine bones, and reuses `createSkeleton`/`forwardKinematics`. Rest compilation is cached by immutable bone-array identity so posing does not repeatedly invert unchanged rest data. `ArtworkDocument` owns the rig and shared history; `stage.ts` draws the evaluated overlay and `rig-controls.ts` owns skeleton hierarchy/inspector controls.
+
+Skeleton authoring remains useful without attachments. Unbound artwork stays fixed while posing; rigid attachments follow one bone, while weighted contours bend across several bones.
+
+### Importing the supplied character rigs
+
+Import a matching SVG from `test_assets/characters/`, return to **Setup**, then use **Import rig** beside the skeleton tools to choose its `test_assets/rig-guides/*.rig-guide.json`. The command appends the guide's bones with fresh stable IDs and applies its explicit rigid targets in one undoable edit. Existing unrelated bones, clips, and artwork are retained. The result is ordinary editable rig/binding data, included in project save/reopen and autosave.
+
+The guides use `format: "riglf-rig-guide"`, `version: 1`, `coordinate_system: "svg-user"`, the source `viewBox`, a character identifier, and named bones with `parent`, `start`, `end`, and `target`. Endpoints are absolute SVG-user coordinates after nested artwork transforms; import maps them through the normalized root/viewBox exactly once. Child starts need not coincide with parent tips. This preserves branched shoulder/hip offsets, mirrored robot artwork, and Scribble's negative viewBox origin.
+
+`target` is a unique original SVG element ID for a **rigid attachment**; `null` explicitly means a skeleton-only bone. It does not specify weights or automatically bind nearby artwork. Duplicate torso/dress ownership in the original suggestions is resolved in the supplied guides. Continuous/curved-stroke parts still require supported manual binding or source preparation; importing a skeleton does not extend the weighted deformation feature set.
+
+Rig guides are untrusted JSON: malformed/version-mismatched files, cycles, missing parents, ambiguous/missing artwork targets, incompatible character/viewBox coordinates, invalid endpoints, and resource-limit violations reject atomically. Import never mounts source metadata as markup.
+
+
+## Rigid binding and rest rebind (step 07)
+
+In **Setup**, select artwork (an element, group, or several editable roots), choose a **Binding bone** in the inspector's **Rigid attachment** section, and click **Bind rigidly**. Nothing jumps: the command captures the piece's evaluated artboard-space transform relative to the bone. The hierarchy, local geometry, paint, pivot offsets, clipping, and stacking remain intact. Tree badges identify direct attachments; the inspector distinguishes direct attachments from those inherited through a bound ancestor.
+
+Enter **Pose** and move/rotate the bone. The entire attached piece follows without bending; unbound descendants inherit their parent's evaluated transform, and an independently attached child follows its own bone without applying parent motion twice. Hiding the skeleton hides only guides, not attachment evaluation. Reset pose returns to the current rest/bind reference.
+
+Choose another bone and **Bind rigidly** again to retarget without moving Setup artwork. **Detach** removes selected direct bindings and bakes their current evaluated Setup locals so artwork remains in place. Inherited attachments must be detached at their bound ancestor. Binding commands are Setup-only and reject root/hidden/locked/protected selections atomically.
+
+Editing a bound skeleton's rest transform or connected length automatically **rebinds in the same history entry**: old visible Setup artwork worlds are retained while affected inverse bind matrices are recomputed. Live rest previews derive compensation from the gesture's begin snapshot, preventing drift; cancel/undo restores the previous rig and binding data together. Reparenting that preserves bone worlds doesn't introduce attachment jumps. Deleting a bone subtree detaches its driven pieces in place, rather than leaving dangling references; undo restores both.
+
+For a bound node, the shared evaluator computes:
+
+```text
+desired world = current bone world * inverse bind * captured artwork world
+evaluated local = inverse(evaluated parent world) * desired world
+```
+
+`src/rig/binding.ts` owns this math and reusable rest-rebind compensation; the native SVG stage consumes evaluated matrices instead of implementing another formula. Scene indexes and bind offsets are cached; posing updates transform attributes rather than replacing paths. `ArtworkDocument.bindings` lives beside rig state, outside the imported scene, and participates in the same 100-entry history. The inspector's authored local matrix is rest data, not a posed DOM override.
+
+Artwork transforms update attachment offsets for all affected bound descendants once. Duplicates retain valid bone references with fresh node IDs; deletion removes stale attachments. Grouping keeps descendant bindings; ungrouping an otherwise-neutral bound group transfers its motion to immediate children that lack independent bindings. Existing opacity/clipping flattening guards still apply.
+
+This section describes single-bone **rigid** following. Weighted binding below shares the same history/rest-rebind transaction. Editable projects preserve these bindings; production exports remain later steps.
+
+## Automatic weighted binding (step 08)
+
+Import `fixtures/weighted-arm.svg`. Draw a root from shoulder `(60,110)` to elbow `(140,110)`, then its child to wrist `(220,110)`. Select **Continuous arm**, choose **Sample spacing** in the inspector's **Weighted bending** section, and click **Bind with weights**. Bind **Upper arm** and **Forearm** with weights too, or bind them rigidly to their respective bones; attach **Hand** rigidly to the forearm. In Pose, rotate the child by 60° to bend the elbow. **Reset pose** returns to the sampled undeformed artwork. The green marker remains unbound.
+
+- **Show mesh** displays evaluated triangle edges and contour vertices for selected weighted artwork (including selected groups' descendants). These are contour samples and current tessellation, not an interior control cage. Sample count is shown in the inspector. Overlay visibility is view state, not history.
+- Spacing is 1–128 artboard units. Smaller values add samples; **Resample & replace weights** replaces geometry and automatic weights in one undoable command. Curve subdivision is bounded; paths exceeding 1,024 samples, 64 subpaths, or 2,048 commands fail with an actionable message. Binding supports up to 256 bones.
+- Automatic weights use distance to rest-bone **segments**, not joints. For distance `d` and `r` = the binding's median half-thickness (median distance from samples to their nearest bone, at least half the spacing), raw proximity is `(r / hypot(d, r))^p`; `p` runs 4 → 2 → 1 from Tighter through Recommended to Smoother. Blends therefore do not change with sample spacing.
+- `src/geometry/deformation.ts` samples normalized `M/L/C/Q/A/Z` fills, classifies even-odd/nonzero rings, and expands straight monotonic strokes with round/butt/square caps. Holes and disjoint outer rings retain fixed sample order. General curved/cornered strokes, dashes, and local/inherited clipping reject binding atomically; the imported artwork is retained. Ordinary unbound/rigid artwork keeps its broader native SVG support.
+- `src/rig/weighted.ts` stores artboard-space rest samples, normalized influences, stable bone IDs, and inverse binds separately from authored paths. The evaluator reuses numerical linear blend skinning, validates evaluated contours, and tessellates them with Earcut. Native SVG displays those same evaluated filled contours; it does not reconstruct posed Béziers or constant-width strokes.
+- Coarse sampling warnings appear when spacing is large relative to a shape's thinnest dimension, measured in artboard space as the minimum convex-hull width at any orientation (so rotation and nonuniform artwork scale cannot hide it). Contour crossings, collapsed edges/areas, escaped holes, and severely pinched local skinning transforms produce visible pose warnings. Invalid poses retain their evaluated contours but suppress invalid mesh triangles. Contour sample topology stays fixed; valid poses are retessellated rather than reusing arbitrary rest diagonals. Reduce the bend, change density, or revise the rig; automatic weighting is not a universal deformation-quality guarantee.
+- Rest edits refresh weighted inverse binds in the **same command/gesture** as rigid rebinding, preserving visible Setup samples. Cancel/undo restores rig, geometry, weights, attachments, and selection together. Pose/reset never rewrites authored commands. Artwork transforms move descendant rest samples once; duplicate/group/ungroup/delete retain or remove corresponding bindings. A weighted leaf compensates for a rigid parent's pose, avoiding double motion. Direct rigid/weighted binding on the same path is exclusive. **Detach weights** restores the original vector path/stroke in Setup.
+- **Tighter**, **Recommended**, and **Smoother** preview automatic candidates, and the **Falloff** slider previews anything in between (live while dragging). Existing bindings keep their fixed samples; only explicit resampling changes topology. Switch to Pose and bend bones to test a candidate, then **Apply** or **Cancel**. **Keep manual corrections** (on by default) preserves every hand-corrected vertex.
+- Recommended ranges are fitted to the artwork: each bone reaches the farthest sample it is nearest to, × 1.1 / 1.35 / 2 for Tighter / Recommended / Smoother (softness 0.25 / 0.5 / 0.85). A bone with an explicit **Influence** range/softness (bone inspector, or drag the capsule edge on the canvas) always uses it; changing it reweights immediately while keeping manual corrections.
+- Samples outside every envelope use the nearest bone to retain normalized weights; the UI reports their count. A lone bone still contributes 100% after normalization, so range/softness redistribute influence between bones rather than blending uncovered samples toward an unbound rest state. Increase coverage or adjust the rig when this fallback is undesirable.
+
+Focused acceptance: `node --test tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/editor-weighted.browser.test.ts`. Numerical coverage includes normalization/pruning/fallback, known skinning, rest identity/rebind, and command history. Browser acceptance imports the arm, draws bones, changes density, bends/resets, combines a rigid hand, inspects mesh topology, rebinds rest length, and detaches/undoes. A bent-stage screenshot is written to `.proof/weighted-arm-bent.png`.
+
+### Bone influence and posed stretching
+
+A bone's **Influence** (bone inspector, Setup) is its automatic-weighting reach: **Range** in artboard units and **Softness** (how much of the range fades out). Leave Range empty for the fitted automatic value. The selected bone shows its capsule on the canvas (dashed when automatic); drag the outer edge to set the range. Explicit influence is saved with the bone.
+
+In Pose, stretching or scaling a bone moves its children with its tip but never stretches, shears or resizes them or their artwork. In Setup, dropping a child's joint within 8 screen pixels of its parent's tip snaps it back on, so it follows parent length changes again.
+
+## Weight correction (step 09)
+
+After binding continuous artwork, click **Weights** (**W**) or **Edit weights** in the inspector. Choose **Weighted artwork** and **Selected bone**. The bone dropdown selects the actual skeleton bone; changing the skeleton selection also updates the inspector and influence colors. With **Show mesh** enabled, selecting a bone shows its influenced meshes even outside the Weights tool. Within Weights, the target mesh stays visible, including zero-influence samples. Colors run from blue (0%) to gold (100%); selected vertices have pink outlines. Mesh/influence guides remain independent of skeleton visibility.
+
+- **Select vertices**: click a contour sample; Shift/Ctrl/Cmd-click toggles additional vertices. **Select all** and **Clear** operate on the target mesh. Vertex selection, target mesh and brush settings are view state, not commands. Selection survives weight edits, transforms and rest rebinds, but clears when the mesh topology changes (regeneration at another spacing, or undo/redo across one), so indices never retarget different samples. If the last weighted binding disappears, the editor returns to the Select tool.
+- **Set weight** applies the selected bone's absolute percentage to every selected vertex. **Assign fully** sets 100%; **Remove influence** sets zero. The inspector lists mean influences across selected vertices; a mixed numeric value stays blank until supplied. Other influences scale proportionally. Nonzero selected influence is reserved before pruning to the three strongest other influences; zero retains up to four others. All results normalize to one. Assigning a bone created after binding adds its rest inverse to the palette without regenerating geometry.
+- If an edit needs another influence but none survives, the nearest other rest-bone segment is the deterministic fallback (stable-ID tie break). A one-bone rig must retain that bone at 100%, even when asked to remove it. Numeric values outside 0–100% reject rather than silently clamp.
+- **Paint add** moves influence toward 100%; **Paint subtract** moves toward zero. Radius is 1–512 artboard units and strength is 0–100%. The visible brush circle follows the camera. A stroke affects the samples of the weighted mesh under the brush (it retargets when the stroke starts away from the current target), not just selected vertices. Dabs are placed every quarter radius of path length (independent of pointer event density), each applying strength with linear distance falloff, so passing over an area again accumulates; holding still does not apply time-based dabs. **Auto-smooth painted weights** (on by default) blends each vertex a stroke changes halfway toward the average of its painted ring neighbours, so stroke edges do not leave weight steps. Weighted outlines are drawn as Catmull-Rom cubics through the evaluated samples (`smoothPath`, fixed `M`/`C…`/`Z` topology); samples that are corners in the rest shape (turn over 36°) keep zero-length handles so they stay sharp in every pose.
+- **Smooth** moves the selected bone's influence toward the mean of the previous, current and next sample on the same closed contour. The brush uses the begin snapshot, radius/falloff and strength. Holes, disjoint parts and nearby unrelated paths do not bleed into each other.
+- Pointer release commits **one history entry** for the whole stroke. Escape, pointer cancellation, lost capture, window blur, or changing the tool/context cancels the entire preview. Empty/zero-strength/no-op strokes preserve redo. Middle/Space-drag pans without painting. Pointer positions closer than half a screen pixel to the previous one are skipped; a stroke reaching 4,096 positions is committed (one entry, with a status message) and further movement is ignored until release, so a long stroke is never discarded.
+- Corrections are **Setup-only** and reject hidden/locked/clipped targets, including protected ancestors. Pose permits influence/vertex inspection but not corrections: pose the elbow to inspect a defect, return to Setup, correct it, then inspect the same retained pose again. Reset pose does not reset authored corrections. Rest rebinding and artwork transforms retain corrected influences; duplication and shared history retain them too. **Regenerate weights** intentionally replaces manual corrections and is undoable.
+
+`src/rig/weight-edit.ts` owns scalar redistribution, deterministic fallback, arc-length brush dabs and ring-local smoothing. `ArtworkDocument` publishes immutable weight snapshots using its existing gesture commit/cancel/history boundary. `weight-controls.ts` owns correction view state; the stage only displays influences and reports pointer paths. No painting math is duplicated in the DOM layer.
+
+Focused correction acceptance: `node --test tests/weight-edit.test.ts tests/editor-weights.browser.test.ts`. The browser deliberately creates a shoulder-only bind that cannot bend at the elbow, corrects the forearm with painting, exercises numeric assignment/removal and smoothing, checks one-stroke undo/redo and cancellation, and reads all bone overlays to verify normalization. The corrected Pose screenshot is written to `.proof/weight-correction.png`.
+
+## Clip evaluation (step 10)
+
+`src/animation/clips.ts` defines named clips scoped to an artboard, scalar tracks, explicit baseline values, and `compileAnimation(artboard)`. Compile once to validate/copy authored data; call a returned evaluator's `evaluate(absoluteSeconds, loop = false)` to obtain independent immutable bone local pose matrices and artwork local transforms/opacity. No editor or playback clock is required.
+
+- Bone/artwork channels are absolute parent-local `x`, `y`, `rotation`, `scaleX`, and `scaleY`; artwork also supports local compositing `opacity`. Matrices use translation × rotation × scale. Supply explicit TRS defaults for every target; missing channels use these defaults, never the transient editor Pose. Arbitrary sheared imported matrices are not automatically decomposed or replaced by this API.
+- Rotation uses unwrapped radians with direct scalar interpolation: `0 → 4π` intentionally makes two turns, not a shortest-path rotation. Positive turns follow SVG's clockwise convention. Scale may be negative or zero; singular evaluated poses remain subject to downstream geometry validation.
+- Keys must be strictly increasing within a positive clip duration. Single keys hold throughout; outside a track's key range its first/last value holds. Each key controls its outgoing segment: linear by default, stepped (hold until the next exact key), or cubic Bézier. Cubic timing inverts the x curve; control coordinates are bounded to 0–1 (no overshoot).
+- Play-once clamps to `[0, duration]`, retaining the final pose. Looping wraps into `[0, duration)`, including negative pre-roll; an exact multiple returns time zero. No terminal key, hold, or seam blending is inserted. Author matching first/last values for a seamless loop; mismatches deliberately jump.
+- Compilation rejects missing targets, duplicate property tracks, duplicate clip IDs/names per artboard, nonfinite values, invalid opacity/easing, and unordered/out-of-range keys. Results and compiled snapshots do not mutate authored defaults, keys, rest bones, or earlier evaluations.
+
+Focused evaluator acceptance: `node --test tests/clips.test.ts` covers channel interpolation, existing FK consumption, intentional full turns, cubic/stepped easing, sparse keys, deterministic seeking, snapshot isolation, and loop/play-once endpoints.
+
+## Timeline authoring (step 11)
+
+Import artwork and rig/bind it in Setup, then choose **Animate**. Select a bone or artwork in its hierarchy or on the stage. Create a named clip and author keys at the playhead using the timeline or direct stage manipulation. **Auto-key** is an explicit opt-in; with it disabled, stage edits remain previews until **Set key** records them.
+
+- Multiple named clips belong to the current artboard. Create, rename, delete, and duration changes share artwork/rig undo history. Duration cannot truncate existing keys; move/delete those keys first.
+- The timeline positions keys against a time ruler with a playhead, zoom, and frame snapping. Select several keys with modifier-click; drag them together or move/duplicate them to the destination frame/time while preserving relative offsets. Collisions and out-of-range edits reject atomically. Delete keys, or **Apply key changes** to set the outgoing easing of every selected key; Apply changes key values only when you edited the Key value field, so easing-only edits never flatten a selection. Linear, stepped, and bounded cubic Bézier easing use the shared evaluator, with visual curve editing. Ctrl/Cmd+Z/Y undo and redo while focus is in the timeline.
+- Seconds remain canonical. Configurable FPS changes frame display/entry, not key seconds or clip duration. Rotation key values use unwrapped degrees at the UI boundary, so `0 → 720` authors two intentional turns; the evaluator stores radians. Scale values are scalar factors, opacity is 0–1, and positions are parent-local artwork/bone coordinates.
+- Scrub the ruler or enter a frame; **Play/Pause**, **Loop**, and positive **Speed** control a preview clock derived from absolute elapsed time. Play-once retains the final pose; loop playback wraps without an inserted hold. Paused scrubbing can inspect the terminal pose even with Loop enabled. Navigation and playback never create history entries.
+- Animate previews are separate from Setup/rest and the retained manual Pose. Without a clip, Animate shows rest-based defaults. Stage movement, rotation, scaling, and bone posing author animation values at the playhead rather than changing rest geometry or the manual Pose. Playback pauses for authoring, mode/document changes, focus loss, and hidden pages rather than racing an editing gesture.
+- Animation defaults come from authored local rest matrices, not the current Pose. A QR adapter retains affine shear as a residual while animating TRS. Bone deformation is evaluated first; artwork-local animation deltas are then applied to rigid/unbound artwork and weighted contours, including inherited artwork animation without double-inheriting independently attached bone motion. Authored paths, paints, bindings, and rest bones remain unchanged. As with the binding evaluator, authored transforms must be invertible; singular transforms/poses can report an evaluation error rather than a valid deformation preview.
+- Animation tracks cannot introduce new shear beyond the authored rest matrix's fixed QR residual. A world-space artwork rotation/scale under a nonuniform or sheared parent can require new shear; such gestures reject atomically with a local-channel editing hint instead of distorting the artwork. Edit its local animation channels or animate an appropriate parent instead.
+- Setup structural deletion removes dangling target tracks in the same undoable command. New imports add a fresh artboard with no clips while retaining existing boards. Download an editable project file for an independent backup. Production exports are not implemented.
+
+Focused acceptance: `node --test tests/timeline.test.ts tests/animation-preview.test.ts tests/editor-timeline.browser.test.ts`. The browser imports the weighted arm, draws/binds a chain, authors a straight-to-bent clip, edits/duplicates/deletes keys with undo/redo, and compares actual played/scrubbed geometry. The authored timeline screenshot is written to `.proof/timeline-elbow.png`. Event tracks, blending, and production export controls remain out of scope.
+
+### Keyframe editor and canvas keying
+
+Dragging a bone or artwork in Animate keys only the channels that changed (a rotation drag adds no X/Y/scale keys). With no clip yet, the first canvas drag creates one; **Auto-key** starts on. The timeline groups channels under each object's name: click the name to select it, the arrow to collapse, and drag the object row's diamonds to move every channel keyed at that time. Drag across empty lanes to box-select keys (Shift adds); Ctrl/Cmd + wheel zooms time around the pointer. **Graph editor** shows value curves for the selected keys' channels (or the chosen channel of the target), drawn with the same interpolator as playback; drag a point to change its time/value and drag cubic handles to reshape easing. Each drag is one undo.
+
+## Editable project files (step 12)
+
+**Save project** downloads `<project-name>.riglf.json` containing every artboard; **Open project** restores the whole project without reimporting original SVGs. Both work locally without an account or backend. Opening replaces the project, not merges it or creates an undo entry. A failed open reports the offending field and retains the current project/view. Local recovery below supplements these explicit files; it is not an independent backup.
+
+The current format is JSON with `format: "riglf-project"` and `version: 2`, separate from any future playback/export asset. Version 1 single-artboard files are strictly validated and migrated on opening; subsequent saves use version 2.
+
+| Field | Stored data |
+| --- | --- |
+| `name`, `activeArtboardId`, `nextArtboard` | Project name, active board reference, and monotonic board ID allocator |
+| `artboards[]` | Stable board ID/name, original filename/source as untrusted text, independent document, and paused editor context |
+| `artboards[].document.scene` | Normalized hierarchy, stable IDs, authored paths/affines, paints, clipping, visibility, and locks |
+| `artboards[].document.rig` | Stable-ID rest bones and separate retained manual Pose matrices |
+| `artboards[].document.bindings`, `weightedBindings` | Rigid offsets/inverse binds and fixed weighted samples, palettes, automatic-weight settings, corrected influences, and warnings |
+| `artboards[].document.clips`, `ids` | Authored clips/keys and node/bone/clip allocator counters/reservations |
+| `artboards[].editor` | Setup/Pose/Animate, selections, overlays, expanded groups, camera, selected clip/time, FPS, speed, and loop setting |
+
+Original XML and metadata are never mounted. Opening reconstructs only validated normalized data; it does not regenerate samples, normalize weights, rebind artwork, reset Pose, or evaluate clips into authored state. Playback always opens paused. Undo/redo history, active gestures/tools, selected timeline keys/mesh vertices, brush preferences, panel widths, cached meshes, and evaluated poses are not serialized; new edits begin a fresh history.
+
+`src/project/codec.ts` validates bounded untrusted JSON and returns immutable typed data. Invalid references/cycles, unsafe paints/resource strings, malformed normalized geometry, duplicate IDs, invalid influences/keys, and unsupported versions reject with actionable errors before replacing the workspace. Version dispatch explicitly supports validated version 1 migration and canonical version 2; missing or future versions reject rather than being guessed or silently repaired. Do not edit the version to force a file open.
+
+Validation budgets: 32 MiB UTF-8 / 16 Mi characters, 96 JSON nesting levels, one million values, four million cumulative string characters (original SVG sources total at most two million), and 65,536 characters per metadata field. Projects allow up to 256 artboards, with document budgets cumulative across boards: 10,000 scene nodes, 100,000 path commands, 256 bones and clips, 8,192 tracks, 100,000 keys, and 50,000 reserved IDs. Weighted bindings retain the existing 1,024-sample/64-ring limit, with 16,384 samples globally and bounded cumulative quadratic topology work. Board IDs are project-wide; artwork, bone, and clip IDs are scoped to their board. Out-of-budget projects reject explicitly rather than being truncated.
+
+The workspace keeps every project savable. An imported SVG that this format cannot store (for example, cumulative size/geometry budgets, oversized metadata, out-of-range coordinates, or singular transforms) is blocked with a `project-limit` report. Every committed edit is checked against the whole-project codec; an edit that would make any artboard unsavable is rolled back with an explanatory message and does not clear redo.
+
+Focused acceptance: `node --test tests/project.test.ts tests/project-document.test.ts tests/editor-project.browser.test.ts`. The browser authors a weighted arm with corrected weights, a rigid hand, retained Pose and clip keys, downloads/reopens it, compares geometry/IDs/editor context, and rejects broken references/cycles/versions/unsafe paints while preserving the previous document. `.proof/project-reopened.png` records the reopened surface. This file is editable project storage, not a standalone animation player or production export.
+
+## Local autosave and recovery (step 13)
+
+`src/project/autosave.ts` keeps one working-copy checkpoint in IndexedDB (`riglf-local-project`, database version 1, `checkpoints` store, `latest` key). The record contains the same validated editable project JSON and a checkpoint timestamp. No account, backend, network upload, or localStorage fallback is involved.
+
+- Completed artboard, artwork, rig, binding, weight, clip, undo, and redo edits queue immutable whole-project snapshots with a 300 ms debounce. Snapshots are captured at completion, not from a later timer that could see a drag/field/candidate preview. Serialized writes coalesce newer pending work; an older in-flight write cannot overtake the latest queued snapshot.
+- The footer reports **Autosave pending**, **Autosaving**, **Autosaved locally**, or **Autosave failed**. “Saved” means the IndexedDB transaction completed, not merely that a request was queued. An aborted/failed write leaves the previous completed checkpoint intact.
+- Startup loads and validates the checkpoint through the step-12 project codec before publishing it. Recovery restores authored data and its saved edit context, with fresh history and paused playback. Explicit import/open intent wins over a late startup read. Invalid or incompatible recovery data is reported, not mounted or silently repaired.
+- Pure selection/camera/mode/scrub/playback changes do not continually rewrite storage. Editor context is captured with the next completed authored edit. Uncommitted previews and running playback are never recovery state.
+- Storage denial, blocked upgrades, quota/transaction failures, or corrupt recovery data produce a persistent visible warning. Editing and **Save project** remain available. A later completed edit may attempt a new checkpoint; there is no automatic retry loop.
+- Visibility loss and page exit attempt to flush already-completed snapshots, but browser termination can cancel pending work. Reload/crash recovery guarantees only the **last completed autosave**, not a pending 300 ms debounce or an active gesture.
+
+Storage belongs to this browser profile and exact origin (including hostname and port). Clearing site data, private-session cleanup, eviction, or changing the dev-server origin can remove or hide recovery data. There is one shared working-copy slot per origin; multiple tabs are last-writer-wins, not separate project history. Keep downloaded project files for backups and multiple projects.
+
+Focused acceptance: `node --test tests/autosave.test.ts tests/editor-autosave.browser.test.ts`. Browser acceptance recovers a rigged/weighted keyed arm after reload, verifies an interrupted preview is not restored, aborts a real IndexedDB write and recovers the prior checkpoint, and denies IndexedDB access while still downloading a project. Screenshots: `.proof/autosave-recovered.png` and `.proof/autosave-failed.png`. No runtime/export work was added.
+
+## Separate deformation proof
+
+```sh
+npm run proof
+```
+
+Open `http://127.0.0.1:2136/proof/`. Adjust bend (0–100°), contour quality, and raster scale; compare the two views, play the shared evaluator, or download a frame and a looping animated SVG. The standalone animation uses SVG animation elements, not the JavaScript player. Stop the loopback-only server with Ctrl+C. Generated bundles and verification artifacts live in ignored `.proof/`.
+
+## Math prototype
+
+- `src/math/affine.ts`: SVG-style affine multiplication, inversion, transforms, and points.
+- `src/rig/skeleton.ts`: immutable rest skeleton, inverse bind matrices, and forward kinematics.
+- `src/rig/skinning.ts`: per-pose skinning palette and numerical linear blend skinning.
+- `fixtures/nested-hole.svg`: even-odd filled contour under translation, rotation, and nonuniform scale.
+- `fixtures/stroked-arm.svg`: continuous stroked centerline with shoulder `(0,0)`, elbow `(80,0)`, wrist `(150,0)` and separate reference bones.
+
+### Coordinate and pose contract
+
+Matrices use SVG `[a,b,c,d,e,f]` with column vectors. `multiply(parent, local)` applies local first. Transforms use radians, translation × rotation × scale, and SVG's y-down coordinates.
+
+Bones extend along local +x. Store bones parent-first; `parent` is an earlier array index or `null`. Invalid parents, cycles, duplicate IDs, nonpositive lengths, and singular rest matrices are rejected. `forwardKinematics` takes absolute local pose matrices, not deltas; omitting the pose evaluates rest. It never writes to the rest skeleton.
+
+`restWorld`, evaluated bone world matrices, and inverse bind matrices use **skeleton space**. The word “world” there means the accumulated bone hierarchy, not stage world.
+
+For artwork-local point `p`, the evaluated stage-world point is:
+
+```text
+sum(weight[i] * skeletonToWorld * poseWorld[i] * inverseBind[i] * artworkToSkeleton * p)
+```
+
+`artworkToSkeleton` is the bind-time mapping from artwork-local coordinates to skeleton space, including nested artwork transforms. `skeletonToWorld` places the rig on the stage. At rest the result equals `skeletonToWorld * artworkToSkeleton * p`, even if the two spaces differ. Build the palette once per artwork/pose, then reuse it for points.
+
+The numeric skinning kernel requires 1–4 nonnegative finite influences summing to one (tolerance `1e-8`). It rejects invalid references or weights rather than silently normalizing them. Step 08 supplies automatic assignment, deterministic pruning/normalization, and fallback; step 09 adds normalized manual assignment, numeric correction and painting before invoking the same kernel.
+
+## Shared geometry proof (step 02)
+
+`src/geometry/contours.ts` fixes contour samples and their bone influences in rest space. `src/proof/scene.ts` explicitly normalizes the two known fixtures and supplies authored test weights; it is **not** an SVG parser or automatic binder. Both source fixtures are loaded independently for the browser's rest-fidelity comparison.
+
+At each pose, the shared evaluator skins those same samples. `src/render/webgl.ts` triangulates the evaluated outer ring and holes with Earcut on every draw; it does not reuse potentially invalid rest-space diagonals. `src/geometry/svg.ts` serializes the same evaluated contours to `M/L/Z` paths with six decimal places and even-odd filling. The number/order of contour points never changes during an animation. Invalid self-crossings, touching rings, escaped/nested holes, and zero-length edges fail visibly instead of silently producing a different SVG.
+
+### Stroke, quality, and supported-feature decisions
+
+The straight 28-unit round-capped source stroke is **expanded to a capsule outline in rest space**, then deformed as a fill. Its width and end caps deform with the artwork; width is not held constant through a bend. Smooth weight transitions can still pinch under linear blend skinning. The straight source join has no corner; general curved strokes, miter/bevel joins, dashes, and non-scaling strokes have not been implemented or verified.
+
+| Quality | Maximum rest edge spacing | Segments per semicircular cap | Maximum rest cap chord error |
+| --- | --- | --- | --- |
+| Draft | 8 local units | 8 | <0.270 local units |
+| Fine | 2 local units | 32 | <0.017 local units |
+
+These are finite polygon approximations, not recovered Bézier curves. Increased spacing quality cannot repair bad weights or folding. Quality is selected **before** sampling; changing it creates a different topology and rebuilds the proof animation.
+
+Supported by this proof: opaque solid `#rrggbb` fills, simple outer contours with disjoint holes, affine nested transforms, and the specifically expanded straight stroke. Nonzero winding must be normalized into explicit outer/hole rings before this representation can consume it. Gradients and clipping are **not supported** in either proof renderer/export; neither are masks, filters, images, text, patterns, or external references. The editor's separate static clipping support does not extend this deformation/export boundary. No artwork is rasterized for output.
+
+The two-second proof samples an explicit straight → 90° bent → straight function at 60 samples/second (121 samples including the repeated endpoint). Every animated `d` has identical commands/coordinate counts and linear sample interpolation. This proves correspondence, not general clip baking, perfect curve preservation, or arbitrary animation support. Production export controls, clip endpoints, posters, adaptive sampling, and broad browser coverage remain later steps.
+
+### Acceptance checks and tolerances
+
+`tests/geometry.test.ts` verifies rest identity (`1e-9`), nonfolding contours/holes over all proof samples and a 100° pose, loop closure, and cap approximation error. `tests/svg.test.ts` covers path topology, malformed values, XML-safe IDs/solid paints, and self-contained serialization.
+
+The **Run fidelity checks** button measures independent browser SVG rasterization against WebGL for both qualities at 0°, 45°, 90°, and 100°, at 520×280 and 1560×840. It also compares rest contours against the original SVGs (excluding the separately labeled reference bones), and checks an in-between animated sample at 3×. Acceptance:
+
+- Alpha coverage error `sum(abs(alphaA-alphaB)) / sum(max(alphaA,alphaB)) ≤ 2.5%`, normalized to visible artwork rather than empty viewport area. Different edge antialiasing is expected.
+- Opaque interior RGB differences ≤2 per channel, with >1,000 common opaque pixels in each comparison.
+- Hole probe stays transparent in both renderers at each checked pose.
+- Half-sample geometric error <0.15 scene units against the exact evaluator.
+
+The browser test exercises real controls, records 22 comparisons and 32 transparent-hole probes, checks XML/topology, and verifies native SVG animation with page JavaScript disabled. It saves measured browser/renderer details to `.proof/fidelity.json` and screenshots to `.proof/proof.png` and `.proof/animation.png`. Chromium uses software WebGL for repeatability; this is not a GPU performance benchmark or a Chrome/Firefox/Safari release certification.
+
+## Safe SVG import (step 03)
+
+`src/import/svg.ts` exports synchronous `importSvg(sourceText)` for browser TypeScript code. It uses an inert XML `DOMParser` and reconstructs an allowlisted, typed scene; it never inserts source DOM into the page or fetches linked resources. The API does not require the editor or WebGL.
+
+```ts
+import { importSvg } from './src/import/svg.ts';
+
+const result = importSvg(sourceText);
+if (result.status === 'ready') {
+  console.log(result.scene.root); // Ordered, stable-ID groups and normalized paths.
+} else {
+  console.error(result.report); // Source location, reason, and suggested source fix.
+}
+```
+
+`originalSource` retains the exact input separately from the normalized scene in **both** outcomes. Treat it as untrusted text, never as preview markup. Any unsafe, unsupported, or invalid content returns `status: 'blocked'`, `scene: null`, and actionable diagnostics. No partial scene or implicit lossy conversion is offered; fix/convert the source and retry. Non-rendering metadata can produce informational diagnostics without blocking.
+
+### Imported scene contract
+
+- `src/scene/types.ts`: ordered group/path nodes with deterministic generated IDs, separate original `sourceId`/name, explicit local matrices, local compositing opacity, visibility, and effective inherited paint. Duplicate original IDs do not collide. Persist generated IDs with the scene; they are reproducible for identical imports, not a cross-document identity scheme.
+- `src/import/path.ts`: all SVG path commands normalize to absolute `M/L/C/Q/A/Z`; shorthand controls, arc flags, separate subpaths, closure, winding, and holes survive. Curves/arcs remain curves/arcs, not raster images or prematurely sampled polygons.
+- `src/import/shapes.ts`: paths, rectangles (including rounded corners), circles, ellipses, lines, polygons, and polylines normalize into that path representation. An omitted rectangle or ellipse radius uses the other (SVG 2 `auto`). Zero-area geometry follows SVG behavior; zero-length stroked segments remain representable.
+- `src/import/transforms.ts`: matrix, translation, scale, rotation/pivot, and skew lists; root viewBox mapping honors `none` or the nine alignments with `meet`/`slice`. Unitless/px and in/cm/mm/q/pt/pc lengths resolve at 96dpi. A single specified viewport dimension derives the other from the viewBox aspect ratio, as browsers do (checked against Chromium's intrinsic layout of the original source). With only a viewBox, browsers provide just an aspect ratio, so the editor uses the viewBox dimensions at scale 1; without a viewBox, SVG's 300×150 defaults fill any missing dimension.
+- Solid named/hex/rgb/rgba/hsl/hsla paints, `none`, inherited `currentColor`, fill rules, fill/stroke opacity, stroke width/caps/joins/miter/dashes/offset, and local group opacity are preserved. Supported inline declarations override presentation attributes and respect `!important`; group opacity is not flattened into child fills. Display hiding and inherited visibility (including child visibility overrides) are normalized.
+
+Groups' `visible` flag represents local display hiding; path flags additionally include inherited SVG visibility. Consumers must respect hidden ancestors. This permits `visibility="visible"` on a child of a visibility-hidden group while still hiding all descendants of `display="none"`.
+
+Static local clipping is supported by **import and the editor**, not by the deformation proof or future production exports. `scene.clipPaths` stores normalized definitions; each node's `clipPath` is a validated normalized ID, never a URL. References accept plain local `url(#id)` (including quoted forms). Definitions support direct paths/primitives, `userSpaceOnUse` (default) or `objectBoundingBox`, definition/shape transforms, inherited `clip-rule`, and hidden clip geometry. Clip shape fill/stroke/opacity do not define masking alpha. Nested/chained clipping, groups/text/use inside clips, missing/wrong-type/ambiguous targets, external URLs, and data URLs block import. The stage assigns instance-unique DOM IDs and keeps native clipped hit testing; inspector bounds describe the underlying geometry, not a geometric intersection.
+
+Static local linear gradients are supported by **import/editor display and rigid attachments**, not weighted deformation or production export. Definitions and stops are normalized into scene data; fill/stroke references resolve only validated local IDs and render with instance-unique DOM IDs. External/data URLs, gradient inheritance/references, and unsupported gradient features reject rather than fetching resources or substituting a solid color. The supplied Jelly and Prism characters retain their gradient appearance; Prism retains its static clipping too.
+
+
+Inkscape `label` and `groupmode` metadata are accepted only in `http://www.inkscape.org/namespaces/inkscape`, independent of the chosen XML prefix. Labels supply readable node names after explicit accessibility/title labels. They are never inserted as markup. `fixtures/tuning-fork-layered.svg` preserves the supplied layered character as a regression case for pupil/tongue clipping and layer metadata.
+
+### Explicit limitations and safety
+
+Radial gradients, masks, filters, images (including embedded data images), text/fonts, patterns, `<use>`, nested SVG viewports, source animation, stylesheets, unknown properties/elements, and foreign content **block import**. Scripts, event handlers, general resource/reference attributes, DTD/entity declarations, and processing instructions are rejected; only validated local clip and supported linear-gradient references resolve. CSS escapes/comments/at-rules, variables/system paints, and non-scaling strokes are not supported. There is no network resolution or automatic skeleton detection; automatic weighting is a separate explicit Setup command.
+
+Title/description become scene metadata; known Inkscape layer labels are normalized into names. Other non-rendering metadata and unused non-clipping definitions remain in `originalSource`, with reports where applicable; unsupported content inside them is still inspected. Other custom metadata namespaces/attributes are not advertised as supported.
+
+Import limits: 2,000,000 source characters, 10,000 elements, and 64 element levels. Individual path/list parsers also bound their inputs and command counts. Malformed XML, geometry, transforms, paints, and viewports never silently become default artwork.
+
+This importer preserves a broader **editable path/stroke model** than weighted deformation supports. Closed curved-fill sampling and straight-stroke outlining are integrated in step 08; general stroke outlining remains unsupported for weights. Importing or binding a feature is not a claim that production exports support it.
+
+### Focused verification
+
+```sh
+npm run test:import
+```
+
+The browser harness recreates a preview only from normalized fields and compares it with known safe source fixtures: primitives, both fill rules/holes, nested transforms, viewport alignment/scaling, strokes, styles, group opacity, and static clipping. Coverage-normalized alpha error must be ≤1%; at most 0.5% of common opaque pixels may differ by more than 3 RGB levels. The layered character is checked at half/full resolution; other fixtures use 1×/2×. Security cases check blocked reports, zero execution, and zero resource requests, including malformed, ambiguous, cyclic, and external clip references. The actual workspace also verifies character fidelity and clipped hit testing through real file import.
+
+See [docs.md](docs.md) for requirements and [roadmap.md](roadmap.md) for individually requested steps.
