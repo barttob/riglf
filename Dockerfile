@@ -1,0 +1,14 @@
+FROM node:24-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages packages
+RUN npm ci --ignore-scripts
+COPY src src
+RUN npx esbuild src/editor/main.ts --bundle --format=esm --target=es2023 --minify --outfile=.proof/editor.js
+
+FROM nginx:alpine
+WORKDIR /usr/share/nginx/html
+COPY --from=build /app/.proof .proof
+COPY editor editor
+COPY logo.svg .
+RUN echo '<meta http-equiv="refresh" content="0;url=/editor/">' > index.html
