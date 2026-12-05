@@ -107,6 +107,16 @@ test('aborted IndexedDB write retains the last completed autosave and explicit d
     await page.locator('#rename-node').fill('Unsaved version'); await page.locator('#rename-node').press('Enter');
     await page.locator('#autosave-status[data-state="error"]').waitFor();
     assert.match(await page.locator('#autosave-error').textContent() ?? '', /failed.*Save project/i);
+
+    await page.locator('#projects-button').click();
+    const confirmation = page.waitForEvent('dialog').then(async dialog => {
+      assert.match(dialog.message(), /Autosave failed.*discard unsaved changes/);
+      await dialog.dismiss();
+    });
+    await page.locator('#projects-new').click();
+    await confirmation;
+    await page.locator('#status').filter({ hasText: 'Current project kept open' }).waitFor();
+    assert.equal(await page.locator('#hierarchy').getByRole('treeitem', { name: 'Unsaved version', exact: true }).count(), 1);
     assert.equal(await page.locator('#save-project').isEnabled(), true);
     const downloaded = JSON.parse(await downloadText(page)) as ProjectFile;
     const board = downloaded.artboards.find(board => board.id === downloaded.activeArtboardId);

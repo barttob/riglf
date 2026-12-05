@@ -68,17 +68,31 @@ export class CanvasRenderer {
   render(board: RuntimeArtboard, frame: AnimationPreview, view: Affine, background: string | null): void {
     this.board = board; this.frame = frame;
     const ctx = this.ctx;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    if (background !== null) { ctx.fillStyle = background; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height); }
-    this.node(ctx, board.scene.root, view, 1, 0);
-    this.board = null; this.frame = null;
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      if (background !== null) { ctx.fillStyle = background; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height); }
+      ctx.save();
+      setTransform(ctx, view);
+      ctx.beginPath();
+      ctx.rect(0, 0, board.scene.width, board.scene.height);
+      ctx.clip();
+      this.node(ctx, board.scene.root, view, 1, 0);
+      ctx.restore();
+    } catch (error) {
+      // Reset partial paint and any unbalanced canvas state before a retry.
+      this.canvas.width = this.canvas.width;
+      this.dispose();
+      throw error;
+    } finally {
+      this.board = null; this.frame = null;
+    }
   }
 
   /** Releases scratch backing stores; the target canvas is left to its owner. */
   dispose(): void {
-    for (const layer of [...this.layers, this.scratch]) { layer.width = 0; layer.height = 0; }
+    this.layers.concat(this.scratch).forEach(layer => { layer.width = 0; layer.height = 0; });
     this.layers.length = 0;
   }
 
@@ -107,15 +121,25 @@ export class CanvasRenderer {
     if (opacity <= 0) return;
     const world = multiply(parent, transform);
     const weighted = node.kind === 'path' ? this.frame!.weightedLocal.get(node.id) : undefined;
-    const isolated = opacity < 1 && !weighted && (node.kind === 'group' || (node.paint.fill !== null && node.paint.stroke !== null));
+    const clip = node.clipPath === null ? undefined : index(this.board!).clipPaths.get(node.clipPath);
+    const shapes = clip?.display ? clip.shapes.filter(shape => shape.visible) : [];
+    const clipFrame = clip?.display ? this.clipFrame(node, world, clip) : null;
+    if (clip?.display && (!clipFrame || !shapes.length)) return;
+    const isolated = shapes.length > 1 || (opacity < 1 &&
+      (node.kind === 'group' || weighted !== undefined || (node.paint.fill !== null && node.paint.stroke !== null)));
     ctx.save();
-    if (node.clipPath !== null && !this.clip(ctx, node, world, index(this.board!).clipPaths.get(node.clipPath)!)) { ctx.restore(); return; }
+    if (clipFrame && shapes.length === 1) {
+      const shape = shapes[0]!;
+      setTransform(ctx, multiply(clipFrame, shape.transform));
+      ctx.clip(commandsPath(shape), shape.clipRule);
+    }
     const target = isolated ? this.layer(depth) : ctx;
     const inner = isolated ? 1 : alpha * opacity;
     if (node.kind === 'group') for (const child of node.children) this.node(target, child, world, inner, depth + 1);
     else if (weighted) this.weighted(target, node, world, inner, weighted.parts);
     else this.path(target, node, world, inner);
     if (isolated) {
+      if (clipFrame && shapes.length > 1) this.maskClip(target, clipFrame, shapes);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = alpha * opacity;
       ctx.drawImage(target.canvas, 0, 0);
@@ -145,23 +169,30 @@ export class CanvasRenderer {
     return union(points);
   }
 
-  /** Returns false when the clip excludes everything (empty clip or degenerate bbox). */
-  private clip(ctx: Context, node: RuntimeNode, world: Affine, definition: RuntimeClipPath): boolean {
+  private clipFrame(node: RuntimeNode, world: Affine, definition: RuntimeClipPath): Affine | null {
     let base = world;
     if (definition.units === 'objectBoundingBox') {
       const b = this.bounds(node);
-      if (!b || b.width <= 0 || b.height <= 0) return false;
+      if (!b || b.width <= 0 || b.height <= 0) return null;
       base = multiply(world, [b.width, 0, 0, b.height, b.x, b.y]);
     }
-    base = multiply(base, definition.transform);
-    const shapes = definition.shapes.filter(shape => shape.visible);
-    if (!shapes.length) return false;
-    const path = new Path2D();
-    for (const shape of shapes) path.addPath(commandsPath(shape), matrix(multiply(base, shape.transform)));
+    return multiply(base, definition.transform);
+  }
+
+  /** Fill each shape into the same mask so subpaths obey their own rule and shapes union. */
+  private maskClip(ctx: Context, frame: Affine, shapes: RuntimeClipPath['shapes']): void {
+    const mask = this.scratchContext();
+    mask.fillStyle = '#000';
+    for (const shape of shapes) {
+      setTransform(mask, multiply(frame, shape.transform));
+      mask.fill(commandsPath(shape), shape.clipRule);
+    }
+    ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    // Canvas clips one combined path with one rule; mixed rules union with nonzero.
-    ctx.clip(path, shapes.every(shape => shape.clipRule === 'evenodd') ? 'evenodd' : 'nonzero');
-    return true;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(mask.canvas, 0, 0);
+    ctx.restore();
   }
 
   private path(ctx: Context, node: RuntimePath, world: Affine, alpha: number): void {

@@ -120,6 +120,7 @@ function sceneImage(scene: SvgScene, background: string): string {
   for (const definition of scene.clipPaths) {
     const clip = svgElement(document, 'clipPath');
     clip.setAttribute('id', definition.id); clip.setAttribute('clipPathUnits', definition.units);
+    if (!definition.display) clip.setAttribute('display', 'none');
     transform(clip, definition.transform, definition.id);
     for (const shape of definition.shapes) {
       const path = svgElement(document, 'path');

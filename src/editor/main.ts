@@ -738,7 +738,7 @@ for (const [id,label,command] of [
   else runCommand(label,command);
 },{signal});
 window.addEventListener('keydown',event => {
-  if (event.defaultPrevented || reportDialog.open || projectErrorDialog.open) return;
+  if (event.defaultPrevented || fileBusy || reportDialog.open || projectErrorDialog.open) return;
   const target = event.target as Element;
   if (target.closest('input,textarea,select,[contenteditable="true"]')) return;
   const key = event.key.toLowerCase(),modifier = event.ctrlKey || event.metaKey;
@@ -796,7 +796,10 @@ document.addEventListener('pointerup',() => queueMicrotask(scheduleCompletedAuto
 document.addEventListener('click',() => queueMicrotask(scheduleCompletedAutosave),{signal});
 
 function setFileBusy(busy: boolean): void {
+  if (busy) scheduleCompletedAutosave();
   fileBusy = busy;
+  element('workspace').inert = busy;
+  importButton.closest('header')!.inert = busy;
   importButton.disabled = busy; openProjectButton.disabled = busy;
   saveProjectButton.disabled = busy || !model;
   guideButton.disabled = busy || !model || model.mode !== 'setup' || model.hasActiveGesture;
@@ -982,6 +985,18 @@ function projectError(error: unknown): void {
   if (!projectErrorDialog.open) projectErrorDialog.showModal();
 }
 
+async function canSwitchProject(): Promise<boolean> {
+  try { await localAutosave.flush(); }
+  catch {
+    if (!window.confirm('Autosave failed. Switch projects and discard unsaved changes? Cancel to keep this project open and download it with Save.')) {
+      projectsDialog.close();
+      status.textContent = 'Current project kept open. Use Save to download your changes.';
+      return false;
+    }
+  }
+  return true;
+}
+
 element('close-project-error').addEventListener('click',() => projectErrorDialog.close(),{signal});
 openProjectButton.addEventListener('click',() => {
   stage.cancelInteractions(); timeline.cancelInteractions();
@@ -1008,8 +1023,7 @@ projectInput.addEventListener('change',async () => {
   try {
     if (file.size > MAX_PROJECT_BYTES) throw new Error(`Project exceeds the ${MAX_PROJECT_BYTES/1024/1024} MiB file limit.`);
     const project = decodeProject(await file.text()),next = prepareWorkspace(project);
-    // Write the previous project's pending edit under its own id before switching.
-    await localAutosave.flush().catch(() => undefined);
+    if (!await canSwitchProject()) return;
     projectId = crypto.randomUUID();
     publishWorkspace(next); projectsDialog.close();
     lastReport = []; reportButton.hidden = true;
@@ -1094,11 +1108,11 @@ async function openRecent(id: string): Promise<void> {
   recoveryObsolete = true;
   setFileBusy(true); status.textContent = 'Opening recent project…';
   try {
-    await localAutosave.flush().catch(() => undefined);
     const record = await localAutosave.loadRecent(id);
     if (!record) throw new Error('This recent project is no longer stored in this browser.');
     // Stored projects are untrusted input: validate through the codec before publishing.
     const project = decodeProject(record.source),next = prepareWorkspace(project);
+    if (!await canSwitchProject()) return;
     projectId = id;
     publishWorkspace(next); projectsDialog.close();
     lastReport = []; reportButton.hidden = true;
@@ -1112,11 +1126,11 @@ async function newProject(): Promise<void> {
   recoveryObsolete = true;
   setFileBusy(true);
   try {
-    await localAutosave.flush().catch(() => undefined);
     const result = importSvg('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"></svg>');
     if (result.status !== 'ready') throw new Error('Could not create an empty artboard.');
     const next = new ArtworkWorkspace();
     next.add(new ArtworkDocument(result.scene),'Artboard 1',{filename:'untitled.svg',originalSource:result.originalSource});
+    if (!await canSwitchProject()) return;
     projectId = crypto.randomUUID();
     publishWorkspace(next); stage.fit(); workspace.setEditor(workspace.active!,captureEditor());
     projectsDialog.close();

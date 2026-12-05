@@ -81,6 +81,13 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     assert.notDeepEqual(animateRest, manualPose, 'Animate without a clip shows rest-based defaults, not the manual Pose');
     await field(page, 'timeline-clip-name', 'Elbow'); await page.locator('#timeline-create').click();
     assert.deepEqual(await artwork(page), animateRest, 'Creating the first clip causes no jump');
+    await page.locator(`#skeleton-tree [data-bone-id="${boneIds[0]}"] > .tree-row`).click();
+    await page.locator('#timeline-property').selectOption('scaleX');
+    await field(page, 'timeline-key-value', '0');
+    await page.locator('#timeline-insert-key').click();
+    await page.locator('#status').filter({ hasText: 'scaleX at 0s must have a nonzero scale' }).waitFor();
+    assert.deepEqual(await artwork(page), animateRest);
+    await page.locator(`#skeleton-tree [data-bone-id="${child}"] > .tree-row`).click();
     await field(page, 'timeline-fps', '30'); await page.locator('#timeline-property').selectOption('rotation');
     await field(page, 'timeline-key-value', '0'); await page.locator('#timeline-insert-key').click();
     await field(page, 'timeline-frame', '60'); await field(page, 'timeline-key-value', '60');
@@ -91,6 +98,7 @@ test('download and reopen the authored weighted arm without pose, key, weight, v
     const path = join(directory, 'arm.riglf.json');
     const saved = await download(page, path);
     assert.equal(saved.format, 'riglf-project'); assert.equal(saved.version, 2);
+    assert.deepEqual(active(saved).document.clips[0]!.tracks.map(track => track.property), ['rotation']);
     assert.equal(active(saved).source.originalSource, await readFile(fixture, 'utf8'));
     assert.equal(active(saved).document.weightedBindings.length, 1); assert.equal(active(saved).document.bindings.length, 1);
     const binding = active(saved).document.weightedBindings[0]!, palette = binding.boneIds.indexOf(child);

@@ -131,3 +131,21 @@ test('crossfade blending interpolates sampled values linearly, keeps unwrapped t
   assert.throws(() => blendClipValues({ ...from, bones: {} }, to, 0.5), /different targets: root/);
   assert.deepEqual({ ...a!.evaluate(0.5).bonePose }, Object.fromEntries(Object.entries(from.bones).map(([id, v]) => [id, transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY)])));
 });
+
+test('scale tracks reject zero and continuous sign changes while allowing stepped reflections', () => {
+  const bone = { target: 'bone', id: 'root', property: 'scaleX' } as const;
+  assert.throws(() => compile([{ ...bone, keys: [{ time: 0, value: 0 }] }]), /bone root scaleX at 0s.*nonzero/);
+  const artwork = { target: 'artwork', id: 'shape', property: 'scaleY' } as const;
+  assert.throws(() => compile([{ ...artwork, keys: [{ time: 0, value: -0 }] }]), /artwork shape scaleY at 0s.*nonzero/);
+  for (const easing of ['linear', { kind: 'cubic', x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 }] as const) {
+    assert.throws(() => compile([{ ...bone, keys: [{ time: 0, value: 1, easing }, { time: 1, value: -1 }] }]), /crosses zero.*stepped/i);
+  }
+  const reflected = compile([{ ...artwork, keys: [{ time: 0, value: 1, easing: 'stepped' }, { time: 1, value: -1 }, { time: 2, value: -2 }] }]);
+  assert.equal(reflected.sample(0.99).artwork.shape!.scaleY, 1);
+  assert.equal(reflected.sample(1).artwork.shape!.scaleY, -1);
+  assert.equal(reflected.sample(1.5).artwork.shape!.scaleY, -1.5);
+  const from = reflected.sample(0);
+  const to = reflected.sample(2);
+  near(blendClipValues(from, to, 0.25).artwork.shape!.scaleY, 1.25);
+  near(blendClipValues(from, to, 0.5).artwork.shape!.scaleY, -1.5);
+});

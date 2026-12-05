@@ -42,7 +42,11 @@ export function RiglfPlayer(props: RiglfPlayerProps): ReactElement {
   }, [src, source, asset, artboard]);
 
   const { clip, loop, speed, fit } = props;
-  useEffect(() => { if (player && clip !== undefined && player.clip !== clip) player.play(clip); }, [player, clip]);
+  useEffect(() => {
+    if (!player || clip === undefined) return;
+    try { player.setClip(clip); }
+    catch (error) { callbacks.current.onError?.(error instanceof Error ? error : new Error(String(error))); }
+  }, [player, clip]);
   useEffect(() => { if (player && loop !== undefined && player.loop !== loop) player.setLoop(loop); }, [player, loop]);
   useEffect(() => { if (player && speed !== undefined) player.setSpeed(speed); }, [player, speed]);
   useEffect(() => { if (player && fit !== undefined) player.setFit(fit as Fit); }, [player, fit]);

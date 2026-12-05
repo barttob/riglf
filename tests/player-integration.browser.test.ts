@@ -43,10 +43,20 @@ test('plain HTML and React examples exercise crossfade, override precedence, eve
     assert.match(String(await run(page, "try { p.setBoneRotation('nope', 1); } catch (e) { return e.message; }")), /Unknown bone nope; available: upper, forearm/);
 
     // Crossfade starts exactly at the previous pose (no pop), then completes into the new clip.
-    await run(page, "p.crossFade('Raise', { duration: 0.6 }); p.pause();");
+    await run(page, "p.crossFade('Raise', { duration: 30 }); p.pause();");
     assert.equal(await run(page, 'return p.crossFading;'), true);
     assert.equal((await pixel(page, 200, 110))[3], 0, 'weight 0 still shows Bend at 1 s');
     await run(page, 'p.play();');
+    await page.waitForFunction(() => {
+      const { player } = (window as unknown as { example: { player: { time: number; crossFading: boolean } } }).example;
+      return player.crossFading && player.time > 0;
+    });
+    assert.equal(await run(page, `
+      p.pause();
+      const canvas = document.querySelector('canvas'), before = canvas.toDataURL();
+      p.crossFade('Raise', { duration: 0.6 });
+      return canvas.toDataURL() === before;
+    `), true, 'an interrupted fade starts at the displayed blend');
     await waitLog(page, /^crossFadeEnd clip-2/);
     assert.equal(await run(page, 'return p.crossFading;'), false);
     // Raise lifts the whole arm about the shoulder; the override still applies on top of the blend.
@@ -113,6 +123,18 @@ test('plain HTML and React examples exercise crossfade, override precedence, eve
     assert.equal(await live('return p.playing;'), false);
     await react.screenshot({ path: '.proof/player-react.png' });
     assert.equal(errors.join('\n'), '');
+
+    const reducedReact = await browser.newPage({ reducedMotion: 'reduce' });
+    await reducedReact.goto(origin + '/examples/react/');
+    await reducedReact.waitForFunction(() => Boolean((window as unknown as { reactExample?: { player: unknown } }).reactExample?.player));
+    const reactState = () => reducedReact.evaluate(`(() => {
+      const p = reactExample.player;
+      return { clip: p.clip, playing: p.playing, time: p.time };
+    })()`);
+    assert.deepEqual(await reactState(), { clip: 'clip-1', playing: false, time: 0 });
+    await reducedReact.locator('#clip').click();
+    await reducedReact.waitForFunction('reactExample.player.clip === "clip-2"');
+    assert.deepEqual(await reactState(), { clip: 'clip-2', playing: false, time: 0 });
   } finally {
     await browser?.close();
     await server.close();

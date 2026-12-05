@@ -177,7 +177,7 @@ Use seconds as the canonical time unit. Display frames using a configurable auth
 
 ## 9. Architecture and data boundaries
 
-Use TypeScript. React is a reasonable editor UI default; the engine and player must remain framework-independent. Use SVG where it helps with authoring overlays and a WebGL renderer for weighted artwork playback if the feasibility prototype supports it.
+Use TypeScript and keep the engine and player framework-independent. The editor uses SVG for artwork and authoring overlays. The feasibility prototype uses WebGL to compare the shared contours with standalone SVG frames. The standalone runtime player uses Canvas 2D to draw the shared evaluated geometry.
 
 Separate modules for:
 

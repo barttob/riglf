@@ -154,13 +154,19 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
       if (used.has(identity)) throw new Error('Duplicate animation property track');
       used.add(identity);
       if (!track.keys.length) throw new Error('Animation tracks need at least one key');
-      let previous = -1;
-      const keys = track.keys.map(key => {
+      const scale = track.property === 'scaleX' || track.property === 'scaleY';
+      const keys = track.keys.map((key, index) => {
         finite(key.time); validValue(track.property, key.value);
-        if (key.time < 0 || key.time > duration || key.time <= previous) {
+        const previous = track.keys[index - 1];
+        if (key.time < 0 || key.time > duration || (previous && key.time <= previous.time)) {
           throw new Error('Key times must increase strictly within the clip duration');
         }
-        previous = key.time;
+        if (scale && key.value === 0) {
+          throw new Error(`${track.target} ${track.id} ${track.property} at ${key.time}s must have a nonzero scale`);
+        }
+        if (scale && previous && previous.easing !== 'stepped' && Math.sign(previous.value) !== Math.sign(key.value)) {
+          throw new Error(`${track.target} ${track.id} ${track.property} crosses zero between ${previous.time}s and ${key.time}s. Use stepped easing for a scale sign change.`);
+        }
         return Object.freeze({ time: key.time, value: key.value, easing: copyEasing(key.easing) });
       });
       return { ...track, keys };
@@ -198,14 +204,15 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
   }));
 }
 
-/** Linear blend of absolute values (rotation in unwrapped radians, so blends follow
- * authored turns rather than shortest paths). `weight` 0 = `from`, 1 = `to`; time is `to`'s. */
+/** Blend absolute values. Rotation follows authored turns and reflections switch at the midpoint.
+ * `weight` 0 = `from`, 1 = `to`; time is `to`'s. */
 export function blendClipValues(from: ClipValues, to: ClipValues, weight: number): ClipValues {
   finite(weight);
   const w = Math.max(0, Math.min(1, weight));
   const lerp = (a: number, b: number): number => a * (1 - w) + b * w;
+  const scale = (a: number, b: number): number => lerp(Math.abs(a), Math.abs(b)) * Math.sign(w < 0.5 ? a : b);
   const trs = (a: TransformValues, b: TransformValues): TransformValues => ({ x: lerp(a.x, b.x), y: lerp(a.y, b.y),
-    rotation: lerp(a.rotation, b.rotation), scaleX: lerp(a.scaleX, b.scaleX), scaleY: lerp(a.scaleY, b.scaleY) });
+    rotation: lerp(a.rotation, b.rotation), scaleX: scale(a.scaleX, b.scaleX), scaleY: scale(a.scaleY, b.scaleY) });
   const source = <T>(values: Readonly<Record<string, T>>, id: string): T => {
     const value = values[id];
     if (!value) throw new Error(`Cannot blend clips with different targets: ${id}`);

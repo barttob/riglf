@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
 import { encodeProject } from '../src/project/codec.ts';
+import { parsePath } from '../src/import/path.ts';
+import { IDENTITY } from '../src/math/affine.ts';
+import { createWeightedBinding } from '../src/rig/weighted.ts';
+import { compileRuntimeAsset, encodeRuntimeAsset } from '../src/runtime/asset.ts';
+import type { PathNode, SceneClipPath } from '../src/scene/types.ts';
 import { armProject } from '../scripts/arm-asset.ts';
 import { startPlayerServer } from '../scripts/player.ts';
 
@@ -16,6 +21,29 @@ async function pixel(page: Page, x: number, y: number): Promise<Pixel> {
   }, { x, y });
 }
 const call = (page: Page, script: string): Promise<unknown> => page.evaluate(`(() => { const p = riglfPlayer(); ${script} })()`);
+
+function compositingAsset(): string {
+  const project = armProject(), board = project.artboards[0]!, doc = board.document;
+  const [marker, arm] = doc.scene.root.children as readonly PathNode[];
+  const weighted = { ...arm!, opacity: 0.5, paint: { ...arm!.paint, fill: '#f00', stroke: '#00f', strokeWidth: 8 } };
+  const shape = (path: string, clipRule: 'evenodd' | 'nonzero' = 'evenodd') =>
+    ({ commands: parsePath(path), transform: IDENTITY, clipRule, visible: true });
+  const union: SceneClipPath = { id: 'clip-0', sourceId: 'union', display: true, units: 'userSpaceOnUse', transform: IDENTITY, shapes: [
+    shape('M10 10H90V80H10Z M20 20H40V60H20Z'),
+    shape('M50 10H130V80H50Z'),
+    shape('M120 10V80H150V10Z', 'nonzero'),
+  ] };
+  const scene = { ...doc.scene, clipPaths: [union, { ...union, id: 'clip-1', sourceId: 'hidden', display: false }], root: {
+    ...doc.scene.root, children: [
+      { ...marker!, opacity: 1, clipPath: union.id, commands: parsePath('M0 0H180V85H0Z') },
+      weighted,
+      { ...marker!, id: 'node-2', opacity: 1, clipPath: 'clip-1', commands: parsePath('M-90 140H110V200H-90Z') },
+    ],
+  } };
+  return encodeRuntimeAsset(compileRuntimeAsset({ ...project, artboards: [{ ...board, document: {
+    ...doc, scene, clips: [], bindings: [], weightedBindings: [createWeightedBinding(weighted, IDENTITY, doc.rig, 4)],
+  } }] }));
+}
 
 test('standalone player plays, seeks, resizes, handles errors and cleans up', { timeout: 60000 }, async () => {
   const server = await startPlayerServer();
@@ -95,6 +123,48 @@ test('standalone player plays, seeks, resizes, handles errors and cleans up', { 
     await page.locator('#status[data-error]').filter({ hasText: 'Invalid animation asset: $.format' }).waitFor();
     assert.equal(await call(page, 'return p;'), null);
     assert.deepEqual(errors, []);
+
+    const renderPage = await browser.newPage();
+    const renderErrors: string[] = [];
+    renderPage.on('pageerror', error => renderErrors.push(error.message));
+    await renderPage.goto(new URL('/README.md', server.url).href);
+    const rendering = await renderPage.evaluate(async source => {
+      const path = '/packages/player/dist/index.js';
+      const { AnimationPlayer } = await import(path) as typeof import('../src/player/index.ts');
+      const canvas = document.createElement('canvas');
+      canvas.style.cssText = 'display:block;width:480px;height:240px';
+      document.body.prepend(canvas);
+      const ctx = canvas.getContext('2d')!;
+      const originalFill = ctx.fill;
+      ctx.fill = () => { throw new Error('test paint failure'); };
+      let rejected = '';
+      try {
+        await AnimationPlayer.load({ canvas, source, autoplay: false, background: '#fff' });
+      } catch (error) { rejected = (error as Error).message; }
+      ctx.fill = originalFill;
+      const read = (x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data];
+      const failedAlpha = read(2, 2)[3];
+
+      const player = await AnimationPlayer.load({ canvas, source, autoplay: false });
+      const result = {
+        rejected, failedAlpha,
+        hole: read(110, 40)[3],
+        union: [read(140, 40)[3], read(205, 40)[3]],
+        weighted: read(180, 97),
+        insideArtboard: read(85, 150)[3],
+        letterbox: read(40, 150)[3],
+      };
+      player.destroy();
+      return result;
+    }, compositingAsset());
+    assert.match(rendering.rejected, /Could not draw the initial animation frame.*test paint failure/);
+    assert.equal(rendering.failedAlpha, 0, 'failed load clears even a partially painted background');
+    assert.equal(rendering.hole, 0, 'each clip shape uses its own fill rule');
+    assert.deepEqual(rendering.union, [255, 255], 'overlaps remain visible with either winding');
+    assert.deepEqual(rendering.weighted, [0, 0, 255, 128], 'weighted fill and stroke composite before node opacity');
+    assert.equal(rendering.insideArtboard, 255, 'hidden clip definition leaves artwork visible');
+    assert.equal(rendering.letterbox, 0, 'artwork outside the artboard stays out of the letterbox');
+    assert.deepEqual(renderErrors, []);
   } finally {
     await browser?.close();
     await server.close();

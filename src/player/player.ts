@@ -58,7 +58,11 @@ export interface PlayerEventMap {
   error: PlayerEvent<'error'> & { readonly error: Error };
 }
 type Handler<K extends keyof PlayerEventMap> = (event: PlayerEventMap[K]) => void;
-interface Fade { readonly clipId: string | null; seconds: number; readonly loop: boolean; elapsed: number; readonly duration: number }
+interface Fade {
+  readonly from: ClipValues | { readonly clipId: string | null; seconds: number; readonly loop: boolean };
+  elapsed: number;
+  readonly duration: number;
+}
 
 function positive(value: number, label: string): number {
   if (!Number.isFinite(value) || value <= 0) throw new Error(`${label} must be a positive finite number`);
@@ -126,7 +130,12 @@ export class AnimationPlayer {
     const asset = await readAsset(options);
     options.signal?.throwIfAborted();
     const player = new AnimationPlayer(asset, options);
-    if ((options.autoplay ?? true) && !player.prefersReducedMotion) player.play();
+    try { player.layout(true); }
+    catch (error) {
+      player.destroy();
+      throw new Error(`Could not draw the initial animation frame: ${asError(error).message}`, { cause: error });
+    }
+    if ((options.autoplay ?? true) && !player.prefersReducedMotion) player.start();
     return player;
   }
 
@@ -158,7 +167,6 @@ export class AnimationPlayer {
       ? matchMedia('(prefers-reduced-motion: reduce)') : null;
     this.motionQuery?.addEventListener('change', this.onMotion);
     if (this.fixedRatio === undefined) this.watchRatio();
-    this.layout();
   }
 
   get clips(): readonly { readonly id: string; readonly name: string; readonly duration: number }[] {
@@ -191,10 +199,18 @@ export class AnimationPlayer {
     return () => { set.delete(entry); };
   }
 
-  /** Plays the current clip, or switches to `clip` (ID or name) from time 0. Cancels a crossfade. */
+  /** Select a clip by ID or name, keeping the current play/pause state. */
+  setClip(clip: string): void {
+    this.alive();
+    const id = this.findClip(clip);
+    if (id === this.clipId) return;
+    this.resetClip(id);
+    this.draw();
+  }
+  /** Plays the current clip, or switches to `clip` (ID or name) from time 0. Cancels a crossfade when switching. */
   play(clip?: string, options: { readonly loop?: boolean } = {}): void {
     this.alive();
-    if (clip !== undefined) { this.clipId = this.findClip(clip); this.seconds = 0; this.fade = null; }
+    if (clip !== undefined) this.resetClip(this.findClip(clip));
     if (options.loop !== undefined) this.looping = options.loop;
     if (this.clipId !== null && !this.looping && this.seconds >= this.duration && !this.fade) this.seconds = 0;
     this.start();
@@ -204,7 +220,8 @@ export class AnimationPlayer {
   crossFade(clip: string, options: { readonly duration?: number; readonly loop?: boolean } = {}): void {
     this.alive();
     const target = this.findClip(clip), duration = positive(options.duration ?? DEFAULT_CROSSFADE_SECONDS, 'Crossfade duration');
-    this.fade = { clipId: this.clipId, seconds: this.seconds, loop: this.looping, elapsed: 0, duration };
+    const from = this.fade ? this.blendedValues() : { clipId: this.clipId, seconds: this.seconds, loop: this.looping };
+    this.fade = { from, elapsed: 0, duration };
     this.clipId = target;
     this.seconds = 0;
     if (options.loop !== undefined) this.looping = options.loop;
@@ -301,7 +318,7 @@ export class AnimationPlayer {
     const events: Exclude<keyof PlayerEventMap, 'error'>[] = [];
     const fade = this.fade;
     if (fade) {
-      fade.seconds = this.normalize(fade.seconds + step, fade.clipId, fade.loop);
+      if ('clipId' in fade.from) fade.from.seconds = this.normalize(fade.from.seconds + step, fade.from.clipId, fade.from.loop);
       fade.elapsed += step;
       if (fade.elapsed >= fade.duration) { this.fade = null; events.push('crossFadeEnd'); }
     }
@@ -344,6 +361,11 @@ export class AnimationPlayer {
     if (!found) throw new Error(`Unknown clip ${clip}; available: ${this.artboard.clips.map(c => c.name).join(', ') || 'none'}`);
     return found.id;
   }
+  private resetClip(id: string): void {
+    this.clipId = id;
+    this.seconds = 0;
+    this.fade = null;
+  }
   private findBone(bone: string): string {
     const bones = this.artboard.rig.bones;
     const found = bones.find(b => b.id === bone) ?? bones.find(b => b.name === bone);
@@ -370,13 +392,13 @@ export class AnimationPlayer {
     this.ratioQuery = typeof matchMedia === 'undefined' ? null : matchMedia(`(resolution: ${globalThis.devicePixelRatio || 1}dppx)`);
     this.ratioQuery?.addEventListener('change', this.onRatio);
   }
-  private layout(): void {
+  private layout(initial = false): void {
     if (this.destroyed) return;
     const rect = this.canvas.getBoundingClientRect(), ratio = this.pixelRatio;
     const width = Math.max(0, Math.round(rect.width * ratio)), height = Math.max(0, Math.round(rect.height * ratio));
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
-    this.draw();
+    this.draw(initial);
   }
   private view(): Affine {
     const { width, height } = this.artboard.scene, w = this.canvas.width, h = this.canvas.height;
@@ -389,24 +411,30 @@ export class AnimationPlayer {
     }
     return [sx, 0, 0, sy, (w - width * sx) / 2, (h - height * sy) / 2];
   }
+  private blendedValues(): ClipValues {
+    const board = this.artboard.id;
+    const values = sampleRuntimeClip(this.asset, board, this.clipId, this.seconds, this.looping);
+    if (!this.fade) return values;
+    const { from, elapsed, duration } = this.fade;
+    const outgoing = 'clipId' in from ? sampleRuntimeClip(this.asset, board, from.clipId, from.seconds, from.loop) : from;
+    return blendClipValues(outgoing, values, elapsed / duration);
+  }
   /** Rest defaults → clip → crossfade blend → bone overrides, then the shared deformation evaluator. */
   private values(): ClipValues {
-    const board = this.artboard.id;
-    let values = sampleRuntimeClip(this.asset, board, this.clipId, this.seconds, this.looping);
-    if (this.fade) {
-      const from = sampleRuntimeClip(this.asset, board, this.fade.clipId, this.fade.seconds, this.fade.loop);
-      values = blendClipValues(from, values, this.fade.elapsed / this.fade.duration);
-    }
+    const values = this.blendedValues();
     if (!this.overrides.size) return values;
     const bones: Record<string, TransformValues> = Object.create(null);
     for (const [id, value] of Object.entries(values.bones)) bones[id] = { ...value, ...this.overrides.get(id) };
     return { ...values, bones };
   }
-  private draw(): void {
-    if (this.destroyed || this.canvas.width === 0 || this.canvas.height === 0) return;
+  private draw(initial = false): void {
+    const visibleSize = this.canvas.width > 0 && this.canvas.height > 0;
+    if (this.destroyed || (!initial && !visibleSize)) return;
     try {
-      this.renderer.render(this.artboard, evaluateRuntimeValues(this.asset, this.artboard.id, this.values()), this.view(), this.background);
+      const frame = evaluateRuntimeValues(this.asset, this.artboard.id, this.values());
+      if (visibleSize) this.renderer.render(this.artboard, frame, this.view(), this.background);
     } catch (error) {
+      if (initial) throw error;
       this.wantPlay = false;
       this.schedule();
       this.emit('error', asError(error));
