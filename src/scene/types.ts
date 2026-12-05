@@ -59,7 +59,7 @@ export interface GradientCoordinate {
   readonly value: number;
   readonly unit: 'number' | 'percent';
 }
-/** Static local paint server for native editor rendering and rigid attachment only. */
+/** Safe local paint server; weighted bindings capture a separate material-space frame. */
 export interface SceneLinearGradient {
   readonly id: string;
   readonly sourceId: string;

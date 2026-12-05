@@ -118,7 +118,7 @@ export class BindingControls {
       if (!detachWeighted.disabled) this.options.onCommand('Weighted geometry detached.',document => document.unbindWeighted());
     });
     weightedActions.append(auto,detachWeighted); weighted.append(weightedActions);
-    weighted.append(make('p','selection-note','Sample spacing is used only when binding or explicitly resampling. Resample & replace weights discards ALL manual corrections and changes topology. For fixed-sample Tighter / Balanced / Smoother previews, use Automatic weighting below; only Apply replaces corrections. Curved strokes and clipping cannot be weighted.'));
+    weighted.append(make('p','selection-note','Sample spacing is used only when binding or explicitly resampling. Resample & replace weights discards ALL manual corrections and changes topology. For fixed-sample Tighter / Balanced / Smoother previews, use Automatic weighting below; only Apply replaces corrections. Curved strokes are expanded to deforming outlines; imported linear gradients follow the weighted surface. Dashes and clipping cannot be weighted.'));
     for (const warning of new Set(bound.flatMap(binding => binding.warnings))) weighted.append(make('p','geometry-warning',warning));
     container.append(weighted);
     return container;

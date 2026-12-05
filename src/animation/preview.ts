@@ -1,7 +1,7 @@
-import { IDENTITY, inverse, multiply, transform, transformPoint, type Affine } from '../math/affine.ts';
+import { IDENTITY, inverse, multiply, transform, type Affine } from '../math/affine.ts';
 import type { RigState } from '../rig/authoring.ts';
 import { evaluateRigid, type RigidBindings } from '../rig/binding.ts';
-import { evaluateWeighted, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
+import { evaluateWeighted, transformWeightedEvaluation, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import type { SceneNode, SvgScene } from '../scene/types.ts';
 import { animationDefaults, decomposeTransform } from './authoring.ts';
 import { compileAnimation, type AnimationClip, type ClipEvaluator } from './clips.ts';
@@ -69,12 +69,6 @@ function animatedMatrix(sample: Affine, rest: Baseline): Affine {
   return sample.every((value, index) => value === rest.trs[index])
     ? rest.matrix : multiply(sample, rest.residual);
 }
-function mapContours(frame: WeightedEvaluation, matrix: Affine): WeightedEvaluation {
-  if (matrix === IDENTITY) return frame;
-  return { warnings: frame.warnings, parts: frame.parts.map(part => ({ ...part,
-    contours: part.contours.map(ring => ring.map(point => transformPoint(matrix, point))),
-  })) };
-}
 
 /** Read-only shared preview. Absolute local TRS replaces rest TRS, preserving QR residuals.
  * Bone deformation is evaluated first. Artwork animation then applies its local delta
@@ -116,8 +110,8 @@ export function evaluateAnimationPreview(
     if (binding) {
       if (bindings.has(node.id)) throw new Error(`Invalid weighted artwork layer: ${node.id}`);
       const skinned = evaluateWeighted(binding, evaluatedRig, 'pose');
-      weightedFrames.set(node.id, mapContours(skinned, warp));
-      weightedLocal.set(node.id, mapContours(skinned, inverse(baseWorld)));
+      weightedFrames.set(node.id, transformWeightedEvaluation(skinned, warp));
+      weightedLocal.set(node.id, transformWeightedEvaluation(skinned, inverse(baseWorld)));
     }
   }
   for (const id of weighted.keys()) {

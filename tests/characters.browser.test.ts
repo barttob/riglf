@@ -166,7 +166,10 @@ test('gradient characters survive editable rigid binding, colliding Place SVG an
       while (await disclosures.count()) await disclosures.first().click();
       await page.locator('#hierarchy').getByRole('treeitem',{name:target,exact:true}).locator(':scope > .tree-row').click();
       await page.locator('#bind-weighted').click();
-      await page.locator('#status').filter({hasText:/Gradient.*rigid binding/}).waitFor();
+      await page.locator('#stage [data-weighted="true"] [data-material-triangle]').first().waitFor();
+      const weighted = await save(page), weightedBoard = weighted.project.artboards.find(board => board.id === weighted.project.activeArtboardId)!;
+      assert.equal(weightedBoard.document.weightedBindings.length,1);
+      assert.ok(weightedBoard.document.weightedBindings[0]!.parts.some(part => part.gradient));
       const boneId = await page.locator('#skeleton-tree [data-bone-id]').first().getAttribute('data-bone-id');
       assert.ok(boneId);
       await page.locator('#binding-bone').selectOption(boneId);

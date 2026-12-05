@@ -143,7 +143,7 @@ export class WeightControls {
     keepLabel.append(keep,` Keep manual corrections (${existing?.manual?.length ?? 0} vertices)`); section.append(keepLabel);
     section.append(make('p','selection-note',existing
       ? 'Recommended fits each bone to the artwork nearest it; bones with an explicit Influence range keep it. Preview, switch to Pose and bend to test, then Apply.'
-      : 'Preview a supported selected path before binding. Curved strokes and clipped artwork remain unsupported.'));
+      : 'Preview a selected path before binding, including curved strokes and imported linear gradients. Dashed strokes and clipped artwork remain unsupported.'));
     const preview = this.preview;
     if (!preview) return section;
     const status = make('p','selection-note',`Unsaved candidate · falloff ${Math.round((preview.settings.blend ?? 0.5)*100)}% — compare, then Apply or Cancel.`);

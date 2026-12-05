@@ -22,7 +22,7 @@ const NON_RENDERING: Readonly<Record<string,true>> = {title:true,desc:true,metad
 const GRADIENT_ATTRIBUTES = ['id','style','color','stop-color','stop-opacity','x1','y1','x2','y2','gradientUnits','gradientTransform'];
 const STOP_ATTRIBUTES = ['id','style','color','offset','stop-color','stop-opacity'];
 const FEATURE_HELP: Readonly<Record<string,string>> = {
-  linearGradient:'Use a unique safe local ID and direct static stops with solid stop-color/stop-opacity, coordinates, gradientUnits and gradientTransform only; href chains, spreadMethod and animation are not supported. Gradients render natively and can bind rigidly, not deform or export.',
+  linearGradient:'Use a unique safe local ID and direct static stops with solid stop-color/stop-opacity, coordinates, gradientUnits and gradientTransform only; href chains, spreadMethod and animation are not supported. Imported linear gradients support native display, rigid attachment and weighted editor deformation; production exports are not implemented.',
   radialGradient:'Replace the gradient with a solid fill in the source; gradients are not verified across both export modes.',
   clipPath:'Use a static local clipPath containing only supported shape primitives or paths, without nested or chained clipping.',
   mask:'Remove the mask or explicitly convert its visible result to ordinary paths in the source.',

@@ -94,6 +94,7 @@ test('collinear multi-segment round strokes bend sixty degrees without folding a
   const binding = createWeightedBinding(artwork, transform(60, 110), rig, 12);
   assert.equal(binding.parts.length, 1);
   assert.equal(binding.parts[0]!.fill, '#4060e0');
+  assert.equal(binding.parts[0]!.layer, 'stroke');
   assert.equal(binding.parts[0]!.opacity, PAINT.strokeOpacity);
   const rest = evaluateWeighted(binding, rig, 'setup');
   rig = setRigLocal(rig, 'elbow', transform(80, 0, Math.PI / 3), 'pose');
@@ -104,6 +105,19 @@ test('collinear multi-segment round strokes bend sixty degrees without folding a
   assert.deepEqual(bent.warnings, []);
   const reset = evaluateWeighted(binding, resetRigPose(rig), 'pose');
   reset.parts[0]!.contours[0]!.forEach((point, index) => near(point, rest.parts[0]!.contours[0]![index]!));
+});
+
+test('fill and stroke preserve independent overlapping paint layers in weighted evaluation', () => {
+  const rig = oneBone();
+  const artwork = path('M0 0 H100 V40 H0 Z', { stroke: '#4060e0', strokeWidth: 10, lineJoin: 'miter' });
+  const binding = createWeightedBinding(artwork, IDENTITY, rig, 4);
+  assert.deepEqual(binding.parts.map(part => part.layer), ['fill', 'stroke']);
+  assert.equal(binding.parts[1]!.contours.length, 2, 'closed stroke retains its inner hole');
+  for (const mode of ['setup', 'pose'] as const) {
+    const evaluated = evaluateWeighted(binding, rig, mode);
+    assert.ok(evaluated.parts.every(part => part.triangles.length > 0));
+    assert.equal(evaluated.warnings.some(warning => /overlap|fold/.test(warning)), false, 'ordinary fill/stroke overlap is not a deformation fold');
+  }
 });
 
 test('C Q and rotated A commands generate fixed closed samples and adjustable density', () => {
@@ -147,24 +161,23 @@ test('nonzero fill honors winding rather than treating every nested ring as a ho
   assert.ok(Math.abs(triangleArea(holed.parts[0]!) - 6400) < 1e-7);
 });
 
-test('straight stroke caps preserve bounds; general strokes, backtracking, dashes and clipping fail explicitly', () => {
+test('straight stroke caps preserve bounds; dashes and clipping still fail explicitly', () => {
   for (const lineCap of ['butt', 'square', 'round'] as const) {
     const geometry = samplePathGeometry(path('M10 20 L50 20 L90 20', { fill: null, stroke: '#123456', lineCap, strokeWidth: 10 }), 4);
+    assert.equal(geometry.parts[0]!.layer, 'stroke');
     const ring = geometry.parts[0]!.contours[0]!;
     const low = Math.min(...ring.map(point => point.x)), high = Math.max(...ring.map(point => point.x));
     const extension = lineCap === 'butt' ? 0 : 5;
     assert.ok(Math.abs(low - (10 - extension)) < 0.3);
     assert.ok(Math.abs(high - (90 + extension)) < 0.3);
   }
-  assert.throws(() => samplePathGeometry(path('M0 0 L50 0 L50 50', { fill: null, stroke: '#123456' }), 4), /straight/);
-  assert.throws(() => samplePathGeometry(path('M0 0 L80 0 L40 0', { fill: null, stroke: '#123456' }), 4), /straight/);
   assert.throws(() => samplePathGeometry(path('M0 0 L50 0', { stroke: '#123456', dashArray: [2, 3] }), 4), /Dashed/);
   assert.throws(() => samplePathGeometry({ ...path(), clipPath: 'clip' }, 4), /Clipped/);
 });
 
 test('invalid rest rings and excessive geometry are rejected before triangulation', () => {
   assert.throws(() => createWeightedBinding(path('M0 0 L40 40 L0 40 L40 0 Z'), IDENTITY, oneBone(), 4), /folds|zero area/);
-  assert.throws(() => createWeightedBinding(path('M0 0 H40 V40 H0'), IDENTITY, oneBone(), 4), /closed/);
+  assert.ok(createWeightedBinding(path('M0 0 H40 V40 H0'), IDENTITY, oneBone(), 4).parts[0]!.contours[0]!.length > 0, 'SVG fills implicitly close open subpaths');
   assert.throws(() => createWeightedBinding(path('M0 0 H100000 V100000 H0 Z'), IDENTITY, oneBone(), 1), /samples/);
   assert.throws(() => createWeightedBinding(path(), IDENTITY, oneBone(), MIN_WEIGHTED_SPACING / 2), /spacing/);
   assert.throws(() => createWeightedBinding(path(), IDENTITY, oneBone(), MAX_WEIGHTED_SPACING + 1), /spacing/);

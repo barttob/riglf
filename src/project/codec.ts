@@ -370,10 +370,6 @@ class Reader {
     if (this.bound.has(nodeId)) fail(path, 'A node may have only one rigid or weighted binding');
     if (weighted && this.nodes.get(nodeId)!.kind !== 'path') fail(path, 'Weighted bindings require a path node');
     if (weighted && this.clippedNodes.has(nodeId)) fail(path, 'Weighted deformation does not support clipped artwork or clipped ancestors');
-    const boundPaint = this.nodes.get(nodeId)!.paint;
-    if (weighted && (boundPaint.fill?.startsWith('url(') || boundPaint.stroke?.startsWith('url('))) {
-      fail(path, 'Gradient-painted artwork supports rigid binding only; replace the gradient with solid paint before weighted deformation or export');
-    }
     this.bound.add(nodeId); return nodeId;
   }
   rigid(value: unknown, path: string, scene: SvgScene): RigidBinding[] {
@@ -409,7 +405,46 @@ class Reader {
       }
       let samples = 0, rings = 0;
       const parts: WeightedPart[] = array(b.parts, `${at}.parts`, PROJECT_LIMITS.ringsPerBinding).map((value, j) => {
-        const loc = `${at}.parts[${j}]`, p = fields(value, loc, ['fill','opacity','contours']);
+        const loc = `${at}.parts[${j}]`, p = fields(value, loc, ['fill','opacity','contours'], this.legacy ? [] : ['layer','gradient']);
+        const layer = Object.hasOwn(p, 'layer') ? choice(p.layer, `${loc}.layer`, ['fill','stroke']) : undefined;
+        let gradient: WeightedPart['gradient'];
+        let fill: string;
+        if (Object.hasOwn(p, 'gradient')) {
+          const gradAt = `${loc}.gradient`, g = fields(p.gradient, gradAt, ['id','x1','y1','x2','y2','stops','transform']);
+          const gradientId = reference(id(g.id, `${gradAt}.id`), this.gradients, `${gradAt}.id`);
+          fill = text(p.fill, `${loc}.fill`, PROJECT_LIMITS.id + 6);
+          if (fill !== `url(#${gradientId})`) fail(`${loc}.fill`, 'Material paint must reference its exact normalized scene gradient');
+          const node = this.nodes.get(nodeId)!;
+          if (node.paint[layer === 'stroke' ? 'stroke' : 'fill'] !== fill) fail(`${loc}.gradient.id`, 'Material paint must match its authored fill/stroke layer');
+          let previous = 0;
+          const stops = array(g.stops, `${gradAt}.stops`, PROJECT_LIMITS.nodes).map((value, k) => {
+            const stopAt = `${gradAt}.stops[${k}]`, s = fields(value, stopAt, ['offset','color','opacity']);
+            this.budget.add('nodes', 1, stopAt, 'material gradient stop');
+            const offset = num(s.offset, `${stopAt}.offset`, previous, 1); previous = offset;
+            return { offset, color: solid(s.color, `${stopAt}.color`), opacity: num(s.opacity, `${stopAt}.opacity`, 0, 1) };
+          });
+          if (!stops.length) fail(`${gradAt}.stops`, 'A material gradient needs at least one stop');
+          const components = array(g.transform, `${gradAt}.transform`, 6);
+          if (components.length !== 6) fail(`${gradAt}.transform`, 'A material frame needs exactly six finite bounded numbers');
+          const transform: Affine = [coordinate(components[0], `${gradAt}.transform[0]`),coordinate(components[1], `${gradAt}.transform[1]`),coordinate(components[2], `${gradAt}.transform[2]`),coordinate(components[3], `${gradAt}.transform[3]`),coordinate(components[4], `${gradAt}.transform[4]`),coordinate(components[5], `${gradAt}.transform[5]`)];
+          gradient = { id: gradientId, x1: coordinate(g.x1, `${gradAt}.x1`), y1: coordinate(g.y1, `${gradAt}.y1`),
+            x2: coordinate(g.x2, `${gradAt}.x2`), y2: coordinate(g.y2, `${gradAt}.y2`), stops, transform };
+          const definition = scene.linearGradients!.find(definition => definition.id === gradientId)!;
+          const coordinates = [gradient.x1,gradient.y1,gradient.x2,gradient.y2];
+          const definitions = [definition.x1,definition.y1,definition.x2,definition.y2];
+          // userSpace percentages were resolved against the bind-time viewport.
+          // Resizing the artboard must not recapture or rewrite material paint.
+          const differs = definitions.some((value, k) => value.unit === 'number' ? coordinates[k] !== value.value
+            : definition.units === 'objectBoundingBox' && coordinates[k] !== value.value / 100);
+          if (differs || stops.length !== definition.stops.length || stops.some((stop, k) => {
+            const original = definition.stops[k]!;
+            return stop.offset !== original.offset || stop.color !== original.color || stop.opacity !== original.opacity;
+          })) fail(gradAt, 'Material gradient coordinates and stops must match the normalized scene definition');
+        } else {
+          fill = solid(p.fill, `${loc}.fill`);
+          const node = this.nodes.get(nodeId)!;
+          if (node.paint[layer === 'stroke' ? 'stroke' : 'fill']?.startsWith('url(')) fail(`${loc}.gradient`, 'Gradient-painted layers require captured material metadata');
+        }
         const contours = array(p.contours, `${loc}.contours`, PROJECT_LIMITS.ringsPerBinding).map((value, k) => {
           const ringAt = `${loc}.contours[${k}]`;
           if (++rings > PROJECT_LIMITS.ringsPerBinding) fail(ringAt, 'Cumulative binding ring budget exceeded');
@@ -432,7 +467,8 @@ class Reader {
           });
         });
         if (!contours.length) fail(`${loc}.contours`, 'Needs an outer ring');
-        return { fill: solid(p.fill, `${loc}.fill`), opacity: num(p.opacity, `${loc}.opacity`, 0, 1), contours };
+        return { fill, opacity: num(p.opacity, `${loc}.opacity`, 0, 1), contours,
+          ...(layer === undefined ? {} : { layer }), ...(gradient === undefined ? {} : { gradient }) };
       });
       if (!parts.length) fail(`${at}.parts`, 'Needs at least one filled part');
       this.budget.add('topologyWork', samples * samples, at, 'quadratic topology work');

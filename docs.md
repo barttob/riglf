@@ -79,7 +79,7 @@ Initial supported features:
 - Solid fills, fill rules, opacity, ordinary strokes, and nested affine transforms.
 - A declared support level for gradients and clipping, verified through both export modes before claiming export support.
   - Approved exception: static local `clip-path` references (one `clipPath` of supported shapes, `clip-rule`, clip units and transforms) are supported for import and editor display/hit testing before export verification. Clipping is not claimed for JSON or animated SVG output until both export modes verify it.
-  - Approved exception for supplied character assets: validated static local linear gradients are supported in import/editor display, editable projects, and rigid attachments before export verification. External resources, gradient inheritance, and unsupported paint features remain blocked; weighted deformation and export support are not implied.
+  - Approved exception for supplied character assets: validated static local linear gradients are supported in import/editor display, editable projects, rigid attachments, and weighted deformation before export verification. Weighted gradient paint follows the material mesh rather than the evaluated bounding box. External resources, gradient inheritance, and unsupported paint features remain blocked; production export support is not implied.
 
 Convert basic shapes into a consistent path representation when required by the deformation pipeline. Preserve holes and winding behavior. Account for the SVG viewBox and transforms when placing artwork and bones.
 
@@ -132,6 +132,8 @@ Implement:
 - Normalization after edits and a deterministic fallback for unweighted vertices.
 - A practical influence limit, initially up to four bones per vertex, with documented pruning.
 - Visible warnings for poor geometry or binding instead of silent corruption.
+- Curved strokes are expanded into fixed vector outlines before weighting, preserving caps, joins, miter limits, and unioned overlap. Stroke width deforms with the outline rather than remaining constant in screen space.
+- Linear-gradient fill/stroke paint is transported with evaluated geometry. Rest fidelity, stop/opacity compositing, manual corrections, animation, rest rebinding, and project round trips use the shared evaluator.
 
 Automatic weighting assigns influences to a user-created skeleton. Automatically detecting a skeleton from arbitrary artwork is a separate, optional feature and is not required initially.
 

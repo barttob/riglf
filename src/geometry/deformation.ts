@@ -3,12 +3,16 @@ import type { PathCommand } from '../import/path.ts';
 import type { Point } from '../math/affine.ts';
 import type { PathNode } from '../scene/types.ts';
 import { assertSimpleShape, capsuleOutline, containsPoint, samplePolygon } from './contours.ts';
+import { strokeOutlines } from './strokes.ts';
+import type { StrokeSubpath } from './strokes.ts';
 
 /** All quadratic topology validation is bounded by this per-path sample budget. */
 export const MAX_CONTOUR_SAMPLES = 1024;
 export const MAX_CONTOUR_RINGS = 64;
 export const MAX_DEFORMATION_COMMANDS = 2048;
 export interface SampledPart {
+  /** Fill and stroke are independent SVG paint operations and may overlap. */
+  readonly layer?: 'fill' | 'stroke';
   readonly fill: string;
   /** Paint opacity only: the original scene node still owns compositing opacity. */
   readonly opacity: number;
@@ -21,7 +25,12 @@ export interface SampledGeometry {
 export const COARSE_SPACING_WARNING = 'Coarse contour spacing relative to artwork thickness; reduce spacing for smoother bends';
 
 function distance(a: Point, b: Point): number { return Math.hypot(a.x - b.x, a.y - b.y); }
-function midpoint(a: Point, b: Point): Point { return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
+function midpoint(a: Point, b: Point): Point { return { x: a.x / 2 + b.x / 2, y: a.y / 2 + b.y / 2 }; }
+function tangent(a: Point, b: Point): Point | undefined {
+  const length = distance(a, b);
+  if (!Number.isFinite(length)) throw new Error('Path dimensions exceed the finite numeric range');
+  return length > 1e-10 ? { x: (b.x - a.x) / length, y: (b.y - a.y) / length } : undefined;
+}
 function cross(a: Point, b: Point, c: Point): number {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
@@ -45,27 +54,44 @@ function append(points: Point[], point: Point): void {
   if (points.length >= MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
   points.push(point);
 }
-function cubic(points: Point[], a: Point, b: Point, c: Point, d: Point, tolerance: number, depth = 0): void {
-  if (Math.max(segmentDistance(b, a, d), segmentDistance(c, a, d)) <= tolerance) { append(points, d); return; }
+function aligned(dx: number, dy: number, tx: number, ty: number, minimumCosine: number): boolean {
+  const tangentLength = Math.hypot(tx, ty);
+  if (tangentLength < 1e-10) return true;
+  const length = Math.hypot(dx, dy);
+  return length > 1e-10 && (dx / length) * (tx / tangentLength) + (dy / length) * (ty / tangentLength) >= minimumCosine;
+}
+
+/** A short centerline can still sweep a large stroke. Bound normal rotation too,
+ * otherwise a tiny loop/cusp with a wide butt stroke can disappear entirely. */
+function strokeFlat(a: Point, b: Point, c: Point, d: Point, radius: number, tolerance: number): boolean {
+  if (!(radius > 0)) return true;
+  const first = distance(a, b) > 1e-10 ? b : c, last = distance(c, d) > 1e-10 ? c : b;
+  const dx = d.x - a.x, dy = d.y - a.y, minimumCosine = 1 - Math.min(1, tolerance / radius);
+  return aligned(dx, dy, first.x - a.x, first.y - a.y, minimumCosine)
+    && aligned(dx, dy, d.x - last.x, d.y - last.y, minimumCosine);
+}
+
+function cubic(points: Point[], a: Point, b: Point, c: Point, d: Point, tolerance: number, radius: number, depth = 0): void {
+  if (Math.max(segmentDistance(b, a, d), segmentDistance(c, a, d)) <= tolerance && strokeFlat(a, b, c, d, radius, tolerance)) { append(points, d); return; }
   if (depth >= 18) throw new Error('Curve exceeds bounded subdivision depth; simplify the path');
   const ab = midpoint(a, b), bc = midpoint(b, c), cd = midpoint(c, d);
   const abc = midpoint(ab, bc), bcd = midpoint(bc, cd), center = midpoint(abc, bcd);
-  cubic(points, a, ab, abc, center, tolerance, depth + 1);
-  cubic(points, center, bcd, cd, d, tolerance, depth + 1);
+  cubic(points, a, ab, abc, center, tolerance, radius, depth + 1);
+  cubic(points, center, bcd, cd, d, tolerance, radius, depth + 1);
 }
-function quadratic(points: Point[], a: Point, b: Point, c: Point, tolerance: number, depth = 0): void {
-  if (segmentDistance(b, a, c) <= tolerance) { append(points, c); return; }
+function quadratic(points: Point[], a: Point, b: Point, c: Point, tolerance: number, radius: number, depth = 0): void {
+  if (segmentDistance(b, a, c) <= tolerance && strokeFlat(a, b, b, c, radius, tolerance)) { append(points, c); return; }
   if (depth >= 18) throw new Error('Curve exceeds bounded subdivision depth; simplify the path');
   const ab = midpoint(a, b), bc = midpoint(b, c), center = midpoint(ab, bc);
-  quadratic(points, a, ab, center, tolerance, depth + 1);
-  quadratic(points, center, bc, c, tolerance, depth + 1);
+  quadratic(points, a, ab, center, tolerance, radius, depth + 1);
+  quadratic(points, center, bc, c, tolerance, radius, depth + 1);
 }
 
 /** SVG endpoint-to-center elliptical arc conversion (including radii correction). */
-function arc(points: Point[], start: Point, command: Extract<PathCommand, { type: 'A' }>, tolerance: number): void {
+function arc(points: Point[], start: Point, command: Extract<PathCommand, { type: 'A' }>, tolerance: number, radius: number): readonly [Point, Point] | undefined {
   const end = { x: command.x, y: command.y };
   let rx = Math.abs(command.rx), ry = Math.abs(command.ry);
-  if (!rx || !ry) { append(points, end); return; }
+  if (!rx || !ry) { append(points, end); const direction = tangent(start, end); return direction ? [direction, direction] : undefined; }
   if (distance(start, end) < 1e-10) return; // SVG identical endpoints omit the arc.
   const rotation = (command.rotation % 360) * Math.PI / 180;
   const cos = Math.cos(rotation), sin = Math.sin(rotation);
@@ -76,8 +102,8 @@ function arc(points: Point[], start: Point, command: Extract<PathCommand, { type
   const ux = x / rx, uy = y / ry, square = ux * ux + uy * uy;
   const factor = (command.largeArc === command.sweep ? -1 : 1) * Math.sqrt(Math.max(0, (1 - square) / square));
   const centerX = factor * rx * uy, centerY = -factor * ry * ux;
-  const cx = cos * centerX - sin * centerY + (start.x + end.x) / 2;
-  const cy = sin * centerX + cos * centerY + (start.y + end.y) / 2;
+  const cx = cos * centerX - sin * centerY + start.x / 2 + end.x / 2;
+  const cy = sin * centerX + cos * centerY + start.y / 2 + end.y / 2;
   const first = Math.atan2((y - centerY) / ry, (x - centerX) / rx);
   const last = Math.atan2((-y - centerY) / ry, (-x - centerX) / rx);
   let sweep = last - first;
@@ -85,13 +111,40 @@ function arc(points: Point[], start: Point, command: Extract<PathCommand, { type
   if (!command.sweep && sweep > 0) sweep -= 2 * Math.PI;
   // Largest radius bounds the ellipse's deviation from each circular chord.
   const step = Math.min(Math.PI / 8, 2 * Math.acos(Math.max(-1, 1 - tolerance / Math.max(rx, ry))));
-  const count = Math.ceil(Math.abs(sweep) / step);
+  const count = Math.max(1, Math.ceil(Math.abs(sweep) / step));
   if (!Number.isFinite(count) || count > MAX_CONTOUR_SAMPLES) throw new Error('Arc exceeds the contour sample limit; increase contour spacing');
-  for (let i = 1; i < count; i++) {
-    const angle = first + sweep * i / count, ex = rx * Math.cos(angle), ey = ry * Math.sin(angle);
-    append(points, { x: cx + cos * ex - sin * ey, y: cy + sin * ex + cos * ey });
+  const arcTangent = (angle: number): Point => {
+    const dx = -rx * Math.sin(angle) * cos - ry * Math.cos(angle) * sin;
+    const dy = -rx * Math.sin(angle) * sin + ry * Math.cos(angle) * cos;
+    const length = Math.hypot(dx, dy), direction = sweep < 0 ? -1 : 1;
+    return { x: direction * dx / length, y: direction * dy / length };
+  };
+  const ellipsePoint = (angle: number): Point => {
+    const ex = rx * Math.cos(angle), ey = ry * Math.sin(angle);
+    return { x: cx + cos * ex - sin * ey, y: cy + sin * ex + cos * ey };
+  };
+  const emit = (firstAngle: number, lastAngle: number, a: Point, b: Point, depth = 0): void => {
+    if (radius > 0) {
+      const firstDirection = arcTangent(firstAngle), lastDirection = arcTangent(lastAngle);
+      const dx = b.x - a.x, dy = b.y - a.y, minimumCosine = 1 - Math.min(1, tolerance / radius);
+      if (!aligned(dx, dy, firstDirection.x, firstDirection.y, minimumCosine)
+        || !aligned(dx, dy, lastDirection.x, lastDirection.y, minimumCosine)) {
+        if (depth >= 18) throw new Error('Arc exceeds bounded subdivision depth; simplify the path or reduce stroke width');
+        const angle = firstAngle / 2 + lastAngle / 2, center = ellipsePoint(angle);
+        emit(firstAngle, angle, a, center, depth + 1);
+        emit(angle, lastAngle, center, b, depth + 1);
+        return;
+      }
+    }
+    append(points, b);
+  };
+  let previous = start, previousAngle = first;
+  for (let i = 1; i <= count; i++) {
+    const angle = first + sweep * i / count, point = i === count ? end : ellipsePoint(angle);
+    emit(previousAngle, angle, previous, point);
+    previous = point; previousAngle = angle;
   }
-  append(points, end);
+  return [arcTangent(first), arcTangent(first + sweep)];
 }
 
 function resample(ring: readonly Point[], spacing: number): Point[] {
@@ -100,37 +153,92 @@ function resample(ring: readonly Point[], spacing: number): Point[] {
   if (!Number.isFinite(count) || count > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
   return samplePolygon(ring, spacing);
 }
-function filledRings(commands: readonly PathCommand[], spacing: number): Point[][] {
-  const rings: Point[][] = [];
-  let active: Point[] | undefined;
+/** Flatten once at rest; preserve authored corners separately from curve subdivision. */
+function flattenedSubpaths(commands: readonly PathCommand[], spacing: number, radius: number): StrokeSubpath[] {
+  const paths: StrokeSubpath[] = [];
+  let active: Point[] | undefined, corners: boolean[] = [], current: Point | undefined;
+  let incoming: (Point | undefined)[] = [], outgoing: (Point | undefined)[] = [];
+  let drawable = false;
+  let total = 0;
   const tolerance = Math.min(0.25, spacing / 8);
-  const finish = () => {
+  const finish = (closed: boolean) => {
     if (!active) return;
-    if (active.length > 1 && distance(active[0]!, active[active.length - 1]!) < 1e-10) active.pop();
-    if (active.length < 3) throw new Error('Filled deformation contours need at least three distinct points');
-    rings.push(resample(active, spacing));
-    if (rings.length > MAX_CONTOUR_RINGS) throw new Error(`Geometry exceeds ${MAX_CONTOUR_RINGS} subpaths`);
+    if (!drawable) { active = undefined; return; }
+    if (closed && active.length > 1) {
+      if (distance(active[0]!, active[active.length - 1]!) < 1e-10) {
+        incoming[0] = incoming[active.length - 1];
+        active.pop(); corners.pop(); incoming.length = active.length; outgoing.length = active.length;
+      } else {
+        const closing = tangent(active[active.length - 1]!, active[0]!);
+        outgoing[active.length - 1] = closing; incoming[0] = closing;
+      }
+    }
+    total += active.length;
+    if (total > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
+    paths.push({ points: active, corners, incoming, outgoing, closed });
+    if (paths.length > MAX_CONTOUR_RINGS) throw new Error(`Geometry exceeds ${MAX_CONTOUR_RINGS} subpaths`);
     active = undefined;
   };
   for (const command of commands) {
     if (command.type === 'M') {
-      if (active) throw new Error('Weighted filled subpaths must be explicitly closed with Z');
-      active = [];
-      append(active, { x: command.x, y: command.y });
+      finish(false);
+      current = { x: command.x, y: command.y };
+      active = [current]; corners = [true]; incoming = []; outgoing = []; drawable = false;
     } else if (command.type === 'Z') {
-      if (!active) throw new Error('Close command has no active contour');
-      finish();
+      if (!current) throw new Error('Close command has no active contour');
+      if (active) { current = active[0]!; drawable = true; }
+      finish(true);
     } else {
-      if (!active) throw new Error('Weighted filled paths must begin each contour with M');
-      const start = active[active.length - 1]!;
+      if (!current) throw new Error('Weighted paths must begin with M');
+      // SVG permits drawing again after Z, from the just-closed subpath start.
+      if (!active) { active = [current]; corners = [true]; incoming = []; outgoing = []; }
+      drawable = true;
+      const start = active[active.length - 1]!, previousLength = active.length;
       const end = { x: command.x, y: command.y };
-      if (command.type === 'L') append(active, end);
-      else if (command.type === 'C') cubic(active, start, { x: command.x1, y: command.y1 }, { x: command.x2, y: command.y2 }, end, tolerance);
-      else if (command.type === 'Q') quadratic(active, start, { x: command.x1, y: command.y1 }, end, tolerance);
-      else arc(active, start, command, tolerance);
+      let firstTangent: Point | undefined, lastTangent: Point | undefined;
+      if (command.type === 'L') {
+        firstTangent = lastTangent = tangent(start, end);
+        append(active, end);
+      } else if (command.type === 'C') {
+        const first = { x: command.x1, y: command.y1 }, second = { x: command.x2, y: command.y2 };
+        firstTangent = tangent(start, first) ?? tangent(start, second) ?? tangent(start, end);
+        lastTangent = tangent(second, end) ?? tangent(first, end) ?? tangent(start, end);
+        cubic(active, start, first, second, end, tolerance, radius);
+      } else if (command.type === 'Q') {
+        const control = { x: command.x1, y: command.y1 };
+        firstTangent = tangent(start, control) ?? tangent(start, end);
+        lastTangent = tangent(control, end) ?? tangent(start, end);
+        quadratic(active, start, control, end, tolerance, radius);
+      } else {
+        const tangents = arc(active, start, command, tolerance, radius);
+        firstTangent = tangents?.[0]; lastTangent = tangents?.[1];
+      }
+      if (firstTangent) outgoing[previousLength - 1] = firstTangent;
+      if (lastTangent) incoming[active.length - 1] = lastTangent;
+      for (let i = previousLength; i < active.length; i++) corners.push(false);
+      corners[active.length - 1] = true;
+      current = end;
+      if (total + active.length > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
     }
   }
-  if (active) throw new Error('Weighted filled subpaths must be explicitly closed with Z');
+  finish(false);
+  return paths;
+}
+
+function filledRings(subpaths: readonly StrokeSubpath[], spacing: number): Point[][] {
+  const rings: Point[][] = [];
+  let total = 0;
+  for (const { points } of subpaths) {
+    let active = points;
+    if (active.length > 1 && distance(active[0]!, active[active.length - 1]!) < 1e-10) active = active.slice(0, -1);
+    // SVG implicitly closes open fills; collinear/zero-length subpaths have no ink.
+    // Do not mistake a self-crossing ring's zero signed area for a harmless line.
+    if (active.length < 3 || active.every(point => Math.abs(cross(active[0]!, active[1]!, point)) < 1e-10)) continue;
+    const ring = resample(active, spacing);
+    total += ring.length;
+    if (total > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
+    rings.push(ring);
+  }
   return rings;
 }
 
@@ -212,9 +320,7 @@ function straightEndpoints(commands: readonly PathCommand[]): readonly [Point, P
 
 function strokeRing(node: PathNode, spacing: number): Point[] {
   const endpoints = straightEndpoints(node.commands);
-  if (!endpoints) {
-    throw new Error('Weighted strokes support only straight, non-backtracking M L segments; expand general strokes to filled paths first');
-  }
+  if (!endpoints) throw new Error('Straight-stroke fast path requires monotonic collinear endpoints');
   const [a, b] = endpoints;
   const length = distance(a, b), radius = node.paint.strokeWidth / 2;
   if (!(length > 1e-8) || !Number.isFinite(length) || !(radius > 0) || !Number.isFinite(radius)) throw new Error('Straight stroke dimensions must be finite and positive');
@@ -237,14 +343,11 @@ function strokeRing(node: PathNode, spacing: number): Point[] {
 }
 
 /** Local-space, fixed rest sampling. Curves use <= min(.25, spacing/8) chord error.
- * General strokes, dashes and clipping are rejected rather than silently discarded. */
+ * Stroke crossings are unioned at rest; dashes and clipping require source expansion. */
 export function samplePathGeometry(node: PathNode, spacing: number): SampledGeometry {
   if (!Number.isFinite(spacing) || spacing <= 0) throw new Error('Contour spacing must be positive and finite');
   if (node.commands.length > MAX_DEFORMATION_COMMANDS) throw new Error(`Weighted paths are limited to ${MAX_DEFORMATION_COMMANDS} commands`);
   if (node.clipPath !== null) throw new Error('Clipped artwork cannot be weighted; remove or expand the clipping first');
-  if (node.paint.fill?.startsWith('url(') || node.paint.stroke?.startsWith('url(')) {
-    throw new Error('Gradient-painted artwork cannot be weighted or exported as deformed contours; use rigid binding or replace the gradient with solid paint first');
-  }
   for (const command of node.commands) for (const value of Object.values(command)) {
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Path coordinates must be finite');
   }
@@ -253,18 +356,22 @@ export function samplePathGeometry(node: PathNode, spacing: number): SampledGeom
   const hasStroke = paint.stroke !== null && paint.strokeOpacity > 0 && paint.strokeWidth > 0;
   if (hasStroke && paint.dashArray.length) throw new Error('Dashed strokes cannot be weighted; expand them to filled paths first');
   const parts: SampledPart[] = [];
-  // SVG gives a straight open line no fill area; do not reject its default inherited fill.
+  // Keep the established capsule topology for monotonic straight strokes.
   const straight = straightEndpoints(node.commands) !== null;
+  const subpaths = !straight && (hasFill || hasStroke) ? flattenedSubpaths(node.commands, spacing, hasStroke ? paint.strokeWidth / 2 : 0) : [];
   if (hasFill && !straight) {
-    const rings = filledRings(node.commands, spacing);
-    const count = rings.reduce((sum, ring) => sum + ring.length, 0);
-    if (count > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
-    for (const contours of groupRings(rings, paint.fillRule)) parts.push({ fill: paint.fill!, opacity: paint.fillOpacity, contours });
+    const rings = filledRings(subpaths, spacing);
+    for (const contours of groupRings(rings, paint.fillRule)) parts.push({ layer: 'fill', fill: paint.fill!, opacity: paint.fillOpacity, contours });
   }
-  if (hasStroke) parts.push({ fill: paint.stroke!, opacity: paint.strokeOpacity, contours: [strokeRing(node, spacing)] });
-  if (!parts.length) throw new Error('Selected path has no supported visible filled geometry or straight stroke');
+  if (hasStroke) {
+    const outlines = straight ? [[strokeRing(node, spacing)]] : strokeOutlines(subpaths, paint, spacing, MAX_CONTOUR_SAMPLES, MAX_CONTOUR_RINGS);
+    for (const contours of outlines) parts.push({ layer: 'stroke', fill: paint.stroke!, opacity: paint.strokeOpacity, contours });
+  }
+  if (!parts.length) throw new Error('Selected path has no visible filled area or stroke outline');
   const count = parts.reduce((sum, part) => sum + part.contours.reduce((total, ring) => total + ring.length, 0), 0);
   if (count > MAX_CONTOUR_SAMPLES) throw new Error(`Geometry exceeds ${MAX_CONTOUR_SAMPLES} samples; increase contour spacing`);
+  const rings = parts.reduce((sum, part) => sum + part.contours.length, 0);
+  if (rings > MAX_CONTOUR_RINGS) throw new Error(`Geometry exceeds ${MAX_CONTOUR_RINGS} rings; simplify the path`);
   for (const part of parts) assertSimpleShape({ id: node.id, fill: part.fill, contours: part.contours });
   return { parts };
 }
@@ -301,7 +408,16 @@ export function coarseSpacingWarnings(outerRings: readonly (readonly Point[])[],
 /** Separate outer parts may become overlapping under a pose even when each ring stays
  * simple. Islands inside another part's hole remain disjoint filled regions. */
 export function assertDisjointParts(parts: readonly SampledPart[]): void {
+  let samples = 0, rings = 0;
+  for (const part of parts) {
+    rings += part.contours.length;
+    for (const ring of part.contours) samples += ring.length;
+  }
+  if (samples > MAX_CONTOUR_SAMPLES || rings > MAX_CONTOUR_RINGS) {
+    throw new Error(`Geometry exceeds the ${MAX_CONTOUR_SAMPLES}-sample or ${MAX_CONTOUR_RINGS}-ring topology validation budget`);
+  }
   for (let first = 0; first < parts.length; first++) for (let second = first + 1; second < parts.length; second++) {
+    if ((parts[first]!.layer ?? 'fill') !== (parts[second]!.layer ?? 'fill')) continue;
     const a = parts[first]!.contours, b = parts[second]!.contours;
     for (const ring of a) for (const other of b) {
       for (let i = 0; i < ring.length; i++) for (let j = 0; j < other.length; j++) {
@@ -326,6 +442,22 @@ export function triangulateContours(contours: readonly (readonly Point[])[]): re
     for (const point of contours[ring]!) coordinates.push(point.x, point.y);
   }
   const triangles = earcut(coordinates, holes, 2);
+  // Earcut can emit flat ears along resampled straight edges after a pose. A
+  // triangle whose height is below 1e-9 of its longest edge covers no visible
+  // area but defines an ill-conditioned paint plane, so it is dropped.
+  let count = 0;
+  for (let i = 0; i < triangles.length; i += 3) {
+    const a = triangles[i]! * 2, b = triangles[i + 1]! * 2, c = triangles[i + 2]! * 2;
+    const ex = coordinates[b]! - coordinates[a]!, ey = coordinates[b + 1]! - coordinates[a + 1]!;
+    const fx = coordinates[c]! - coordinates[a]!, fy = coordinates[c + 1]! - coordinates[a + 1]!;
+    const gx = fx - ex, gy = fy - ey;
+    const longest = Math.max(ex * ex + ey * ey, fx * fx + fy * fy, gx * gx + gy * gy);
+    if (Math.abs(ex * fy - ey * fx) <= 1e-9 * longest) continue;
+    triangles[count++] = triangles[i]!;
+    triangles[count++] = triangles[i + 1]!;
+    triangles[count++] = triangles[i + 2]!;
+  }
+  triangles.length = count;
   if (!triangles.length) throw new Error('Contour geometry could not be triangulated');
   return Object.freeze(triangles);
 }

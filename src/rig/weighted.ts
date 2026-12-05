@@ -2,8 +2,9 @@ import { IDENTITY, inverse, multiply, transformPoint } from '../math/affine.ts';
 import type { Affine, Point } from '../math/affine.ts';
 import { assertSimpleShape } from '../geometry/contours.ts';
 import type { ContourSample } from '../geometry/contours.ts';
+import { captureMaterialGradient, gradientPatches, type GradientPatch, type MaterialGradient } from '../geometry/material-gradient.ts';
 import { assertDisjointParts, coarseSpacingWarnings, samplePathGeometry, triangulateContours } from '../geometry/deformation.ts';
-import type { PathNode } from '../scene/types.ts';
+import type { PathNode, SvgScene } from '../scene/types.ts';
 import { evaluateRig } from './authoring.ts';
 import type { EvaluatedRigBone, RigMode, RigState } from './authoring.ts';
 import { skinPoint } from './skinning.ts';
@@ -39,6 +40,8 @@ export interface WeightedBinding {
   readonly manual?: readonly string[];
 }
 export interface WeightedPart {
+  readonly layer?: 'fill' | 'stroke';
+  readonly gradient?: MaterialGradient;
   readonly fill: string;
   readonly opacity: number;
   readonly contours: readonly (readonly ContourSample[])[];
@@ -46,6 +49,8 @@ export interface WeightedPart {
 export type WeightedBindings = ReadonlyMap<string, WeightedBinding>;
 export const EMPTY_WEIGHTED_BINDINGS: WeightedBindings = Object.freeze(new Map<string, WeightedBinding>());
 export interface EvaluatedWeightedPart {
+  readonly layer?: 'fill' | 'stroke';
+  readonly gradient?: MaterialGradient & { readonly patches: readonly GradientPatch[] };
   readonly fill: string;
   readonly opacity: number;
   readonly contours: readonly (readonly Point[])[];
@@ -243,7 +248,7 @@ function mesh(part: WeightedPart): RestMesh {
 }
 
 /** Bind artboard-space samples once. The authored path and scene hierarchy remain untouched. */
-export function createWeightedBinding(node: PathNode, artworkWorld: Affine, rig: RigState, spacing: number): WeightedBinding {
+export function createWeightedBinding(node: PathNode, artworkWorld: Affine, rig: RigState, spacing: number, scene?: SvgScene): WeightedBinding {
   if (!Number.isFinite(spacing) || spacing < MIN_WEIGHTED_SPACING || spacing > MAX_WEIGHTED_SPACING) {
     throw new Error(`Contour spacing must be between ${MIN_WEIGHTED_SPACING} and ${MAX_WEIGHTED_SPACING}`);
   }
@@ -258,14 +263,17 @@ export function createWeightedBinding(node: PathNode, artworkWorld: Affine, rig:
   const maximumScale = scale * Math.sqrt((trace + Math.sqrt(Math.max(0, trace * trace - 4 * determinant * determinant))) / 2);
   if (!Number.isFinite(maximumScale) || maximumScale <= 0) throw new Error('Artwork transform exceeds the sampling numeric range');
   const geometry = samplePathGeometry(node, spacing / maximumScale);
-  const parts = Object.freeze(geometry.parts.map(part => Object.freeze({
-    fill: part.fill, opacity: part.opacity,
-    contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(localPoint => {
-      const point = Object.freeze(transformPoint(artworkWorld, localPoint));
-      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Artwork samples exceed the finite numeric range');
-      return Object.freeze({ point, influences: Object.freeze([]) });
-    })))),
-  })));
+  const parts = Object.freeze(geometry.parts.map(part => {
+    const gradient = captureMaterialGradient(part.fill, node, artworkWorld, scene);
+    return Object.freeze({
+      fill: part.fill, opacity: part.opacity, ...(part.layer ? { layer: part.layer } : {}), ...(gradient ? { gradient } : {}),
+      contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(localPoint => {
+        const point = Object.freeze(transformPoint(artworkWorld, localPoint));
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Artwork samples exceed the finite numeric range');
+        return Object.freeze({ point, influences: Object.freeze([]) });
+      })))),
+    });
+  }));
   for (const part of parts) mesh(part);
   const unweighted: WeightedBinding = Object.freeze({
     nodeId: node.id, spacing, boneIds: Object.freeze(bones.map(bone => bone.id)),
@@ -287,7 +295,9 @@ export function evaluateWeighted(binding: WeightedBinding, rig: RigState, mode: 
   const warnings = [...binding.warnings];
   const parts = binding.parts.map((part, partIndex): EvaluatedWeightedPart => {
     const rest = mesh(part);
-    if (mode === 'setup') return { fill: part.fill, opacity: part.opacity, contours: rest.contours, triangles: rest.triangles };
+    if (mode === 'setup') return { fill: part.fill, opacity: part.opacity, ...(part.layer ? { layer: part.layer } : {}),
+      contours: rest.contours, triangles: rest.triangles,
+      ...(part.gradient ? { gradient: { ...part.gradient, patches: gradientPatches(part.gradient, rest.contours, rest.contours, rest.triangles) } } : {}) };
     let pinching = false, folding = false;
     const contours = part.contours.map(ring => ring.map(sample => {
       // The linear part of this sample's blended palette is the local LBS map.
@@ -316,14 +326,26 @@ export function evaluateWeighted(binding: WeightedBinding, rig: RigState, mode: 
     if (folding || pinching) {
       warnings.push(`Part ${partIndex + 1}: LBS ${folding ? 'folds or local orientation inversion' : 'pinching or degenerate local transforms'}; reduce the bend or rebind with finer spacing`);
     }
-    return { fill: part.fill, opacity: part.opacity, contours, triangles };
+    let gradient: EvaluatedWeightedPart['gradient'];
+    if (part.gradient) {
+      try {
+        gradient = { ...part.gradient, patches: gradientPatches(part.gradient, rest.contours, contours, triangles) };
+      } catch (error) {
+        warnings.push(`Part ${partIndex + 1}: ${error instanceof Error ? error.message : 'Invalid material gradient'}`);
+        triangles = NO_TRIANGLES;
+        gradient = { ...part.gradient, patches: [] };
+      }
+    }
+    return { fill: part.fill, opacity: part.opacity, ...(part.layer ? { layer: part.layer } : {}),
+      ...(gradient ? { gradient } : {}), contours, triangles };
   });
   if (mode === 'pose' && parts.length > 1) {
     try {
       assertDisjointParts(parts);
     } catch (error) {
       warnings.push(error instanceof Error ? error.message : 'Deformed filled parts overlap');
-      return { parts: parts.map(part => ({ ...part, triangles: NO_TRIANGLES })), warnings };
+      return { parts: parts.map(part => ({ ...part, triangles: NO_TRIANGLES,
+        ...(part.gradient ? { gradient: { ...part.gradient, patches: [] } } : {}) })), warnings };
     }
   }
   return { parts, warnings };
@@ -372,6 +394,7 @@ export function transformWeighted(binding: WeightedBinding, delta: Affine): Weig
   inverse(delta);
   if (delta.every((value, index) => value === IDENTITY[index])) return binding;
   const parts = Object.freeze(binding.parts.map(part => Object.freeze({ ...part,
+    ...(part.gradient ? { gradient: Object.freeze({ ...part.gradient, transform: Object.freeze(multiply(delta, part.gradient.transform)) }) } : {}),
     contours: Object.freeze(part.contours.map(ring => Object.freeze(ring.map(sample => {
       const point = Object.freeze(transformPoint(delta, sample.point));
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw new Error('Transformed samples exceed the finite numeric range');
@@ -380,4 +403,15 @@ export function transformWeighted(binding: WeightedBinding, delta: Affine): Weig
   })));
   for (const part of parts) mesh(part);
   return Object.freeze({ ...binding, parts });
+}
+
+/** Transport evaluated geometry and material frames together, for DOM-local and
+ * artwork-animation coordinates. Rig evaluation remains shared with Setup/Pose. */
+export function transformWeightedEvaluation(frame: WeightedEvaluation, matrix: Affine): WeightedEvaluation {
+  if (matrix === IDENTITY) return frame;
+  return { warnings: frame.warnings, parts: frame.parts.map(part => ({ ...part,
+    contours: part.contours.map(ring => ring.map(point => transformPoint(matrix, point))),
+    ...(part.gradient ? { gradient: { ...part.gradient, transform: multiply(matrix, part.gradient.transform),
+      patches: part.gradient.patches.map(patch => ({ ...patch, transform: multiply(matrix, patch.transform) })) } } : {}),
+  })) };
 }

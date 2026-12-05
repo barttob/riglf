@@ -128,8 +128,11 @@ function validateTransform(matrix: Affine): void {
 
 function sameWeightedBinding(a: WeightedBinding, b: WeightedBinding): boolean {
   return a.spacing === b.spacing
+    && (a.manual?.length ?? 0) === (b.manual?.length ?? 0)
+    && (a.manual?.every((key, index) => key === b.manual?.[index]) ?? true)
     && (a.automatic === b.automatic || (!!a.automatic && !!b.automatic
-      && a.automatic.preset === b.automatic.preset && a.automatic.bones.length === b.automatic.bones.length
+      && a.automatic.preset === b.automatic.preset && a.automatic.blend === b.automatic.blend
+      && a.automatic.bones.length === b.automatic.bones.length
       && a.automatic.bones.every((bone, index) => {
         const other = b.automatic!.bones[index]!;
         return bone.boneId === other.boneId && bone.range === other.range && bone.softness === other.softness;
@@ -142,7 +145,16 @@ function sameWeightedBinding(a: WeightedBinding, b: WeightedBinding): boolean {
     && a.parts.length === b.parts.length
     && a.parts.every((part, index) => {
       const other = b.parts[index]!;
-      return part.fill === other.fill && part.opacity === other.opacity
+      return part.fill === other.fill && part.opacity === other.opacity && (part.layer ?? 'fill') === (other.layer ?? 'fill')
+        && (part.gradient === other.gradient || (!!part.gradient && !!other.gradient
+          && part.gradient.id === other.gradient.id && part.gradient.x1 === other.gradient.x1 && part.gradient.y1 === other.gradient.y1
+          && part.gradient.x2 === other.gradient.x2 && part.gradient.y2 === other.gradient.y2
+          && sameTransform(part.gradient.transform, other.gradient.transform)
+          && part.gradient.stops.length === other.gradient.stops.length
+          && part.gradient.stops.every((stop, i) => {
+            const next = other.gradient!.stops[i]!;
+            return stop.offset === next.offset && stop.color === next.color && stop.opacity === next.opacity;
+          })))
         && part.contours.length === other.contours.length
         && part.contours.every((contour, contourIndex) => {
           const otherContour = other.contours[contourIndex]!;
@@ -683,7 +695,7 @@ export class ArtworkDocument {
     let bindings: Map<string, RigidBinding> | undefined;
     let weighted: Map<string, WeightedBinding> | undefined;
     for (const node of paths) {
-      const binding = createWeightedBinding(node, evaluation.world(node.id), this.rig, spacing);
+      const binding = createWeightedBinding(node, evaluation.world(node.id), this.rig, spacing, this.scene);
       const previous = this.weightedBindings.get(node.id);
       if (!previous || !sameWeightedBinding(previous, binding)) {
         weighted ??= new Map(this.weightedBindings);
@@ -710,7 +722,7 @@ export class ArtworkDocument {
     const existing = this.weightedBindings.get(nodeId);
     if (existing) return existing;
     const evaluation = evaluateRigid(this.scene, this.rig, this.bindings, 'setup');
-    return createWeightedBinding(node, evaluation.world(nodeId), this.rig, spacing);
+    return createWeightedBinding(node, evaluation.world(nodeId), this.rig, spacing, this.scene);
   }
 
   applyAutomaticWeights(nodeId: string, settings: AutomaticWeightSettings, spacing = 4, keepManual = true): boolean {

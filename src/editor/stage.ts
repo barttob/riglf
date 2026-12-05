@@ -1,10 +1,11 @@
 import type { AnimationPreview } from '../animation/preview.ts';
-import { pathData } from '../import/path.ts';
+import { parsePath, pathData } from '../import/path.ts';
 import { smoothPath } from '../geometry/svg.ts';
+import { gradientTrianglePaths, pathGeometryBounds } from '../geometry/material-gradient.ts';
 import { IDENTITY, inverse, transformPoint, type Affine, type Point } from '../math/affine.ts';
 import { EMPTY_RIG, evaluateRig, rigDescendants, type BoneEdit, type BoneInfluence, type EvaluatedRigBone, type RigMode, type RigSelection, type RigState } from '../rig/authoring.ts';
 import { EMPTY_BINDINGS, evaluateRigid, type RigidBindings } from '../rig/binding.ts';
-import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, type WeightedBinding, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
+import { EMPTY_WEIGHTED_BINDINGS, evaluateWeighted, transformWeightedEvaluation, type WeightedBinding, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import { MAX_WEIGHT_STROKE_POINTS, type WeightBrush, type WeightVertex } from '../rig/weight-edit.ts';
 import type { PaintStyle, SceneLinearGradient, SceneNode, SvgScene } from '../scene/types.ts';
 
@@ -413,15 +414,7 @@ export class ArtworkStage {
         }
         transform(group, artwork.local(id), id);
         group.dataset.weighted = 'true';
-        for (const [index, part] of frame.parts.entries()) {
-          const path = svgElement(this.svg.ownerDocument, 'path');
-          path.setAttribute('d', this.contourData(part.contours.map(ring => ring.map(point => transformPoint(toLocal, point))), binding, index));
-          path.setAttribute('fill', part.fill);
-          path.setAttribute('fill-rule', 'evenodd');
-          path.setAttribute('fill-opacity', String(part.opacity));
-          path.setAttribute('stroke', 'none');
-          group.append(path);
-        }
+        this.renderWeightedParts(group, transformWeightedEvaluation(frame, toLocal), binding);
         weightedFrames.set(id, frame);
         weightedElements.set(id, group);
       }
@@ -516,9 +509,7 @@ export class ArtworkStage {
         if (!element || element.dataset.weighted !== 'true' || element.children.length !== evaluation.parts.length) {
           throw new Error(`Invalid animation weighted layer: ${id}`);
         }
-        for (let index = 0; index < evaluation.parts.length; index++) {
-          element.children[index]!.setAttribute('d', this.contourData(evaluation.parts[index]!.contours, this.weighted.get(id)!, index));
-        }
+        this.renderWeightedParts(element as SVGGElement, evaluation, this.weighted.get(id)!);
       }
       this.weightedFrames = new Map(frame.weighted);
     }
@@ -684,6 +675,200 @@ export class ArtworkStage {
   /** Smooth outlines; corners come from the binding's rest samples so they stay put across poses. */
   private contourData(contours: readonly (readonly Point[])[], binding: WeightedBinding, part: number): string {
     return smoothPath(contours, binding.parts[part]!.contours.map(ring => ring.map(sample => sample.point)));
+  }
+
+  /** Definitions live inside their owning override, so unbind, replacement, scene
+   * reset and disposal remove every patch/clip ID without a second resource registry. */
+  private renderWeightedParts(group: SVGGElement, frame: WeightedEvaluation, binding: WeightedBinding): void {
+    const document = this.svg.ownerDocument;
+    const elements: SVGElement[] = [];
+    let colorParser: CanvasRenderingContext2D | null = null;
+    for (const [index, part] of frame.parts.entries()) {
+      const data = this.contourData(part.contours, binding, index);
+      if (!part.gradient) {
+        const path = svgElement(document, 'path');
+        path.setAttribute('d', data);
+        path.setAttribute('fill', part.fill);
+        path.setAttribute('fill-rule', 'evenodd');
+        path.setAttribute('fill-opacity', String(part.opacity));
+        path.setAttribute('stroke', 'none');
+        elements.push(path);
+        continue;
+      }
+      const layer = svgElement(document, 'g');
+      layer.dataset.paintLayer = part.layer ?? 'fill';
+      const defs = svgElement(document, 'defs');
+      const clip = svgElement(document, 'clipPath');
+      clip.id = `stage-material-clip-${++nextClipId}`;
+      clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
+      const outline = svgElement(document, 'path');
+      outline.setAttribute('d', data);
+      outline.setAttribute('clip-rule', 'evenodd');
+      clip.append(outline);
+      defs.append(clip);
+      layer.append(defs);
+      const clipped = svgElement(document, 'g');
+      clipped.setAttribute('clip-path', `url(#${clip.id})`);
+      const patches = svgElement(document, 'g');
+      clipped.append(patches);
+      const rest = binding.parts[index]!.contours.map(ring => ring.map(sample => sample.point));
+      const paths = gradientTrianglePaths(part.contours, rest, part.gradient.patches);
+      // Crisp rasterization can cover a shared mesh junction more than once.
+      // Opaque color patches are last-wins there. Alpha is painted just once:
+      // a native gradient for spatially constant alpha, otherwise a last-wins
+      // opaque grayscale mesh. Only the final outer clip smooths the boundary.
+      // The context only parses safe CSS colors; no pixels or raster artwork are
+      // produced. Strip stop-color alpha into the separately interpolated field.
+      const parser = colorParser ??= document.createElement('canvas').getContext('2d')!;
+      const stops = part.gradient.stops.map(stop => {
+        parser.fillStyle = stop.color;
+        const normalized = parser.fillStyle;
+        const components = normalized.startsWith('#')
+          ? [parseInt(normalized.slice(1,3),16),parseInt(normalized.slice(3,5),16),parseInt(normalized.slice(5,7),16),1]
+          : normalized.match(/[\d.]+/g)!.map(Number);
+        return { offset: stop.offset, red: components[0]!, green: components[1]!, blue: components[2]!,
+          alpha: (components[3] ?? 1)*stop.opacity*part.opacity };
+      });
+      const zeroVector = part.gradient.x1 === part.gradient.x2 && part.gradient.y1 === part.gradient.y2;
+      const uniformAlpha = zeroVector || stops.every(stop => Math.abs(stop.alpha-stops[0]!.alpha) <= Number.EPSILON);
+      const constantAlpha = zeroVector ? stops[stops.length-1]!.alpha : stops[0]!.alpha;
+      const mask = uniformAlpha && constantAlpha === 1 ? null : svgElement(document, 'mask');
+      if (mask) {
+        mask.id = `stage-material-alpha-${++nextClipId}`;
+        mask.setAttribute('maskUnits', 'userSpaceOnUse');
+        mask.setAttribute('maskContentUnits', 'userSpaceOnUse');
+        mask.setAttribute('mask-type', uniformAlpha ? 'alpha' : 'luminance');
+        mask.setAttribute('color-interpolation', 'sRGB');
+        mask.setAttribute('color-interpolation-filters', 'sRGB');
+        const bounds = pathGeometryBounds(parsePath(data));
+        // Resource padding preserves outer AA without inflating painted geometry.
+        mask.setAttribute('x', String(bounds.x-1));
+        mask.setAttribute('y', String(bounds.y-1));
+        mask.setAttribute('width', String(bounds.width+2));
+        mask.setAttribute('height', String(bounds.height+2));
+        defs.append(mask);
+        patches.setAttribute('mask', `url(#${mask.id})`);
+        if (uniformAlpha) {
+          // Keep the native gradient shader's opacity precision. Encoding a
+          // constant alpha as an RGB gray introduces a different byte rounding.
+          const gradient = svgElement(document, 'linearGradient');
+          gradient.id = `stage-material-uniform-alpha-${++nextClipId}`;
+          gradient.setAttribute('gradientUnits', 'userSpaceOnUse');
+          gradient.setAttribute('color-interpolation', 'sRGB');
+          gradient.setAttribute('x1', '0');
+          gradient.setAttribute('y1', '0');
+          gradient.setAttribute('x2', zeroVector ? '0' : '1');
+          gradient.setAttribute('y2', '0');
+          const firstPatch = part.gradient.patches[0];
+          if (firstPatch) gradient.setAttribute('gradientTransform', transformAttribute(firstPatch.transform, 'Material alpha'));
+          for (const stop of part.gradient.stops) {
+            const element = svgElement(document, 'stop');
+            element.setAttribute('offset', String(stop.offset));
+            element.setAttribute('stop-color', stop.color);
+            element.setAttribute('stop-opacity', String(stop.opacity));
+            gradient.append(element);
+          }
+          defs.append(gradient);
+          const area = svgElement(document, 'rect');
+          area.setAttribute('x', String(bounds.x-1));
+          area.setAttribute('y', String(bounds.y-1));
+          area.setAttribute('width', String(bounds.width+2));
+          area.setAttribute('height', String(bounds.height+2));
+          area.setAttribute('fill', `url(#${gradient.id})`);
+          area.setAttribute('fill-opacity', String(part.opacity));
+          mask.append(area);
+        }
+      }
+      const colorTemplate = svgElement(document, 'linearGradient');
+      colorTemplate.id = `stage-material-colors-${++nextClipId}`;
+      colorTemplate.setAttribute('color-interpolation', 'sRGB');
+      const alphaTemplate = mask && !uniformAlpha ? svgElement(document, 'linearGradient') : null;
+      if (alphaTemplate) {
+        alphaTemplate.id = `stage-material-opacity-${++nextClipId}`;
+        alphaTemplate.setAttribute('color-interpolation', 'sRGB');
+      }
+      for (const stop of stops) {
+        const color = svgElement(document, 'stop');
+        color.setAttribute('offset', String(stop.offset));
+        color.setAttribute('stop-color', `rgb(${stop.red},${stop.green},${stop.blue})`);
+        colorTemplate.append(color);
+        if (alphaTemplate) {
+          const alpha = svgElement(document, 'stop'), gray = 255*stop.alpha;
+          alpha.setAttribute('offset', String(stop.offset));
+          alpha.setAttribute('stop-color', `rgb(${gray},${gray},${gray})`);
+          alphaTemplate.append(alpha);
+        }
+      }
+      defs.append(colorTemplate);
+      if (alphaTemplate) defs.append(alphaTemplate);
+      for (const [patchIndex, patch] of part.gradient.patches.entries()) {
+        const gradient = svgElement(document, 'linearGradient'), alphaGradient = alphaTemplate ? svgElement(document, 'linearGradient') : null;
+        gradient.id = `stage-material-gradient-${++nextClipId}`;
+        if (alphaGradient) alphaGradient.id = `stage-material-gradient-${++nextClipId}`;
+        for (const field of alphaGradient ? [gradient,alphaGradient] : [gradient]) {
+          field.setAttribute('gradientUnits', 'userSpaceOnUse');
+          field.setAttribute('gradientTransform', transformAttribute(patch.transform, 'Material gradient'));
+          field.setAttribute('color-interpolation', 'sRGB');
+          field.setAttribute('x1', '0');
+          field.setAttribute('y1', '0');
+          field.setAttribute('x2', patch.constant === undefined ? '1' : '0');
+          field.setAttribute('y2', '0');
+        }
+        if (patch.constant === undefined) {
+          gradient.setAttribute('href', `#${colorTemplate.id}`);
+          if (alphaGradient && alphaTemplate) alphaGradient.setAttribute('href', `#${alphaTemplate.id}`);
+        } else {
+          let left = stops[0]!, right = left;
+          for (const stop of stops) {
+            if (stop.offset <= patch.constant) left = right = stop;
+            else { right = stop; break; }
+          }
+          const amount = right.offset === left.offset ? 0
+            : Math.max(0, Math.min(1, (patch.constant-left.offset)/(right.offset-left.offset)));
+          const color = svgElement(document, 'stop');
+          color.setAttribute('offset', '1');
+          color.setAttribute('stop-color', `rgb(${left.red+(right.red-left.red)*amount},${left.green+(right.green-left.green)*amount},${left.blue+(right.blue-left.blue)*amount})`);
+          gradient.append(color);
+          if (alphaGradient) {
+            const alpha = svgElement(document, 'stop'), gray = 255*(left.alpha+(right.alpha-left.alpha)*amount);
+            alpha.setAttribute('offset', '1');
+            alpha.setAttribute('stop-color', `rgb(${gray},${gray},${gray})`);
+            alphaGradient.append(alpha);
+          }
+        }
+        defs.append(gradient);
+        if (alphaGradient) defs.append(alphaGradient);
+        const path = svgElement(document, 'path'), alphaPath = alphaTemplate ? svgElement(document, 'path') : null;
+        path.dataset.materialTriangle = String(patchIndex);
+        for (const field of alphaPath ? [path,alphaPath] : [path]) {
+          field.setAttribute('d', paths[patchIndex]!);
+          field.setAttribute('stroke', 'none');
+          field.setAttribute('shape-rendering', 'crispEdges');
+        }
+        path.setAttribute('fill', `url(#${gradient.id})`);
+        patches.append(path);
+        if (mask && alphaPath && alphaGradient) {
+          alphaPath.setAttribute('fill', `url(#${alphaGradient.id})`);
+          mask.append(alphaPath);
+        }
+      }
+      if (!part.gradient.patches.length && !part.triangles.length) {
+        // A folded mesh has no truthful material interpolation. Keep the actual
+        // contour visible as a diagnostic, never invent a flat replacement paint.
+        const invalid = svgElement(document, 'path');
+        invalid.dataset.invalidMaterial = 'true';
+        invalid.setAttribute('d', data);
+        invalid.setAttribute('fill', 'none');
+        invalid.setAttribute('stroke', '#e6a14a');
+        invalid.setAttribute('stroke-opacity', String(part.opacity));
+        invalid.setAttribute('stroke-width', '1');
+        invalid.setAttribute('vector-effect', 'non-scaling-stroke');
+        layer.append(invalid);
+      }
+      layer.append(clipped);
+      elements.push(layer);
+    }
+    group.replaceChildren(...elements);
   }
 
 

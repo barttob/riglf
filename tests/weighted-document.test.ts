@@ -440,7 +440,7 @@ test('binding protection is atomic for hidden, locked and clipped leaves or ance
 
 test('unsupported geometry and numerical validation fail before publishing any partial binding', () => {
   const invalidPaths = [
-    path('bad', { paint: { ...PAINT, stroke: '#000' } }),
+    path('bad', { paint: { ...PAINT, stroke: '#000', dashArray: [2, 2] } }),
     path('bad', { commands: [{ type: 'M', x: 0, y: 0 }, { type: 'L', x: 5, y: 5 }] }),
     path('bad', { transform: [1, 0, 0, 0, 0, 0] }),
   ];
@@ -551,7 +551,7 @@ test('initial automatic candidates do not bind until Apply and reject unsupporte
   doc.undo(); assert.equal(doc.weightedBindings.size, 0);
   doc.setMode('pose');
   assert.throws(() => doc.applyAutomaticWeights('a', candidate.automatic!, 6), /Setup/);
-  const invalid = new ArtworkDocument(scene([path('bad', { paint: { ...PAINT, stroke: '#000' } })]));
+  const invalid = new ArtworkDocument(scene([path('bad', { paint: { ...PAINT, stroke: '#000', dashArray: [2, 2] } })]));
   chain(invalid);
   assert.throws(() => invalid.automaticWeightSource('bad'), /stroke/i);
 });
@@ -588,4 +588,62 @@ test('artboard resize changes canvas extents only, validates atomically, and sha
   const redo = doc.redoLabel;
   assert.equal(doc.resizeArtboard(20, 20), false);
   assert.equal(doc.redoLabel, redo, 'no-op resize preserves redo');
+});
+
+test('gradient fill and overlapping stroke retain their bind material frames through corrections, rest edits and artwork history', () => {
+  const definition = {
+    id: 'gradient', sourceId: 'original', units: 'objectBoundingBox' as const, transform: [1, .2, -.1, 1, .1, -.2] as Affine,
+    x1: { value: 0, unit: 'percent' as const }, y1: { value: 0, unit: 'number' as const },
+    x2: { value: 100, unit: 'percent' as const }, y2: { value: 1, unit: 'number' as const },
+    stops: [{ offset: 0, color: '#f80', opacity: .3 }, { offset: .4, color: 'blue', opacity: .7 }, { offset: 1, color: '#f0f', opacity: .5 }],
+  };
+  const leaf = path('a', { opacity: .7, paint: { ...PAINT, fill: 'url(#gradient)', stroke: 'url(#gradient)', strokeWidth: 12, strokeOpacity: .4 } });
+  const artwork: SvgScene = { ...scene([group('nested', [leaf], { transform: transform(13, 27, .3, 1.4, .8) })]), linearGradients: [definition] };
+  const doc = new ArtworkDocument(artwork), source = doc.scene;
+  const [first, second] = chain(doc), binding = bind(doc, ['a'], 4);
+  assert.deepEqual(binding.parts.map(part => part.layer), ['fill', 'stroke']);
+  const expected = multiply(authoredWorld(doc), multiply([80,0,0,10,0,-5], definition.transform));
+  for (const part of binding.parts) {
+    assert.deepEqual(part.gradient!.transform, expected, 'authored path bbox excludes the twelve-unit stroke');
+    assert.deepEqual(part.gradient!.stops, definition.stops);
+  }
+  const setup = evaluateWeighted(binding, doc.rig, 'setup');
+  assert.deepEqual(setup.warnings, binding.warnings, 'fill/stroke overlap is legitimate compositing, not a fold');
+  assert.ok(setup.parts.every(part => part.gradient!.patches.length === part.triangles.length / 3));
+  const fixed = restPoints(binding);
+  doc.setVertexWeight('a', second, [{ part: 0, contour: 0, vertex: 0 }], .25);
+  const corrected = doc.weightedBindings.get('a')!;
+  assert.equal(corrected.parts[0]!.gradient, binding.parts[0]!.gradient);
+  assert.deepEqual(corrected.manual, ['0:0:0']);
+  doc.applyAutomaticWeights('a', corrected.automatic!, 4, true);
+  const automatic = doc.weightedBindings.get('a')!;
+  assert.deepEqual(automatic.parts[0]!.contours[0]![0]!.influences, corrected.parts[0]!.contours[0]![0]!.influences);
+  doc.setBoneLength(first, 47);
+  const rebound = doc.weightedBindings.get('a')!;
+  near(restPoints(rebound), fixed);
+  assert.deepEqual(rebound.parts.map(part => part.gradient), binding.parts.map(part => part.gradient));
+  doc.select(['a']);
+  const delta = transform(8, -3, .2, 1.2, .9);
+  doc.transform(delta);
+  const moved = doc.weightedBindings.get('a')!;
+  for (let i = 0; i < moved.parts.length; i++) assert.deepEqual(moved.parts[i]!.gradient!.transform, multiply(delta, expected));
+  doc.undo(); assert.deepEqual(doc.weightedBindings.get('a')!.parts.map(part => part.gradient), rebound.parts.map(part => part.gradient));
+  doc.redo(); assert.equal(doc.weightedBindings.get('a'), moved);
+  doc.setMode('pose'); doc.setBoneLocal(second, transform(40, 0, .15));
+  const posed = evaluateWeighted(doc.weightedBindings.get('a')!, doc.rig, 'pose');
+  assert.ok(posed.parts.some(part => part.gradient!.patches.some(patch => patch.transform.some((value, i) => value !== setup.parts[0]!.gradient!.patches[0]!.transform[i]))));
+  doc.resetPose();
+  near(points(doc), restPoints(moved));
+  assert.equal(doc.scene.root.children[0]!.kind, 'group');
+  assert.equal(source.root.children[0]!.kind === 'group' && source.root.children[0]!.children[0], leaf, 'binding never replaces authored commands');
+  // Pose scaling does not propagate into child bases; collapse every driving
+  // palette explicitly instead of assuming the root also scales its children.
+  for (const bone of doc.rig.bones) {
+    const local = bone.restLocal;
+    doc.setBoneLocal(bone.id, [local[0] * .001, local[1] * .001, local[2], local[3], local[4], local[5]]);
+  }
+  const pinched = evaluateWeighted(doc.weightedBindings.get('a')!, doc.rig, 'pose');
+  assert.ok(pinched.warnings.some(warning => /pinching/.test(warning)));
+  assert.ok(pinched.parts.every(part => part.contours[0]!.length > 3 && !part.triangles.length && !part.gradient!.patches.length),
+    'Invalid material poses retain their actual contour geometry and warnings, never a flat replacement color');
 });

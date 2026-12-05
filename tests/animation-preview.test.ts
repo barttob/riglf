@@ -177,3 +177,38 @@ test('stage authoring inverts the authoritative rigid and weighted artwork previ
   assert.equal(artwork.root.children[0]!.transform[4], 10);
   assert.deepEqual(rig.pose.a, rig.bones[0]!.restLocal);
 });
+
+test('Animate transports gradient triangle fields and fill/stroke layers through the same shared world/local maps', () => {
+  const leaf: PathNode = { ...path('material', transform(8, 6, .1, 1.3, .7)),
+    paint: { ...PAINT, fill: 'url(#g)', stroke: 'url(#g)', strokeWidth: 3, strokeOpacity: .4 },
+    commands: parsePath('M0 0 C8 -4 15 -4 20 0 L20 10 Q10 15 0 10 Z') };
+  const artwork: SvgScene = { ...scene([group('outer', transform(20, 30, .2), [leaf])]), linearGradients: [{
+    id: 'g', sourceId: 'source-gradient', units: 'userSpaceOnUse', transform: [1,.2,-.3,1,2,-1],
+    x1: { value: 0, unit: 'number' }, y1: { value: 0, unit: 'number' },
+    x2: { value: 10, unit: 'percent' }, y2: { value: 5, unit: 'percent' },
+    stops: [{ offset: 0, color: 'red', opacity: .25 }, { offset: 1, color: 'blue', opacity: .8 }],
+  }] };
+  const rig = createRigBone(EMPTY_RIG, 'a', null, { x: 0, y: 0 }, { x: 80, y: 0 });
+  const world = evaluateRigid(artwork, rig, EMPTY_BINDINGS, 'setup').world(leaf.id);
+  const binding = createWeightedBinding(leaf, world, rig, 2, artwork), weighted = new Map([[leaf.id,binding]]);
+  const original = JSON.stringify({ artwork, rig, binding });
+  const source = clip([bone('a','rotation',.3),art('outer','rotation',.45),art(leaf.id,'x',19),art(leaf.id,'scaleY',1.2),art(leaf.id,'opacity',.35)]);
+  const frame = evaluateAnimationPreview(artwork,rig,EMPTY_BINDINGS,weighted,source,.75);
+  const skinned = evaluateWeighted(binding,frame.rig,'pose');
+  const actual = frame.weighted.get(leaf.id)!, local = frame.weightedLocal.get(leaf.id)!;
+  const baseWorld = evaluateRigid(artwork,frame.rig,EMPTY_BINDINGS,'pose').world(leaf.id);
+  assert.deepEqual(actual.parts.map(part => part.layer), ['fill','stroke']);
+  for (let p = 0; p < actual.parts.length; p++) {
+    const output = actual.parts[p]!, rendered = local.parts[p]!, base = skinned.parts[p]!;
+    assert.deepEqual(output.gradient!.stops, binding.parts[p]!.gradient!.stops);
+    assert.equal(output.opacity,binding.parts[p]!.opacity);
+    near(rendered.gradient!.transform,multiply(inverse(baseWorld),base.gradient!.transform));
+    for (let t = 0; t < output.gradient!.patches.length; t++) {
+      const patch = output.gradient!.patches[t]!, localPatch = rendered.gradient!.patches[t]!;
+      near(multiply(frame.artwork.get(leaf.id)!.world,localPatch.transform),patch.transform);
+      assert.deepEqual(patch.indices,base.gradient!.patches[t]!.indices);
+    }
+  }
+  assert.equal(frame.artwork.get(leaf.id)!.opacity,.35);
+  assert.equal(JSON.stringify({ artwork, rig, binding }),original);
+});

@@ -468,3 +468,24 @@ test('recommended automatic ranges fit the artwork, explicit bone influence wins
   assert.equal(tighter.preset, 'tight'); assert.equal(smoother.preset, 'smooth');
   assert.ok(tighter.bones[0]!.range < fitted.bones[0]!.range && fitted.bones[0]!.range < smoother.bones[0]!.range);
 });
+
+test('numeric and painted stroke corrections preserve advected gradient colors while changing the pose', () => {
+  const rig = rigWith(['a', 'b']), base = bindingWith(rig);
+  const binding: WeightedBinding = { ...base, parts: [{ ...base.parts[0]!, layer: 'stroke',
+    fill: 'url(#gradient-0)', gradient: { id: 'gradient-0', x1: 0, y1: 0, x2: 10, y2: 0, transform: IDENTITY,
+      stops: [{ offset: 0, color: '#f00', opacity: 0.4 }, { offset: 1, color: '#00f', opacity: 0.8 }] } }] };
+  const numeric = setWeightedVertexWeight(binding, rig, 'a', [VERTEX], 0.8);
+  const painted = applyWeightStroke(numeric, rig, 'b', [{ x: 10, y: 10 }], { operation: 'add', radius: 8, strength: 0.4 });
+  const posed = setRigLocal(rig, 'b', transform(0, 4, 0.1), 'pose');
+  for (const corrected of [numeric, painted]) {
+    const evaluated = evaluateWeighted(corrected, posed, 'pose');
+    assert.deepEqual(evaluated.warnings, []);
+    const part = evaluated.parts[0]!;
+    assert.ok(part.gradient, 'Weight corrections must keep the gradient paint');
+    const points = part.contours.flat(), rest = corrected.parts[0]!.contours.flat();
+    for (const patch of part.gradient.patches) {
+      const toMaterial = inverse(patch.transform);
+      for (const index of patch.indices) near(transformPoint(toMaterial, points[index]!).x, rest[index]!.point.x / 10);
+    }
+  }
+});

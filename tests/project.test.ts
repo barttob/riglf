@@ -58,6 +58,7 @@ interface FixturePath {
 }
 interface FixturePart {
   fill: unknown; opacity: unknown;
+  layer?: unknown;
   contours: FixtureArray<FixtureArray<{ point: { x: unknown; y: unknown }; influences: { bone: unknown; weight: unknown }[] }>>;
 }
 interface JsonArtboard {
@@ -92,7 +93,10 @@ function reject(change: (project: JsonFixture) => void, expected: RegExp): void 
   assert.throws(() => encodeProject(project), expected);
   if (JSON.stringify(project.artboards) !== before) {
     const board = structuredClone(project.artboards[0]);
-    for (const binding of board.document.weightedBindings) delete binding.automatic;
+    for (const binding of board.document.weightedBindings) {
+      delete binding.automatic;
+      for (const part of binding.parts) delete part.layer;
+    }
     assert.throws(() => decodeProject(JSON.stringify({
       format: PROJECT_FORMAT, version: 1, name: project.name, source: board.source, document: board.document, editor: board.editor,
     })), expected, 'The same malformed authoring data must also fail the strict v1 migrator');
@@ -381,7 +385,10 @@ interface LegacyFixture {
 }
 function legacyFixture() {
   const project = editable(), board = project.artboards[0];
-  for (const binding of board.document.weightedBindings) delete binding.automatic;
+  for (const binding of board.document.weightedBindings) {
+    delete binding.automatic;
+    for (const part of binding.parts) delete part.layer;
+  }
   return { format: project.format, version: 1, name: project.name, source: board.source, document: board.document, editor: board.editor };
 }
 
@@ -503,7 +510,8 @@ test('v2 static local gradients roundtrip with exact stops, units, transforms an
   const gradientPath = { ...restoredBoard.document.scene.root.children[1]!, clipPath: null };
   assert.equal(gradientPath.kind, 'path');
   if (gradientPath.kind !== 'path') throw new Error('Expected the rigid path fixture');
-  assert.throws(() => createWeightedBinding(gradientPath, IDENTITY, restoredBoard.document.rig, 8), /Gradient.*rigid binding/);
+  const weighted = createWeightedBinding(gradientPath, IDENTITY, restoredBoard.document.rig, 8, restoredBoard.document.scene);
+  assert.ok(weighted.parts.every(part => part.gradient?.id === 'gradient-0'));
   const legacy = { format: project.format, version: 1, name: project.name, source: board.source, document: board.document, editor: board.editor };
   assert.throws(() => decodeProject(JSON.stringify(legacy)), /linearGradients:.*Unknown field/);
 });
@@ -536,6 +544,55 @@ test('gradient codec rejects unsafe resources, noncanonical refs, malformed stop
   invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].offset = .9; p.artboards[0].document.scene.linearGradients[0].stops[1].offset = .5; }, /offset/);
   invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].color = 'url(https://evil.example/x)'; }, /color/);
   invalid(p => { p.artboards[0].document.scene.linearGradients[0].stops[0].opacity = 2; }, /opacity/);
-  invalid(p => { p.artboards[0].document.scene.root.children[0].paint.fill = 'url(#gradient-0)'; }, /Gradient.*rigid binding/);
+  invalid(p => { p.artboards[0].document.scene.root.children[0].paint.fill = 'url(#gradient-0)'; }, /gradient:.*material metadata/);
   invalid(p => { p.artboards[0].document.ids.usedNodeIds = p.artboards[0].document.ids.usedNodeIds.filter((id: string) => id !== 'gradient-0'); }, /usedNodeIds/);
+});
+
+test('v2 material gradients validate references, bounded frames, immutable definitions and layer overlap without repairing saved samples', () => {
+  const base = editable(), board = base.artboards[0], document = board.document;
+  document.scene.linearGradients = [{
+    id: 'material', sourceId: 'source-material', units: 'objectBoundingBox', transform: [1,.2,-.1,1,0,0],
+    x1: { value: 0, unit: 'percent' }, y1: { value: 0, unit: 'percent' },
+    x2: { value: 100, unit: 'percent' }, y2: { value: 100, unit: 'percent' },
+    stops: [{ offset: 0, color: '#f00', opacity: .25 }, { offset: 1, color: 'rgba(0,0,255,.5)', opacity: .75 }],
+  }];
+  const leaf = document.scene.root.children[0];
+  leaf.paint.fill = leaf.paint.stroke = 'url(#material)';
+  leaf.paint.strokeWidth = 6; leaf.paint.dashArray = [];
+  document.ids.usedNodeIds.push('material');
+  document.weightedBindings = [{ ...createWeightedBinding(leaf,IDENTITY,document.rig,4,document.scene), manual: ['0:0:0'] }];
+  assert.deepEqual(document.weightedBindings[0].parts.map((part: {layer:string}) => part.layer),['fill','stroke']);
+  const copy = decodeProject(encodeProject(base));
+  const resized = structuredClone(base), resizedDocument = resized.artboards[0].document;
+  resizedDocument.scene.linearGradients[0].units = 'userSpaceOnUse';
+  resizedDocument.weightedBindings = [createWeightedBinding(resizedDocument.scene.root.children[0],IDENTITY,resizedDocument.rig,4,resizedDocument.scene)];
+  const captured = resizedDocument.weightedBindings[0].parts.map((part: {gradient:unknown}) => part.gradient);
+  resizedDocument.scene.width *= 2; resizedDocument.scene.height *= 2;
+  resizedDocument.scene.viewBox.width *= 2; resizedDocument.scene.viewBox.height *= 2;
+  assert.deepEqual(decodeProject(encodeProject(resized)).artboards[0]!.document.weightedBindings[0]!.parts.map(part => part.gradient),captured,
+    'userSpace percentages retain their original bind-time viewport after an extent-only artboard resize');
+  assert.deepEqual(copy,base); assertFrozen(copy);
+  const invalid = (change: (p: typeof base) => void, expected: RegExp): void => {
+    const project = structuredClone(base); change(project);
+    assert.throws(() => decodeProject(JSON.stringify(project)),expected);
+    assert.throws(() => encodeProject(project),expected);
+  };
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.id = 'missing'; }, /gradient\.id:.*Unknown/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.href = 'https://evil.example/'; }, /href:.*Unknown/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].fill = 'url(other.svg#material)'; }, /fill:/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.transform[0] = 1e10; }, /gradient\.transform/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.stops[0].color = 'url(#material)'; }, /color:/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.stops[0].offset = .9; p.artboards[0].document.weightedBindings[0].parts[0].gradient.stops[1].offset = .5; }, /offset:/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.stops[0].opacity = 2; }, /opacity:/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.stops[0].color = 'green'; }, /normalized scene definition/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].gradient.x2 = 2; }, /normalized scene definition/);
+  invalid(p => { delete p.artboards[0].document.weightedBindings[0].parts[0].gradient; }, /fill:.*safe solid/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[0].layer = 'overlay'; }, /layer:/);
+  invalid(p => { p.artboards[0].document.weightedBindings[0].parts[1].layer = 'fill'; }, /overlap/);
+  const old = legacyFixture();
+  old.document.weightedBindings[0].parts[0].layer = 'fill';
+  assert.throws(() => decodeProject(JSON.stringify(old)), /layer:.*Unknown field/);
+  delete old.document.weightedBindings[0].parts[0].layer;
+  (old.document.weightedBindings[0].parts[0] as unknown as Record<string,unknown>).gradient = { id: 'material' };
+  assert.throws(() => decodeProject(JSON.stringify(old)), /gradient:.*Unknown field/);
 });

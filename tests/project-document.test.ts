@@ -219,3 +219,39 @@ test('project snapshots reject artwork, bone and weight previews instead of savi
   document.cancelGesture();
   assert.deepEqual(document.projectState(), before);
 });
+
+test('material gradients on overlapping fill/stroke survive manual corrections, rebind, Animate and editable reopen', () => {
+  const base = scene(), original = path('weighted');
+  const leaf: PathNode = { ...original, paint: { ...PAINT, fill: 'url(#material)', stroke: 'url(#material)', strokeWidth: 6, strokeOpacity: .4 }, opacity: .65 };
+  const artwork: SvgScene = { ...base, root: { ...base.root, children: [leaf] }, linearGradients: [{
+    id: 'material', sourceId: 'untrusted-original-id', units: 'objectBoundingBox', transform: [1,.1,.2,1,0,0],
+    x1: { value: 0, unit: 'percent' }, y1: { value: 0, unit: 'percent' },
+    x2: { value: 100, unit: 'percent' }, y2: { value: 100, unit: 'percent' },
+    stops: [{ offset: 0, color: '#f00', opacity: .4 }, { offset: 1, color: 'rgba(0,0,255,.7)', opacity: .8 }],
+  }] };
+  const document = new ArtworkDocument(artwork);
+  document.createBone(null,{ x: 0,y: 0 },{ x: 40,y: 0 });
+  document.createBone('bone-1',{ x: 40,y: 0 },{ x: 80,y: 0 });
+  document.select(['weighted']); document.bindWeighted(4);
+  const initial = document.weightedBindings.get('weighted')!;
+  document.setVertexWeight('weighted','bone-2',[{ part: 0,contour: 0,vertex: 0 }],.75);
+  document.setBoneLength('bone-1',44);
+  document.transform(transform(6,9,.2,1.2,.9));
+  const material = document.weightedBindings.get('weighted')!.parts.map(part => part.gradient);
+  document.setMode('pose'); document.setBoneLocal('bone-2',transform(40,0,.4));
+  document.setAnimating(true); document.createClip('Material bend');
+  document.insertKey('clip-1','bone','bone-2','rotation',1,.4);
+  const saved = document.projectState(), file = project(document), restoredFile = decodeProject(encodeProject(file));
+  const restored = ArtworkDocument.fromProject(restoredFile.artboards[0]!);
+  assert.deepEqual(restored.projectState(),saved);
+  assert.deepEqual(restored.weightedBindings.get('weighted')!.parts.map(part => part.gradient),material);
+  assert.deepEqual(restored.weightedBindings.get('weighted')!.manual,['0:0:0']);
+  assert.deepEqual(restored.weightedBindings.get('weighted')!.parts.map(part => part.layer),['fill','stroke']);
+  assert.deepEqual(restored.nodes.get('weighted')!.kind === 'path' && (restored.nodes.get('weighted') as PathNode).commands,original.commands);
+  assert.equal(restoredFile.artboards[0]!.source.originalSource,file.artboards[0]!.source.originalSource);
+  assert.notDeepEqual(material[0]!.transform,initial.parts[0]!.gradient!.transform);
+  assert.deepEqual(evaluateWeighted(restored.weightedBindings.get('weighted')!,restored.rig,'pose'),
+    evaluateWeighted(document.weightedBindings.get('weighted')!,document.rig,'pose'));
+  restored.setAnimating(false); restored.setMode('setup'); restored.select(['weighted']); restored.unbindWeighted();
+  assert.equal(restored.nodes.get('weighted')!.paint.fill,'url(#material)');
+});
