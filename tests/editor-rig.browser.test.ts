@@ -183,7 +183,7 @@ test('a detached child joint dropped near its parent tip snaps back on and follo
     const position = async (locator: typeof joint) => ({x:Number(await locator.getAttribute('cx')),y:Number(await locator.getAttribute('cy'))});
     // Detach by 30 units, then drop just off the tip: it snaps exactly onto it.
     await draw(page,{x:140,y:110},{x:140,y:140});
-    assert.ok(Math.abs((await position(joint)).y-140) < 1e-6);
+    assert.ok(Math.abs((await position(joint)).y-140) < 1e-4,'Drag detaches the joint by 30 units (pointer mapping is zoom-dependent float)');
     await draw(page,{x:140,y:140},{x:140.6,y:110.5});
     const snapped = await position(joint),tipPoint = await position(tip);
     assert.ok(Math.abs(snapped.x-tipPoint.x) < 1e-9 && Math.abs(snapped.y-tipPoint.y) < 1e-9,'Joint lands exactly on the parent tip');

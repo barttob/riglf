@@ -1056,6 +1056,8 @@ guideInput.addEventListener('change',async () => {
 
 let placeRequested = false;
 importButton.addEventListener('click',() => { placeRequested = false; fileInput.click(); },{signal});
+element('empty-import').addEventListener('click',() => importButton.click(),{signal});
+element('empty-open').addEventListener('click',() => openProjectButton.click(),{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
