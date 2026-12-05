@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileAnimation } from '../src/animation/clips.ts';
+import { blendClipValues, compileAnimation } from '../src/animation/clips.ts';
 import type { AnimationClip, ArtboardAnimation, Track } from '../src/animation/clips.ts';
 import { createSkeleton, forwardKinematics } from '../src/rig/skeleton.ts';
 import { transform } from '../src/math/affine.ts';
@@ -112,4 +112,22 @@ test('clips are scoped per artboard and reject ambiguous or invalid tracks', () 
   const second: AnimationClip = { ...clip, id: 'second', name: 'Other' };
   assert.equal(compileAnimation({ ...source, clips: [clip, second] }).length, 2);
   assert.equal(compileAnimation({ ...source, artboardId: 'other' })[0]!.name, 'Turn');
+});
+
+test('crossfade blending interpolates sampled values linearly, keeps unwrapped turns and rejects mismatched targets', () => {
+  const [a, b] = compileAnimation({ ...board(), clips: [
+    { id: 'a', name: 'A', duration: 2, tracks: [{ target: 'bone', id: 'root', property: 'rotation', keys: [{ time: 0, value: 0 }] }] },
+    { id: 'b', name: 'B', duration: 2, tracks: [{ target: 'bone', id: 'root', property: 'rotation', keys: [{ time: 0, value: 2 * Math.PI }] },
+      { target: 'artwork', id: 'shape', property: 'opacity', keys: [{ time: 0, value: 0.2 }] }] },
+  ] });
+  const from = a!.sample(0.5), to = b!.sample(1);
+  assert.deepEqual(blendClipValues(from, to, 0), { ...from, time: 1 });
+  assert.deepEqual(blendClipValues(from, to, 1), to);
+  const half = blendClipValues(from, to, 0.5);
+  assert.equal(half.time, 1);
+  assert.equal(half.bones.root!.rotation, Math.PI, 'a full authored turn blends through π, not the shortest path');
+  assert.ok(Math.abs(half.artwork.shape!.opacity - 0.5) < 1e-12);
+  assert.deepEqual(blendClipValues(from, to, 7), to, 'weights clamp to [0,1]');
+  assert.throws(() => blendClipValues({ ...from, bones: {} }, to, 0.5), /different targets: root/);
+  assert.deepEqual({ ...a!.evaluate(0.5).bonePose }, Object.fromEntries(Object.entries(from.bones).map(([id, v]) => [id, transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY)])));
 });

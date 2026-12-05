@@ -1,5 +1,5 @@
-import { evaluateAnimationPreview, type AnimationPreview } from '../animation/preview.ts';
-import type { AnimationClip } from '../animation/clips.ts';
+import { evaluateAnimationValues, sampleAnimation, type AnimationPreview } from '../animation/preview.ts';
+import type { AnimationClip, ClipValues } from '../animation/clips.ts';
 import type { PathCommand } from '../import/path.ts';
 import type { Affine } from '../math/affine.ts';
 import { parseBoundedJson, playbackValidator, stringifyBounded, type PlaybackDocument } from '../project/codec.ts';
@@ -203,13 +203,26 @@ export function decodeRuntimeAsset(source: string): RuntimeAsset {
   return validate(parseBoundedJson(source));
 }
 const REST_CLIP: AnimationClip = Object.freeze({ id: 'rest', name: 'Rest', duration: 1, tracks: Object.freeze([]) });
-/** Evaluate a clip (or the rest pose for `null`) with the same shared evaluator the editor previews use. */
-export function evaluateRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false): AnimationPreview {
+function preparedBoard(asset: RuntimeAsset, artboardId: string): Prepared {
   const board = asset.artboards.find(candidate => candidate.id === artboardId);
   if (!board) throw new Error(`Unknown runtime artboard ${artboardId}`);
   const doc = prepared.get(board);
   if (!doc) throw new Error('Runtime artboards must come from decodeRuntimeAsset or compileRuntimeAsset');
+  return doc;
+}
+/** Absolute local values of a clip (or the rest pose for `null`), before blending or overrides. */
+export function sampleRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false): ClipValues {
+  const doc = preparedBoard(asset, artboardId);
   const clip = clipId === null ? REST_CLIP : doc.clips.find(candidate => candidate.id === clipId);
   if (!clip) throw new Error(`Unknown clip ${clipId} on artboard ${artboardId}`);
-  return evaluateAnimationPreview(doc.scene, doc.rig, doc.rigidMap, doc.weightedMap, clip, seconds, loop);
+  return sampleAnimation(doc.scene, doc.rig, clip, seconds, loop);
+}
+/** Shared deformation/artwork frame from sampled, blended or overridden values. */
+export function evaluateRuntimeValues(asset: RuntimeAsset, artboardId: string, values: ClipValues): AnimationPreview {
+  const doc = preparedBoard(asset, artboardId);
+  return evaluateAnimationValues(doc.scene, doc.rig, doc.rigidMap, doc.weightedMap, values);
+}
+/** Evaluate a clip (or the rest pose for `null`) with the same shared evaluator the editor previews use. */
+export function evaluateRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false): AnimationPreview {
+  return evaluateRuntimeValues(asset, artboardId, sampleRuntimeClip(asset, artboardId, clipId, seconds, loop));
 }

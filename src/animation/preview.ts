@@ -4,7 +4,7 @@ import { evaluateRigid, type RigidBindings } from '../rig/binding.ts';
 import { evaluateWeighted, transformWeightedEvaluation, type WeightedBindings, type WeightedEvaluation } from '../rig/weighted.ts';
 import type { SceneNode, SvgScene } from '../scene/types.ts';
 import { animationDefaults, decomposeTransform } from './authoring.ts';
-import { compileAnimation, type AnimationClip, type ClipEvaluator } from './clips.ts';
+import { compileAnimation, type AnimationClip, type ClipEvaluator, type ClipValues } from './clips.ts';
 
 export interface PreviewArtwork {
   /** Evaluated parent-local matrix, including independent binding compensation. */
@@ -32,35 +32,31 @@ interface IndexedNode {
   readonly parent: string | null;
   readonly baseline: Baseline;
 }
-interface CompiledPreview {
-  readonly evaluator: ClipEvaluator;
+interface CompiledRest {
   readonly bones: ReadonlyMap<string, Baseline>;
   readonly nodes: readonly IndexedNode[];
+  readonly clips: WeakMap<AnimationClip, ClipEvaluator>;
 }
-const compiled = new WeakMap<SvgScene, WeakMap<RigState['bones'], WeakMap<AnimationClip, CompiledPreview>>>();
+const compiled = new WeakMap<SvgScene, WeakMap<RigState['bones'], CompiledRest>>();
 function baseline(matrix: Affine): Baseline {
   const { values, residual } = decomposeTransform(matrix);
   return { matrix, residual, inverse: inverse(matrix),
     trs: transform(values.x, values.y, values.rotation, values.scaleX, values.scaleY) };
 }
-function compile(scene: SvgScene, rig: RigState, clip: AnimationClip): CompiledPreview {
+function compileRest(scene: SvgScene, rig: RigState): CompiledRest {
   let rests = compiled.get(scene);
   if (!rests) { rests = new WeakMap(); compiled.set(scene, rests); }
-  let clips = rests.get(rig.bones);
-  if (!clips) { clips = new WeakMap(); rests.set(rig.bones, clips); }
-  const cached = clips.get(clip);
+  const cached = rests.get(rig.bones);
   if (cached) return cached;
-  const evaluator = compileAnimation({ artboardId: scene.root.id,
-    defaults: animationDefaults(scene, rig), clips: [clip] })[0]!;
   const nodes: IndexedNode[] = [];
   const visit = (node: SceneNode, parent: string | null): void => {
     nodes.push({ node, parent, baseline: baseline(node.transform) });
     if (node.kind === 'group') for (const child of node.children) visit(child, node.id);
   };
   visit(scene.root, null);
-  const result = { evaluator, nodes,
+  const result = { nodes, clips: new WeakMap<AnimationClip, ClipEvaluator>(),
     bones: new Map(rig.bones.map(bone => [bone.id, baseline(bone.restLocal)])) };
-  clips.set(clip, result);
+  rests.set(rig.bones, result);
   return result;
 }
 function animatedMatrix(sample: Affine, rest: Baseline): Affine {
@@ -70,20 +66,45 @@ function animatedMatrix(sample: Affine, rest: Baseline): Affine {
     ? rest.matrix : multiply(sample, rest.residual);
 }
 
-/** Read-only shared preview. Absolute local TRS replaces rest TRS, preserving QR residuals.
+/** Absolute local values of `clip` at `seconds`, before blending, overrides or deformation. */
+export function sampleAnimation(scene: SvgScene, rig: RigState, clip: AnimationClip, seconds: number, loop = false): ClipValues {
+  const rest = compileRest(scene, rig);
+  let evaluator = rest.clips.get(clip);
+  if (!evaluator) {
+    evaluator = compileAnimation({ artboardId: scene.root.id, defaults: animationDefaults(scene, rig), clips: [clip] })[0]!;
+    rest.clips.set(clip, evaluator);
+  }
+  return evaluator.sample(seconds, loop);
+}
+
+/** Read-only shared preview of one clip; see `evaluateAnimationValues`. */
+export function evaluateAnimationPreview(
+  scene: SvgScene, rig: RigState, bindings: RigidBindings, weighted: WeightedBindings,
+  clip: AnimationClip, seconds: number, loop = false,
+): AnimationPreview {
+  return evaluateAnimationValues(scene, rig, bindings, weighted, sampleAnimation(scene, rig, clip, seconds, loop));
+}
+
+/** Shared frame from sampled (possibly blended/overridden) values. Absolute local TRS replaces rest TRS, preserving QR residuals.
  * Bone deformation is evaluated first. Artwork animation then applies its local delta
  * relative to the authored local matrix, transported through the bone-evaluated world.
  * Descendants inherit artwork deltas, but independently bound descendants never inherit
  * an ancestor's bone motion twice. Weighted samples receive the same artwork-only warp
  * after skinning, rather than cancelling animation through inverse DOM compensation. */
-export function evaluateAnimationPreview(
-  scene: SvgScene, rig: RigState, bindings: RigidBindings, weighted: WeightedBindings,
-  clip: AnimationClip, seconds: number, loop = false,
+export function evaluateAnimationValues(
+  scene: SvgScene, rig: RigState, bindings: RigidBindings, weighted: WeightedBindings, values: ClipValues,
 ): AnimationPreview {
-  const cache = compile(scene, rig, clip);
-  const sample = cache.evaluator.evaluate(seconds, loop);
+  const cache = compileRest(scene, rig);
+  const matrixOf = (v: ClipValues['bones'][string] | undefined, label: string): Affine => {
+    if (!v) throw new Error(`Missing animation values for ${label}`);
+    return transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY);
+  };
+  const sample = { time: values.time, artwork: Object.fromEntries(cache.nodes.map(({ node }) => {
+    const v = values.artwork[node.id];
+    return [node.id, { transform: matrixOf(v, node.id), opacity: v!.opacity }];
+  })) };
   const pose: Record<string, Affine> = Object.create(null);
-  for (const [id, rest] of cache.bones) pose[id] = animatedMatrix(sample.bonePose[id]!, rest);
+  for (const [id, rest] of cache.bones) pose[id] = animatedMatrix(matrixOf(values.bones[id], id), rest);
   const evaluatedRig: RigState = Object.freeze({ bones: rig.bones, pose: Object.freeze(pose) });
   const base = evaluateRigid(scene, evaluatedRig, bindings, 'pose');
   const artwork = new Map<string, PreviewArtwork>();

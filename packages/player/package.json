@@ -1,0 +1,25 @@
+{
+  "name": "@riglf/player",
+  "version": "0.1.0",
+  "description": "Framework-independent canvas player for Riglf runtime animation assets, with an optional thin React wrapper.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./types/player/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./types/player/react.d.ts",
+      "import": "./dist/react.js"
+    }
+  },
+  "files": ["dist", "types"],
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true }
+  }
+}

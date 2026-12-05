@@ -51,10 +51,17 @@ export interface EvaluatedClip {
   readonly bonePose: Readonly<Record<string, Affine>>;
   readonly artwork: Readonly<Record<string, { readonly transform: Affine; readonly opacity: number }>>;
 }
+/** Sampled absolute local values for every target, before matrices are built. */
+export interface ClipValues {
+  readonly time: number;
+  readonly bones: Readonly<Record<string, TransformValues>>;
+  readonly artwork: Readonly<Record<string, ArtworkValues>>;
+}
 export interface ClipEvaluator {
   readonly id: string;
   readonly name: string;
   readonly duration: number;
+  sample(seconds: number, loop?: boolean): ClipValues;
   evaluate(seconds: number, loop?: boolean): EvaluatedClip;
 }
 const properties: readonly string[] = ['x', 'y', 'rotation', 'scaleX', 'scaleY'];
@@ -158,29 +165,58 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
       });
       return { ...track, keys };
     });
-    return Object.freeze({ id: clip.id, name: clip.name, duration,
+    const sampleAt = (seconds: number, loop = false): ClipValues => {
+      finite(seconds);
+      // Play-once includes the final key; loops use [0,duration), including
+      // negative pre-roll. A repeated terminal key is authored, never inserted.
+      const remainder = seconds % duration;
+      const time = loop ? (remainder < 0 ? remainder + duration : remainder === 0 ? 0 : remainder)
+        : Math.max(0, Math.min(duration, seconds));
+      const boneValues: Record<string, { -readonly [K in keyof TransformValues]: number }> = Object.create(null);
+      const artValues: Record<string, { -readonly [K in keyof ArtworkValues]: number }> = Object.create(null);
+      for (const [id, value] of bones) boneValues[id] = { ...value };
+      for (const [id, value] of artwork) artValues[id] = { ...value };
+      for (const track of tracks) {
+        const value = sample(track.keys, time);
+        if (track.target === 'bone') boneValues[track.id]![track.property] = value;
+        else artValues[track.id]![track.property] = value;
+      }
+      return Object.freeze({ time, bones: boneValues, artwork: artValues });
+    };
+    return Object.freeze({ id: clip.id, name: clip.name, duration, sample: sampleAt,
       evaluate(seconds: number, loop = false): EvaluatedClip {
-        finite(seconds);
-        // Play-once includes the final key; loops use [0,duration), including
-        // negative pre-roll. A repeated terminal key is authored, never inserted.
-        const remainder = seconds % duration;
-        const time = loop ? (remainder < 0 ? remainder + duration : remainder === 0 ? 0 : remainder)
-          : Math.max(0, Math.min(duration, seconds));
-        const boneValues = new Map([...bones].map(([id, value]) => [id, { ...value }]));
-        const artValues = new Map([...artwork].map(([id, value]) => [id, { ...value }]));
-        for (const track of tracks) {
-          const value = sample(track.keys, time);
-          if (track.target === 'bone') boneValues.get(track.id)![track.property] = value;
-          else artValues.get(track.id)![track.property] = value;
-        }
+        const { time, bones: boneValues, artwork: artValues } = sampleAt(seconds, loop);
         const bonePose: Record<string, Affine> = Object.create(null);
         const art: Record<string, { transform: Affine; opacity: number }> = Object.create(null);
-        for (const [id, v] of boneValues) bonePose[id] = Object.freeze(transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY));
-        for (const [id, v] of artValues) art[id] = Object.freeze({
+        for (const [id, v] of Object.entries(boneValues)) bonePose[id] = Object.freeze(transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY));
+        for (const [id, v] of Object.entries(artValues)) art[id] = Object.freeze({
           transform: Object.freeze(transform(v.x, v.y, v.rotation, v.scaleX, v.scaleY)), opacity: v.opacity,
         });
         return Object.freeze({ time, bonePose: Object.freeze(bonePose), artwork: Object.freeze(art) });
       },
     });
   }));
+}
+
+/** Linear blend of absolute values (rotation in unwrapped radians, so blends follow
+ * authored turns rather than shortest paths). `weight` 0 = `from`, 1 = `to`; time is `to`'s. */
+export function blendClipValues(from: ClipValues, to: ClipValues, weight: number): ClipValues {
+  finite(weight);
+  const w = Math.max(0, Math.min(1, weight));
+  const lerp = (a: number, b: number): number => a * (1 - w) + b * w;
+  const trs = (a: TransformValues, b: TransformValues): TransformValues => ({ x: lerp(a.x, b.x), y: lerp(a.y, b.y),
+    rotation: lerp(a.rotation, b.rotation), scaleX: lerp(a.scaleX, b.scaleX), scaleY: lerp(a.scaleY, b.scaleY) });
+  const source = <T>(values: Readonly<Record<string, T>>, id: string): T => {
+    const value = values[id];
+    if (!value) throw new Error(`Cannot blend clips with different targets: ${id}`);
+    return value;
+  };
+  const bones: Record<string, TransformValues> = Object.create(null);
+  const artwork: Record<string, ArtworkValues> = Object.create(null);
+  for (const [id, b] of Object.entries(to.bones)) bones[id] = trs(source(from.bones, id), b);
+  for (const [id, b] of Object.entries(to.artwork)) {
+    const a = source(from.artwork, id);
+    artwork[id] = { ...trs(a, b), opacity: lerp(a.opacity, b.opacity) };
+  }
+  return Object.freeze({ time: to.time, bones, artwork });
 }

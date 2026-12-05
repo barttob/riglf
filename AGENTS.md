@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–15 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, a playback-only runtime asset compiler (`src/runtime/asset.ts`), and a framework-independent canvas player (`src/player/`). Player integrations and production exports (steps 16+) are not implemented.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–16 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, a playback-only runtime asset compiler (`src/runtime/asset.ts`), and a framework-independent canvas player (`src/player/`) with crossfade, bone overrides, events, the `@riglf/player` package and a thin React wrapper. SVG baking and editor exports (steps 17+) are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -68,6 +68,8 @@ Planned boundaries remain separate: sanitizing importer, normalized scene, rig, 
 - `src/animation/`: clip evaluation, animation defaults/QR decomposition, shared preview frames.
 - `src/project/`: editable project schema, strict bounded codec, IndexedDB autosave.
 - `editor/`: real workspace HTML and centralized theme/layout CSS.
+- `src/runtime/`, `src/player/`: playback-only asset codec and the framework-independent canvas player (`react.ts` is the only React-dependent module).
+- `packages/player/`, `examples/`: the `@riglf/player` package manifest/docs (built `dist/`, `types/` are ignored) and its plain HTML/React consumer examples.
 
 Do not treat future modules or package layouts as already established.
 

@@ -1,7 +1,7 @@
 import { parsePath } from '../src/import/path.ts';
 import { IDENTITY, inverse, transform } from '../src/math/affine.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION, type ProjectFile } from '../src/project/types.ts';
-import { createRigBone, EMPTY_RIG, evaluateRig } from '../src/rig/authoring.ts';
+import { createRigBone, EMPTY_RIG, evaluateRig, renameRigBone } from '../src/rig/authoring.ts';
 import { createWeightedBinding } from '../src/rig/weighted.ts';
 import { compileRuntimeAsset, encodeRuntimeAsset } from '../src/runtime/asset.ts';
 import type { PaintStyle, PathNode, SvgScene } from '../src/scene/types.ts';
@@ -19,6 +19,7 @@ export function armProject(): ProjectFile {
     commands: parsePath('M20 20 H40 V40 H20 Z') };
   let rig = createRigBone(EMPTY_RIG, 'bone-1', null, { x: 60, y: 110 }, { x: 140, y: 110 });
   rig = createRigBone(rig, 'bone-2', 'bone-1', { x: 140, y: 110 }, { x: 220, y: 110 });
+  rig = renameRigBone(renameRigBone(rig, 'bone-1', 'upper'), 'bone-2', 'forearm');
   const scene: SvgScene = { width: 320, height: 240, viewBox: { minX: 0, minY: 0, width: 320, height: 240 }, preserveAspectRatio: 'xMidYMid meet',
     title: '', description: '', clipPaths: [],
     linearGradients: [{ id: 'gradient-0', sourceId: 'hand-gradient', units: 'objectBoundingBox', transform: IDENTITY,
@@ -35,8 +36,10 @@ export function armProject(): ProjectFile {
           { target: 'bone', id: 'bone-2', property: 'rotation', keys: [{ time: 0, value: 0, easing: { kind: 'cubic', x1: 0.4, y1: 0, x2: 0.6, y2: 1 } },
             { time: 1, value: -Math.PI / 3, easing: { kind: 'cubic', x1: 0.4, y1: 0, x2: 0.6, y2: 1 } }, { time: 2, value: 0 }] },
           { target: 'artwork', id: 'node-3', property: 'opacity', keys: [{ time: 0, value: 0.6 }, { time: 1, value: 1 }, { time: 2, value: 0.6 }] },
+        ] }, { id: 'clip-2', name: 'Raise', duration: 2, tracks: [
+          { target: 'bone', id: 'bone-1', property: 'rotation', keys: [{ time: 0, value: -0.5 }, { time: 1, value: -0.6 }, { time: 2, value: -0.5 }] },
         ] }],
-        ids: { nextNode: 4, nextBone: 3, nextClip: 2, usedNodeIds: ['node-0', 'node-1', 'node-2', 'node-3', 'gradient-0'] } },
+        ids: { nextNode: 4, nextBone: 3, nextClip: 3, usedNodeIds: ['node-0', 'node-1', 'node-2', 'node-3', 'gradient-0'] } },
       editor: { mode: 'animate', selection: [], boneSelection: null, rigVisible: true, meshVisible: false, expanded: ['node-0'],
         camera: { x: 0, y: 0, zoom: 1 }, timeline: { clipId: 'clip-1', seconds: 0, fps: 30, speed: 1, loop: true } } }] };
 }

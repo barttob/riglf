@@ -1,14 +1,18 @@
 import { context } from 'esbuild';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { armAssetJson } from './arm-asset.ts';
+import { packagePlayer } from './package-player.ts';
 
 export interface PlayerServer { readonly url: string; close(): Promise<void> }
-/** Serves the standalone player page; writes the example arm asset to .proof/arm.riglf.json. */
+/** Serves the player page (/player/) and the package examples (/examples/html/, /examples/react/).
+ * Builds packages/player first and writes the example arm asset to .proof/arm.riglf.json. */
 export async function startPlayerServer(port = 0): Promise<PlayerServer> {
   await mkdir('.proof', { recursive: true });
   await writeFile('.proof/arm.riglf.json', armAssetJson());
-  const build = await context({entryPoints:['src/player/demo.ts'],bundle:true,format:'esm',target:'es2023',
-    outfile:'.proof/player.js',sourcemap:true,logLevel:'warning'});
+  await packagePlayer();
+  // The React example resolves @riglf/player through node_modules to the built package.
+  const build = await context({entryPoints:{player:'src/player/demo.ts','react-example':'examples/react/main.ts'},bundle:true,format:'esm',
+    target:'es2023',outdir:'.proof',sourcemap:true,logLevel:'warning',define:{'process.env.NODE_ENV':'"production"'}});
   try {
     const server = await build.serve({host:'127.0.0.1',port,servedir:'.'});
     return {url:`http://127.0.0.1:${server.port}/player/`,close:() => build.dispose()};

@@ -13,20 +13,26 @@
     "test": "node --test tests/math.test.ts tests/geometry.test.ts tests/strokes.test.ts tests/material-gradient.test.ts tests/svg.test.ts tests/import-geometry.test.ts tests/editor-document.test.ts tests/editor-workspace.test.ts tests/rig-authoring.test.ts tests/rig-guide.test.ts tests/rigid-binding.test.ts tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/weight-edit.test.ts tests/clips.test.ts tests/timeline.test.ts tests/animation-preview.test.ts tests/project.test.ts tests/project-document.test.ts tests/autosave.test.ts tests/runtime.test.ts",
     "proof": "node scripts/proof.ts",
     "player": "node scripts/player.ts",
-    "test:browser": "node --test tests/proof.browser.test.ts tests/import.browser.test.ts tests/characters.browser.test.ts tests/editor.browser.test.ts tests/editor-artboards.browser.test.ts tests/editor-edits.browser.test.ts tests/editor-rig.browser.test.ts tests/editor-rig-guide.browser.test.ts tests/editor-binding.browser.test.ts tests/editor-weighted.browser.test.ts tests/editor-weighted-paint.browser.test.ts tests/editor-weights.browser.test.ts tests/editor-timeline.browser.test.ts tests/editor-project.browser.test.ts tests/editor-autosave.browser.test.ts tests/player.browser.test.ts",
+    "package:player": "node scripts/package-player.ts",
+    "test:browser": "node --test tests/proof.browser.test.ts tests/import.browser.test.ts tests/characters.browser.test.ts tests/editor.browser.test.ts tests/editor-artboards.browser.test.ts tests/editor-edits.browser.test.ts tests/editor-rig.browser.test.ts tests/editor-rig-guide.browser.test.ts tests/editor-binding.browser.test.ts tests/editor-weighted.browser.test.ts tests/editor-weighted-paint.browser.test.ts tests/editor-weights.browser.test.ts tests/editor-timeline.browser.test.ts tests/editor-project.browser.test.ts tests/editor-autosave.browser.test.ts tests/player.browser.test.ts tests/player-integration.browser.test.ts",
     "test:import": "npm run typecheck && node --test tests/import-geometry.test.ts tests/import.browser.test.ts tests/characters.browser.test.ts",
     "test:editor": "npm run typecheck && node --test tests/math.test.ts tests/strokes.test.ts tests/material-gradient.test.ts tests/editor-document.test.ts tests/editor-workspace.test.ts tests/rig-authoring.test.ts tests/rig-guide.test.ts tests/rigid-binding.test.ts tests/weighted-binding.test.ts tests/weighted-document.test.ts tests/weight-edit.test.ts tests/clips.test.ts tests/timeline.test.ts tests/animation-preview.test.ts tests/project.test.ts tests/project-document.test.ts tests/autosave.test.ts tests/runtime.test.ts tests/characters.browser.test.ts tests/editor.browser.test.ts tests/editor-artboards.browser.test.ts tests/editor-edits.browser.test.ts tests/editor-rig.browser.test.ts tests/editor-rig-guide.browser.test.ts tests/editor-binding.browser.test.ts tests/editor-weighted.browser.test.ts tests/editor-weighted-paint.browser.test.ts tests/editor-weights.browser.test.ts tests/editor-timeline.browser.test.ts tests/editor-project.browser.test.ts tests/editor-autosave.browser.test.ts",
     "check": "npm run typecheck && npm test && npm run test:browser"
   },
   "devDependencies": {
-    "typescript": "7.0.2",
+    "@riglf/player": "file:packages/player",
+    "@types/clipper-lib": "6.4.0",
     "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
     "playwright": "1.65.2",
-    "@types/clipper-lib": "6.4.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2"
   },
   "dependencies": {
-    "earcut": "3.2.4",
-    "clipper-lib": "6.4.2"
+    "clipper-lib": "6.4.2",
+    "earcut": "3.2.4"
   }
 }

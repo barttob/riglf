@@ -25,8 +25,8 @@ async function open(source: { src: string } | { source: string }, label: string)
   const current = ++generation;
   report(`Loading ${label}…`);
   try {
-    const next = await AnimationPlayer.load({ canvas, ...source, loop: loop.checked, speed: Number(speed.value), fit: fit.value as Fit,
-      onError: error => report(error.message, true) });
+    const next = await AnimationPlayer.load({ canvas, ...source, loop: loop.checked, speed: Number(speed.value), fit: fit.value as Fit });
+    next.on('error', event => report(event.error.message, true));
     if (current !== generation) { next.destroy(); return; }
     player?.destroy();
     player = next;

@@ -259,15 +259,45 @@ player.play('Bend', { loop: true }); player.pause(); player.seek(0.5); player.se
 player.setLoop(false); player.setFit('cover'); player.resize(400, 300); player.destroy();
 ```
 
-- **Loading:** exactly one of `src`, `source` or `asset`; `signal` aborts the fetch. Network, HTTP and validation failures reject with `Could not load animation …` / `Invalid animation asset: <path>: …`; nothing is drawn. Options: `artboard`, `clip` (ID or name; rest pose when the artboard has none), `autoplay` (true), `loop` (true), `speed` (positive), `fit`, `pixelRatio`, `background` (null keeps the canvas transparent), `onError`.
+- **Loading:** exactly one of `src`, `source` or `asset`; `signal` aborts the fetch. Network, HTTP and validation failures reject with `Could not load animation …` / `Invalid animation asset: <path>: …`; nothing is drawn. Options: `artboard`, `clip` (ID or name; rest pose when the artboard has none), `autoplay` (true), `loop` (true), `speed` (positive), `fit`, `pixelRatio`, `background` (null keeps the canvas transparent). Frame errors arrive as the `error` event (step 16).
 - **Timing:** absolute clip seconds from the shared evaluator. Loops wrap to `[0,duration)`; play-once clamps and stops on the final frame. A frame step is capped at 0.1 s, so a hidden tab or stall resumes where it stopped instead of jumping ahead. Hidden pages get no rAF callbacks.
 - **Layout:** `contain`/`cover`/`fill`/`none` (1 artboard unit = 1 CSS px), centered. A `ResizeObserver` and a `devicePixelRatio` media query keep the backing store at CSS size × ratio. A canvas with no author CSS size gets its initial CSS size pinned, so the DPR backing store cannot grow it.
 - **Rendering:** Canvas 2D with SVG semantics: `display:none` subtrees skipped, group/fill+stroke opacity composited once through scratch layers, local clip paths (`userSpaceOnUse`/`objectBoundingBox`), static linear gradients drawn in gradient space (strokes via a scratch mask), and dashes/caps/joins. Weighted parts use the editor's `smoothPath` outlines and material-gradient patches.
 - **Cleanup:** `destroy()` is idempotent. It cancels rAF, disconnects observers and listeners, frees scratch canvases and clears the canvas; later calls throw.
 
-Known limits: a clip whose shapes mix `clip-rule`s is combined with `nonzero`. Weighted material patches are antialiased individually, so faint seams can show where their stop alpha is below 1 (the editor uses crisp edges with a separate alpha mask). Gradient stops interpolate in canvas (premultiplied) space. Crossfade, bone overrides, events, reduced motion and packaging are step 16.
+Known limits: a clip whose shapes mix `clip-rule`s is combined with `nonzero`. Weighted material patches are antialiased individually, so faint seams can show where their stop alpha is below 1 (the editor uses crisp edges with a separate alpha mask). Gradient stops interpolate in canvas (premultiplied) space. Crossfade, bone overrides, events, reduced motion and packaging follow in step 16.
 
 Focused acceptance: `node --test tests/player.browser.test.ts` (Chromium, DPR 2). It checks that no editor or third-party requests are made and that the backing store is CSS size × 2. It checks that playback advances, that the canvas stays transparent, and that seeking shows the rest arm, the −60° elbow bend, the rigid hand following and the animated marker opacity at the expected pixels. It also checks loop wrap, the play-once final frame, resizing both through the viewport and through `resize()`, `destroy()` stopping and clearing, and the 404 and wrong-format load errors. Screenshot: `.proof/player.png`.
+
+## Player controls and integrations (step 16)
+
+```sh
+npm run package:player   # build packages/player (dist + types), typecheck examples as a consumer, print size
+npm run player           # also serves /examples/html/ and /examples/react/ on port 2138
+```
+
+The full integration guide and API table are in `packages/player/README.md`. It covers plain HTML, React, precedence, hidden/offscreen behavior, reduced motion and the poster fallback.
+
+- **Shared evaluation:** `ClipEvaluator.sample` returns absolute TRS/opacity values; `evaluate` now builds its matrices from them. `blendClipValues` blends two samples linearly (unwrapped rotation). `evaluateAnimationValues` is the shared deformation path, and `evaluateAnimationPreview` is that path applied to one clip sample. The runtime exposes `sampleRuntimeClip` and `evaluateRuntimeValues`. The editor, `evaluateRuntimeClip` and the player all run through the same function, so crossfade and overrides add no second animation path.
+- **Crossfade:** linear weight over the given duration. The outgoing clip keeps its own clock and loop mode. Seeking or `play(clip)` cancels the fade, and a play-once target only ends (`animationEnd`) after the fade finishes.
+- **Overrides:** precedence is override > blend > clip > rest, per bone property, applied before skinning.
+- **Events:** `play`, `pause`, `loop`, `animationEnd`, `crossFadeEnd`, `error`. They are emitted after the frame is drawn. The `onError` option was replaced by the `error` event.
+- **Package:** `@riglf/player` (`packages/player`, linked into `node_modules` as a `file:` dev dependency for the examples) exports `.` and `./react`, with React as an optional peer. Declarations are emitted by `tsconfig.player.json`.
+- **Size:** measured with `npm run package:player`: the core bundle is 180,353 bytes minified, 54,698 bytes gzip. That includes the shared runtime validator and the deformation geometry; no budget has been set yet. Load time and frame cost on target devices have not been measured.
+- **Example asset:** the arm asset now has two clips, **Bend** and **Raise**, and bones named `upper` and `forearm`.
+
+Focused acceptance: `node --test tests/clips.test.ts` covers blend endpoints, midpoint, unwrapped turns, clamping and mismatched targets. `node --test tests/player-integration.browser.test.ts` runs the plain HTML example built against `dist/`:
+
+- an override beats the clip track and clearing it restores the clip;
+- an unknown bone gives an actionable error;
+- a crossfade starts on the previous pose and completes with `crossFadeEnd`;
+- an override applies on top of Raise;
+- `loop` and `animationEnd` fire, and the offscreen clock is suspended and resumes;
+- unsubscribed handlers go silent;
+- `destroy` stops, clears and refuses reuse;
+- reduced motion gives no autoplay but a static frame, and explicit play still works.
+
+It also runs the React example under StrictMode: clip prop updates, a poster plus `HTTP 404` for a missing asset, and destroy on unmount. Screenshot: `.proof/player-react.png`.
 
 ## Separate deformation proof
 

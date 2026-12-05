@@ -107,12 +107,12 @@ fixtures/    Sample SVG files
 - [x] Timeline animation
 - [x] Project files and autosave
 - [x] Runtime asset compilation
-- [x] Standalone player
+- [x] Standalone player, `@riglf/player` package and React wrapper
 - [ ] Animated SVG and JSON exports
 
 ## Built with
 
-[TypeScript](https://www.typescriptlang.org/), [earcut](https://github.com/mapbox/earcut) for triangulation, [Clipper](https://sourceforge.net/projects/jsclipper/) for stroke outlines, [esbuild](https://esbuild.github.io/) and [Playwright](https://playwright.dev/). The editor uses plain DOM modules, no UI framework.
+[TypeScript](https://www.typescriptlang.org/), [earcut](https://github.com/mapbox/earcut) for triangulation, [Clipper](https://sourceforge.net/projects/jsclipper/) for stroke outlines, [esbuild](https://esbuild.github.io/) and [Playwright](https://playwright.dev/). The editor uses plain DOM modules, no UI framework; React is only an optional peer of the `@riglf/player/react` wrapper (and a dev dependency for its example).
 
 ## License
 

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@riglf/player — plain HTML</title>
+  <style>
+    body { margin: 0; padding: 16px; font: 14px system-ui, sans-serif; }
+    .stage { width: 480px; height: 360px; position: relative; }
+    .stage canvas, .stage img { position: absolute; inset: 0; width: 100%; height: 100%; }
+    /* The poster is the static fallback until the first frame, on load failure, or without JavaScript. */
+    .stage[data-ready] img { visibility: hidden; }
+    #spacer { height: 2000px; }
+  </style>
+</head>
+<body>
+  <h1>@riglf/player — plain HTML</h1>
+  <p>
+    <button id="bend">Crossfade to Bend</button>
+    <button id="raise">Crossfade to Raise</button>
+    <label>Forearm override <input type="range" id="elbow" min="-90" max="90" value="0"></label>
+    <label><input type="checkbox" id="override"> Override on</label>
+    <button id="once">Play once</button>
+    <button id="destroy">Destroy</button>
+  </p>
+  <div class="stage" id="stage">
+    <img id="poster" alt="Weighted arm" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 240'%3E%3Crect x='60' y='96' width='190' height='28' fill='%23d9825b'/%3E%3C/svg%3E">
+    <canvas id="canvas" aria-label="Weighted arm animation"></canvas>
+  </div>
+  <ol id="log" aria-label="Player events"></ol>
+  <div id="spacer"></div>
+  <script type="module">
+    import { AnimationPlayer } from '../../packages/player/dist/index.js';
+
+    const log = document.getElementById('log');
+    const record = event => {
+      const item = document.createElement('li');
+      item.textContent = `${event.type} ${event.clip ?? 'rest'} ${event.time.toFixed(2)}`;
+      log.append(item);
+    };
+    try {
+      const player = await AnimationPlayer.load({ canvas: document.getElementById('canvas'), src: '/.proof/arm.riglf.json' });
+      document.getElementById('stage').dataset.ready = '';
+      const unsubscribe = ['play', 'pause', 'loop', 'animationEnd', 'crossFadeEnd'].map(type => player.on(type, record));
+      player.on('error', event => record({ ...event, type: `error: ${event.error.message}` }));
+      if (player.playing) record({ type: 'play', clip: player.clip, time: player.time }); // autoplay ran before subscription
+      const elbow = document.getElementById('elbow'), override = document.getElementById('override');
+      const applyOverride = () => player.setBoneRotation('forearm', override.checked ? Number(elbow.value) : null);
+      elbow.addEventListener('input', applyOverride);
+      override.addEventListener('change', applyOverride);
+      document.getElementById('bend').addEventListener('click', () => player.crossFade('Bend', { duration: 0.4 }));
+      document.getElementById('raise').addEventListener('click', () => player.crossFade('Raise', { duration: 0.4 }));
+      document.getElementById('once').addEventListener('click', () => { player.setLoop(false); player.play(); });
+      document.getElementById('destroy').addEventListener('click', () => { unsubscribe.forEach(off => off()); player.destroy(); });
+      Object.assign(window, { example: { player, unsubscribe } });
+    } catch (error) {
+      // Load failures keep the poster and explain why.
+      const item = document.createElement('li');
+      item.textContent = `load failed: ${error.message}`;
+      log.append(item);
+    }
+  </script>
+</body>
+</html>
