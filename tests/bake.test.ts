@@ -101,3 +101,68 @@ test('range, framing and fidelity options: range offsets the timeline, framing s
   assert.ok(coarse.maxDeviation > fine.maxDeviation * 10 && fine.maxDeviation > 0, `${coarse.maxDeviation} vs ${fine.maxDeviation}`);
   assert.equal(fine.samples, 121);
 });
+
+/** Interpolates the baked document itself at clip time `t` (SMIL calcMode=linear) and returns the largest
+ * deviation from the exact evaluator: weighted on-curve outline points and the rigid hand's bbox corners. */
+function svgDeviation(svg: string, duration: number, clip: string, t: number, source = asset): number {
+  const keyTimes = attribute(/<animate attributeName="d"[^>]*>/.exec(svg)![0], 'keyTimes').split(';').map(Number);
+  const u = t / duration;
+  let i = 0;
+  while (i + 2 < keyTimes.length && keyTimes[i + 1]! <= u) i++;
+  const w = (u - keyTimes[i]!) / (keyTimes[i + 1]! - keyTimes[i]!);
+  const lerpList = (values: string) => { const list = values.split(';').map(numbers); return list[i]!.map((v, k) => v + (list[i + 1]![k]! - v) * w); };
+  const exact = evaluateRuntimeClip(source, 'artboard-1', clip, t);
+  const onCurve = (n: readonly number[]) => { const out: number[] = [n[0]!, n[1]!]; for (let k = 2; k + 5 < n.length; k += 6) out.push(n[k + 4]!, n[k + 5]!); return out; };
+  const rest = source.artboards[0]!.weightedBindings[0]!.parts[0]!.contours.map(r => r.map(s => s.point));
+  const baked = onCurve(lerpList(attribute(/<animate attributeName="d"[^>]*>/.exec(svg)![0], 'values')));
+  const reference = onCurve(numbers(smoothPath(exact.weightedLocal.get('node-1')!.parts[0]!.contours, rest)));
+  let worst = 0;
+  for (let k = 0; k < reference.length; k += 2) worst = Math.max(worst, Math.hypot(baked[k]! - reference[k]!, baked[k + 1]! - reference[k + 1]!));
+  const hand = /<path[^>]*fill="url\(#riglf-0\)"[^>]*>(.*?)<\/path>/.exec(svg)![1]!;
+  const component = (type: string) => lerpList(attribute(new RegExp(`<animateTransform[^>]*type="${type}"[^>]*>`).exec(hand)![0], 'values'));
+  const [tr, ro, sc, sk] = ['translate', 'rotate', 'scale', 'skewX'].map(component) as [number[], number[], number[], number[]];
+  const deg = Math.PI / 180;
+  const m = multiply(transform(tr[0]!, tr[1]!, ro[0]! * deg, sc[0]!, sc[1]!), [1, 0, Math.tan(sk[0]! * deg), 1, 0, 0]);
+  const e = exact.artwork.get('node-2')!.world;
+  for (const [x, y] of [[0, -18], [42, -18], [0, 18], [42, 18]] as const) {
+    worst = Math.max(worst, Math.hypot(m[0] * x + m[2] * y + m[4] - (e[0] * x + e[2] * y + e[4]), m[1] * x + m[3] * y + m[5] - (e[1] * x + e[3] * y + e[5])));
+  }
+  return worst;
+}
+
+test('adaptive sampling stays within tolerance between samples, keeps endpoints/topology and removes samples', () => {
+  const tolerance = 0.1, svg = bakeAnimatedSvg(asset, { clip: 'Bend', fps: 60, tolerance });
+  const fidelity = bakeFidelity(asset, { clip: 'Bend', fps: 60, tolerance });
+  assert.ok(fidelity.samples < fidelity.fixedSamples, `${fidelity.samples} < ${fidelity.fixedSamples}`);
+  assert.ok(fidelity.maxDeviation <= tolerance);
+  assert.ok(svg.length < bakeAnimatedSvg(asset, { clip: 'Bend', fps: 60 }).length);
+  const element = /<animate attributeName="d"[^>]*>/.exec(svg)![0], keyTimes = attribute(element, 'keyTimes').split(';');
+  assert.equal(keyTimes[0], '0'); assert.equal(keyTimes.at(-1), '1');
+  const values = attribute(element, 'values').split(';');
+  assert.ok(values.every(v => letters(v) === letters(values[0]!)));
+  // Rounding (precision 3) adds at most ~1e-3; arbitrary intermediate times are not planner check points.
+  let worst = 0;
+  for (let t = 0; t <= 2; t += 0.00731) worst = Math.max(worst, svgDeviation(svg, 2, 'clip-1', t));
+  assert.ok(worst <= tolerance + 2e-3, `intermediate ${worst}`);
+  for (const t of [0, 2]) assert.ok(svgDeviation(svg, 2, 'clip-1', t) <= 2e-3, 'endpoints exact');
+  assert.equal(bakeFidelity(asset, { clip: 'Bend', fps: 60 }).samples, 121, 'omitting tolerance stays fixed-rate');
+  assert.throws(() => bakeAnimatedSvg(asset, { clip: 'Bend', tolerance: 0 }), /Tolerance must be a positive number/);
+});
+
+test('redundant samples of a held pose are removed and tight tolerances add samples', () => {
+  const project = armProject(), board = project.artboards[0]!;
+  const hold = { id: 'clip-3', name: 'Hold', duration: 2, tracks: [{ target: 'bone' as const, id: 'bone-2', property: 'rotation' as const,
+    keys: [{ time: 0, value: 0 }, { time: 0.5, value: -1 }, { time: 1.5, value: -1 }, { time: 2, value: 0 }] }] };
+  const held = compileRuntimeAsset({ ...project, artboards: [{ ...board, document: { ...board.document, clips: [...board.document.clips, hold],
+    ids: { ...board.document.ids, nextClip: 4 } } }] });
+  const adaptive = bakeFidelity(held, { clip: 'Hold', fps: 30, tolerance: 0.05 });
+  const svg = bakeAnimatedSvg(held, { clip: 'Hold', fps: 30, tolerance: 0.05 });
+  const keyTimes = attribute(/<animate attributeName="d"[^>]*>/.exec(svg)![0], 'keyTimes').split(';').map(Number);
+  assert.equal(keyTimes.filter(k => k > 0.25 + 1e-9 && k < 0.75 - 1e-9).length, 0, 'no samples inside the hold');
+  assert.ok(adaptive.maxDeviation <= 0.05);
+  let worst = 0;
+  for (let t = 0; t <= 2; t += 0.00731) worst = Math.max(worst, svgDeviation(svg, 2, 'clip-3', t, held));
+  assert.ok(worst <= 0.05 + 2e-3, `intermediate ${worst}`);
+  const tight = bakeFidelity(asset, { clip: 'Bend', fps: 30, tolerance: 0.005 });
+  assert.ok(tight.samples > tight.fixedSamples && tight.maxDeviation <= 0.005, 'adaptive refinement adds samples where needed');
+});

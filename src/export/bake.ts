@@ -23,8 +23,12 @@ export interface BakeOptions extends FrameOptions {
   /** Clip seconds baked as the SVG timeline: [start, end], default the whole clip. A loop repeats this range. */
   readonly start?: number;
   readonly end?: number;
-  /** Samples per second (30 or 60 recommended). */
+  /** Samples per second (30 or 60 recommended). With `tolerance`, the base rate that adaptive sampling refines and thins. */
   readonly fps?: number;
+  /** Adaptive mode: maximum interpolation error in artboard units (excluding coordinate rounding). Omit for fixed-rate output. */
+  readonly tolerance?: number;
+  /** Adaptive mode: maximum local opacity error (default 1/255). */
+  readonly opacityTolerance?: number;
   /** true: repeat indefinitely, wrapping to the first frame; false: play once and freeze the final frame. */
   readonly loop?: boolean;
   /** Decimal places for coordinates (default 3). */
@@ -41,12 +45,15 @@ export interface PosterOptions extends FrameOptions {
   readonly precision?: number;
   readonly idPrefix?: string;
 }
-/** Largest distance, in artboard units, between the SVG's linear interpolation and the exact pose midway between samples. */
+/** Interpolation error of the baked samples, in artboard units, against the exact evaluator between samples. */
 export interface BakeFidelity {
   readonly maxDeviation: number;
-  /** Clip seconds where it occurs. */
+  readonly maxOpacityDeviation: number;
+  /** Clip seconds where the geometric maximum occurs. */
   readonly at: number;
   readonly samples: number;
+  /** Samples the fixed-rate output at the same rate would use. */
+  readonly fixedSamples: number;
 }
 
 /** Uniform 1/fps samples over [0,duration], always ending exactly on the duration. */
@@ -274,14 +281,113 @@ function timeline(asset: RuntimeAsset, options: BakeOptions): BakeTimeline {
   return { board, clipId: clip.id, start, duration: end - start, times: bakeSampleTimes(end - start, options.fps ?? 30) };
 }
 
-/** Self-contained SMIL SVG of one clip range, sampled at a fixed rate through the shared evaluator.
- * Static attributes hold the first frame, so renderers without SMIL show a valid pose. */
+interface Deviation { readonly geometry: number; readonly opacity: number }
+/** What SVG interpolation shows at weight `w` between frames `a` and `b`, versus the exact frame: rigid nodes
+ * interpolate their decomposed components (composed through interpolated parents), weighted outlines their
+ * points; geometry is the largest artboard-unit distance (rigid-path bbox corners, every outline sample),
+ * opacity the largest local opacity difference. */
+function deviation(board: RuntimeArtboard, weighted: ReadonlySet<string>, a: AnimationPreview, b: AnimationPreview, w: number, exact: AnimationPreview): Deviation {
+  let geometry = 0, opacity = 0;
+  const lerp = (p: number, q: number) => p + (q - p) * w;
+  const measure = (points: readonly Point[], interpolated: Affine, reference: Affine, exactPoints: readonly Point[] = points) => {
+    for (let k = 0; k < points.length; k++) {
+      const p = transformPoint(interpolated, points[k]!), q = transformPoint(reference, exactPoints[k]!);
+      geometry = Math.max(geometry, Math.hypot(p.x - q.x, p.y - q.y));
+    }
+  };
+  const visit = (node: RuntimeNode, parent: Affine): void => {
+    if (!node.visible) return;
+    const va = a.artwork.get(node.id)!, vb = b.artwork.get(node.id)!, ve = exact.artwork.get(node.id)!;
+    opacity = Math.max(opacity, Math.abs(lerp(va.opacity, vb.opacity) - ve.opacity));
+    const [p, q] = rigidParts([va.transform, vb.transform]) as [RigidParts, RigidParts];
+    const local = composeRigid({ x: lerp(p.x, q.x), y: lerp(p.y, q.y), rotation: lerp(p.rotation, q.rotation),
+      scaleX: lerp(p.scaleX, q.scaleX), scaleY: lerp(p.scaleY, q.scaleY), skew: lerp(p.skew, q.skew) });
+    const world = multiply(parent, local), reference = ve.world;
+    if (node.kind === 'group') { for (const child of node.children) visit(child, world); return; }
+    if (weighted.has(node.id)) {
+      const pa = a.weightedLocal.get(node.id)!.parts, pb = b.weightedLocal.get(node.id)!.parts, pe = exact.weightedLocal.get(node.id)!.parts;
+      for (let j = 0; j < pe.length; j++) {
+        const qb = pb[j]!.contours.flat();
+        measure(pa[j]!.contours.flat().map((s, k) => ({ x: lerp(s.x, qb[k]!.x), y: lerp(s.y, qb[k]!.y) })), world, reference, pe[j]!.contours.flat());
+      }
+      return;
+    }
+    const box = pathGeometryBounds(node.commands);
+    measure([{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y }, { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }], world, reference);
+  };
+  visit(board.scene.root, IDENTITY);
+  return { geometry, opacity };
+}
+
+/** Interior fractions the adaptive planner checks in every interval. */
+const PLAN_CHECKS = [0.25, 0.5, 0.75] as const;
+/** Up to 2^4 = 16 samples per fixed-rate interval when a tolerance demands it. */
+const MAX_SUBDIVISION = 4;
+const MAX_PLANNED_SAMPLES = 20_000;
+interface BakePlan extends BakeTimeline {
+  readonly frames: readonly AnimationPreview[];
+  /** Sample count of the fixed-rate output at the same rate. */
+  readonly fixedSamples: number;
+  readonly weighted: ReadonlySet<string>;
+  readonly at: (time: number) => AnimationPreview;
+}
+/** Fixed-rate sample times, or with `tolerance` adaptive ones: each fixed-rate interval is subdivided until
+ * interpolation stays within tolerance at its quarter points, then samples are removed greedily while every
+ * remaining dense sample and quarter point stays within tolerance. First and last samples are always kept. */
+function plan(asset: RuntimeAsset, options: BakeOptions): BakePlan {
+  const base = timeline(asset, options), { board, clipId, start } = base;
+  const cache = new Map<number, AnimationPreview>();
+  const at = (time: number) => {
+    let frame = cache.get(time);
+    if (!frame) { frame = evaluateRuntimeClip(asset, board.id, clipId, start + time, false); cache.set(time, frame); }
+    return frame;
+  };
+  const weighted = new Set(board.weightedBindings.map(b => b.nodeId));
+  const fixedSamples = base.times.length;
+  if (options.tolerance === undefined) return { ...base, frames: base.times.map(at), fixedSamples, weighted, at };
+  const tolerance = options.tolerance, opacityTolerance = options.opacityTolerance ?? 1 / 255;
+  if (!Number.isFinite(tolerance) || tolerance <= 0) throw new Error('Tolerance must be a positive number of artboard units');
+  if (!Number.isFinite(opacityTolerance) || opacityTolerance <= 0 || opacityTolerance > 1) throw new Error('Opacity tolerance must be within (0, 1]');
+  const within = (ta: number, tb: number, t: number) => {
+    const d = deviation(board, weighted, at(ta), at(tb), (t - ta) / (tb - ta), at(t));
+    return d.geometry <= tolerance && d.opacity <= opacityTolerance;
+  };
+  const dense: number[] = [base.times[0]!];
+  const refine = (t0: number, t1: number, depth: number): void => {
+    if (depth < MAX_SUBDIVISION && !PLAN_CHECKS.every(q => within(t0, t1, t0 + q * (t1 - t0)))) {
+      const middle = (t0 + t1) / 2;
+      refine(t0, middle, depth + 1); refine(middle, t1, depth + 1);
+    } else {
+      dense.push(t1);
+      if (dense.length > MAX_PLANNED_SAMPLES) throw new Error('Tolerance needs too many samples; raise it or shorten the range');
+    }
+  };
+  for (let i = 0; i + 1 < base.times.length; i++) refine(base.times[i]!, base.times[i + 1]!, 0);
+  const segment = (ia: number, ib: number) => {
+    for (let k = ia; k < ib; k++) {
+      const t0 = dense[k]!, t1 = dense[k + 1]!;
+      if (k > ia && !within(dense[ia]!, dense[ib]!, t0)) return false;
+      if (!PLAN_CHECKS.every(q => within(dense[ia]!, dense[ib]!, t0 + q * (t1 - t0)))) return false;
+    }
+    return true;
+  };
+  const kept = [0];
+  for (let a = 0; a < dense.length - 1;) {
+    let b = a + 1;
+    while (b + 1 < dense.length && segment(a, b + 1)) b++;
+    kept.push(b); a = b;
+  }
+  const times = kept.map(i => dense[i]!);
+  return { ...base, times, frames: times.map(at), fixedSamples, weighted, at };
+}
+
+/** Self-contained SMIL SVG of one clip range, sampled through the shared evaluator at a fixed rate,
+ * or adaptively within `tolerance`. Static attributes hold the first frame, so renderers without SMIL show a valid pose. */
 export function bakeAnimatedSvg(asset: RuntimeAsset, options: BakeOptions): string {
-  const { board, clipId, start, duration, times } = timeline(asset, options);
+  const { board, duration, times, frames } = plan(asset, options);
   const { digits, prefix } = settings(options);
   // Unwrapped evaluation: the last sample is the pose AT the range end. Looping SMIL then restarts
   // at the first value, matching the runtime's half-open [0,duration) wrap.
-  const frames = times.map(t => evaluateRuntimeClip(asset, board.id, clipId, start + t, false));
   const keyTimes = times.map(t => (t / duration).toFixed(9).replace(/\.?0+$/, '') || '0').join(';');
   const timing = ` begin="0s" dur="${duration}s" ${options.loop ?? true ? 'repeatCount="indefinite"' : 'fill="freeze"'}`;
   return new Baker(board, frames, keyTimes, timing, digits, prefix, frameHeader(board, options)).document();
@@ -298,45 +404,18 @@ export function bakePosterSvg(asset: RuntimeAsset, options: PosterOptions = {}):
     frameHeader(board, options)).document();
 }
 
-/** Measures what SVG interpolation does between samples: rigid parts interpolate their decomposed
- * components and deforming outlines their points, compared with the exact evaluator at each midpoint
- * (bounding-box corners of rigid paths, every sample of weighted outlines, in artboard units). */
+/** Independent check of the output's sample set: interpolation versus the exact evaluator at seven interior
+ * points (eighths) of every baked interval, excluding coordinate rounding. */
 export function bakeFidelity(asset: RuntimeAsset, options: BakeOptions): BakeFidelity {
-  const { board, clipId, start, times } = timeline(asset, options);
-  const at = (t: number) => evaluateRuntimeClip(asset, board.id, clipId, start + t, false);
-  const frames = times.map(at);
-  const weighted = new Set(board.weightedBindings.map(b => b.nodeId));
-  let maxDeviation = 0, worst = start;
+  const { board, start, times, frames, fixedSamples, weighted, at } = plan(asset, options);
+  let maxDeviation = 0, maxOpacityDeviation = 0, worst = start;
   for (let i = 0; i + 1 < times.length; i++) {
-    const middle = (times[i]! + times[i + 1]!) / 2, exact = at(middle), a = frames[i]!, b = frames[i + 1]!;
-    const local = (node: RuntimeNode): Affine => {
-      const [p, q] = rigidParts([a.artwork.get(node.id)!.transform, b.artwork.get(node.id)!.transform]) as [RigidParts, RigidParts];
-      return composeRigid({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, rotation: (p.rotation + q.rotation) / 2,
-        scaleX: (p.scaleX + q.scaleX) / 2, scaleY: (p.scaleY + q.scaleY) / 2, skew: (p.skew + q.skew) / 2 });
-    };
-    const measure = (points: readonly Point[], interpolated: Affine, reference: Affine, exactPoints: readonly Point[] = points) => {
-      for (let k = 0; k < points.length; k++) {
-        const p = transformPoint(interpolated, points[k]!), q = transformPoint(reference, exactPoints[k]!);
-        const distance = Math.hypot(p.x - q.x, p.y - q.y);
-        if (distance > maxDeviation) { maxDeviation = distance; worst = start + middle; }
-      }
-    };
-    const visit = (node: RuntimeNode, parent: Affine): void => {
-      if (!node.visible) return;
-      const world = multiply(parent, local(node)), reference = exact.artwork.get(node.id)!.world;
-      if (node.kind === 'group') { for (const child of node.children) visit(child, world); return; }
-      if (weighted.has(node.id)) {
-        const pa = a.weightedLocal.get(node.id)!.parts, pb = b.weightedLocal.get(node.id)!.parts, pe = exact.weightedLocal.get(node.id)!.parts;
-        for (let j = 0; j < pe.length; j++) {
-          const mid = pa[j]!.contours.flat().map((p, k) => { const q = pb[j]!.contours.flat()[k]!; return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; });
-          measure(mid, world, reference, pe[j]!.contours.flat());
-        }
-        return;
-      }
-      const box = pathGeometryBounds(node.commands);
-      measure([{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y }, { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }], world, reference);
-    };
-    visit(board.scene.root, IDENTITY);
+    for (let k = 1; k < 8; k++) {
+      const t = times[i]! + (times[i + 1]! - times[i]!) * k / 8;
+      const d = deviation(board, weighted, frames[i]!, frames[i + 1]!, k / 8, at(t));
+      if (d.geometry > maxDeviation) { maxDeviation = d.geometry; worst = start + t; }
+      maxOpacityDeviation = Math.max(maxOpacityDeviation, d.opacity);
+    }
   }
-  return { maxDeviation, at: worst, samples: times.length };
+  return { maxDeviation, maxOpacityDeviation, at: worst, samples: times.length, fixedSamples };
 }

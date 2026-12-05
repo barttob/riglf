@@ -366,7 +366,7 @@ span.timeline-graph-key-0,span.timeline-graph-key-1,span.timeline-graph-key-2,sp
 .export-formats label { display: flex; align-items: baseline; gap: var(--space-1); font-size: var(--font-body); }
 .export-formats small { color: var(--color-subtle); font-size: var(--font-tiny); }
 .export-options { display: grid; grid-template-columns: repeat(auto-fill,minmax(var(--export-option-min-width),1fr)); gap: var(--space-2) var(--space-3); margin: var(--space-3) 0; }
-.export-options[hidden] { display: none; }
+.export-options[hidden], .export-options label[hidden] { display: none; }
 .export-options label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-xs); color: var(--color-muted); }
 .export-options .export-wide { grid-column: span 2; }
 .export-options small { color: var(--color-subtle); font-size: var(--font-tiny); }

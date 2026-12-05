@@ -43,6 +43,8 @@ export class ExportControls {
   private readonly end = element<HTMLInputElement>('export-end');
   private readonly playback = element<HTMLSelectElement>('export-playback');
   private readonly fps = element<HTMLSelectElement>('export-fps');
+  private readonly sampling = element<HTMLSelectElement>('export-sampling');
+  private readonly tolerance = element<HTMLInputElement>('export-tolerance');
   private readonly quality = element<HTMLSelectElement>('export-quality');
   private readonly width = element<HTMLInputElement>('export-width');
   private readonly height = element<HTMLInputElement>('export-height');
@@ -67,7 +69,7 @@ export class ExportControls {
     element('close-export').addEventListener('click', () => this.dialog.close(), { signal });
     this.dialog.addEventListener('close', () => this.release(), { signal });
     for (const radio of this.dialog.querySelectorAll<HTMLInputElement>('input[name="export-format"]')) radio.addEventListener('change', () => this.refresh(), { signal });
-    for (const field of [this.start, this.end, this.playback, this.fps, this.quality, this.width, this.height, this.viewBox, this.posterTime]) {
+    for (const field of [this.start, this.end, this.playback, this.fps, this.sampling, this.tolerance, this.quality, this.width, this.height, this.viewBox, this.posterTime]) {
       field.addEventListener('change', () => this.refresh(), { signal });
     }
     this.clip.addEventListener('change', () => { this.resetRange(); this.refresh(); }, { signal });
@@ -114,6 +116,7 @@ export class ExportControls {
     if (box.length !== 4 || !box.every(Number.isFinite)) throw new Error('viewBox needs four numbers: x y width height');
     return { artboard: this.board!.id, clip: this.clip.value, start: number(this.start, 'Start'), end: number(this.end, 'End'),
       fps: Number(this.fps.value), loop: this.playback.value === 'loop', precision: Number(this.quality.value),
+      ...(this.sampling.value === 'adaptive' ? { tolerance: number(this.tolerance, 'Tolerance') } : {}),
       width: number(this.width, 'Width'), height: number(this.height, 'Height'),
       viewBox: { x: box[0]!, y: box[1]!, width: box[2]!, height: box[3]! } };
   }
@@ -122,6 +125,7 @@ export class ExportControls {
     if (!this.asset || !this.board) return;
     const generation = ++this.generation, format = this.format;
     element('export-svg-options').hidden = format !== 'svg';
+    this.tolerance.closest('label')!.hidden = this.sampling.value !== 'adaptive';
     this.posterButton.hidden = format !== 'svg';
     element('export-explain').textContent = EXPLAIN[format] + (this.board.clips.length ? '' : ' This artboard has no clips, so only JSON (rest pose) can be exported.');
     const rows: [string, string][] = [];
@@ -146,9 +150,18 @@ export class ExportControls {
         this.output = { filename: `${base}.svg`, text, type: 'image/svg+xml' };
         this.poster = { filename: `${base}-poster.svg`, text: posterText, type: 'image/svg+xml' };
         rows.push(['Timing', `${options.start}–${options.end} s · ${options.loop ? 'loops' : 'plays once, holds last frame'}`],
-          ['Samples', `${fidelity.samples} at ${options.fps}/s`],
-          ['Max deviation', `${fidelity.maxDeviation.toFixed(3)} artboard units between samples (near ${fidelity.at.toFixed(2)} s)`],
-          ['Poster', `${bytes(new Blob([posterText]).size)} · frame at ${posterTime} s`]);
+          ['Samples', options.tolerance === undefined ? `${fidelity.samples} at ${options.fps}/s`
+            : `${fidelity.samples} adaptive (fixed rate would use ${fidelity.fixedSamples} at ${options.fps}/s)`],
+          ['Max deviation', `${fidelity.maxDeviation.toFixed(3)} artboard units between samples (near ${fidelity.at.toFixed(2)} s)`
+            + (options.tolerance === undefined ? '' : ` · tolerance ${options.tolerance}`)]);
+        if (options.tolerance !== undefined) {
+          const { tolerance: _, ...fixedOptions } = options;
+          const fixedSize = new Blob([bakeAnimatedSvg(this.asset, fixedOptions)]).size, size = new Blob([text]).size;
+          const fixed = bakeFidelity(this.asset, fixedOptions);
+          rows.push(['Versus fixed rate', `${bytes(fixedSize)} → ${bytes(size)} (${Math.round((size / fixedSize - 1) * 100)}%) · `
+            + `max deviation ${fixed.maxDeviation.toFixed(3)} → ${fidelity.maxDeviation.toFixed(3)}`]);
+        }
+        rows.push(['Poster', `${bytes(new Blob([posterText]).size)} · frame at ${posterTime} s`]);
         this.setPreview(text);
         this.snippet(`<picture>\n  <source srcset="${attribute(this.poster.filename)}" media="(prefers-reduced-motion: reduce)">\n  <img src="${attribute(this.output.filename)}" width="${options.width}" height="${options.height}" alt="${attribute(clip.name)}">\n</picture>`);
       }

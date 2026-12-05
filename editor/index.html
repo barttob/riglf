@@ -192,11 +192,12 @@
       <label>End (s) <input id="export-end" type="number" min="0" step="0.01"></label>
       <label>Playback <select id="export-playback"><option value="loop">Loop</option><option value="once">Play once (holds the last frame)</option></select></label>
       <label>Samples per second <select id="export-fps"><option value="30">30</option><option value="60">60</option></select></label>
+      <label>Sampling <select id="export-sampling"><option value="fixed">Fixed rate</option><option value="adaptive">Adaptive (within tolerance)</option></select></label>
+      <label>Tolerance (artboard units) <input id="export-tolerance" type="number" min="0.001" step="0.01" value="0.05"></label>
       <label>Geometry quality <select id="export-quality"><option value="1">Draft (0.1 units)</option><option value="2" selected>Standard (0.01 units)</option><option value="3">High (0.001 units)</option></select></label>
       <label>Width <input id="export-width" type="number" min="1" step="1"></label>
       <label>Height <input id="export-height" type="number" min="1" step="1"></label>
-      <label class="export-wide">viewBox <input id="export-viewbox" type="text" spellcheck="false" aria-describedby="export-viewbox-help"></label>
-      <small id="export-viewbox-help" class="export-wide">x y width height in artboard units</small>
+      <label class="export-wide">viewBox <input id="export-viewbox" type="text" spellcheck="false" aria-describedby="export-viewbox-help"><small id="export-viewbox-help">x y width height in artboard units</small></label>
       <label>Poster time (s) <input id="export-poster-time" type="number" min="0" step="0.01" value="0"></label>
     </div>
     <div class="export-result">

@@ -68,6 +68,18 @@ test('export the reopened acceptance project from the UI; JSON and SVG play inde
     await page.locator('#export-dialog').screenshot({ path: '.proof/editor-export.png' });
     const svg = await download(page, '#export-download', join(directory, 'arm.svg'), /^Weighted arm-Bend\.svg$/);
     const poster = await download(page, '#export-poster', join(directory, 'poster.svg'), /^Weighted arm-Bend-poster\.svg$/);
+    // Adaptive sampling: compared against fixed rate in the window, smaller output within tolerance.
+    await page.locator('#export-sampling').selectOption('adaptive');
+    await page.locator('#export-tolerance').fill('0.1'); await page.locator('#export-tolerance').press('Tab');
+    await page.locator('#export-summary dd').filter({ hasText: /fixed rate would use 121 at 60\/s/ }).waitFor();
+    const comparison = await page.locator('#export-summary').textContent() ?? '';
+    assert.match(comparison, /Versus fixed rate.*\(-\d+%\)/);
+    assert.ok(Number(/([\d.]+) artboard units/.exec(comparison)![1]) <= 0.1);
+    const optimized = await download(page, '#export-download', join(directory, 'arm-adaptive.svg'), /^Weighted arm-Bend\.svg$/);
+    assert.ok(optimized.length < svg.length);
+    const adaptiveKeys = /<animate attributeName="d"[^>]*keyTimes="([^"]*)"/.exec(optimized)![1]!.split(';');
+    assert.ok(adaptiveKeys.length < 121 && adaptiveKeys[0] === '0' && adaptiveKeys.at(-1) === '1');
+    await page.locator('#export-dialog').screenshot({ path: '.proof/editor-export-adaptive.png' });
     assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="640" height="480" viewBox="0 0 320 240">/);
     assert.match(svg, /fill="freeze"/);
     assert.equal(/<animate attributeName="d"[^>]*keyTimes="([^"]*)"/.exec(svg)![1]!.split(';').length, 121);

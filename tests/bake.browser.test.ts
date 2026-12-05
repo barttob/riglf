@@ -9,6 +9,8 @@ import { decodeRuntimeAsset } from '../src/runtime/asset.ts';
 const asset = decodeRuntimeAsset(armAssetJson());
 const loop = bakeAnimatedSvg(asset, { clip: 'Bend', fps: 30, idPrefix: 'loop' });
 const once = bakeAnimatedSvg(asset, { clip: 'Bend', fps: 30, loop: false, idPrefix: 'once' });
+// Step 19: adaptive output (fewer samples) must stay visually equivalent between its sparser samples too.
+const adaptive = bakeAnimatedSvg(asset, { clip: 'Bend', fps: 60, tolerance: 0.1, idPrefix: 'adapt' });
 const poster = (time: number) => bakePosterSvg(asset, { clip: 'Bend', time, idPrefix: 'poster' });
 const SCALE = 2;
 
@@ -68,6 +70,10 @@ test('baked SVG matches exact frames at and between samples, at the loop boundar
       ['second iteration 2.5167 s', loop, 2.5 + 1 / 60, 0.5 + 1 / 60, 0.025],
       ['play-once 1.0167 s', once, 1 + 1 / 60, 1 + 1 / 60, 0.025],
       ['play-once final frame 3 s', once, 3, 2, 0.005],
+      ['adaptive between samples 0.37 s', adaptive, 0.37, 0.37, 0.025],
+      ['adaptive between samples 1.23 s', adaptive, 1.23, 1.23, 0.025],
+      ['adaptive before loop end 1.99 s', adaptive, 1.99, 1.99, 0.025],
+      ['adaptive loop boundary 2.0 s → 0', adaptive, 2, 0, 0.005],
     ];
     for (const [label, svg, time, reference, limit] of cases) {
       const result = await compare(page, svg, time, reference);
