@@ -1,17 +1,28 @@
 import type { AnimationPreview } from '../animation/preview.ts';
 import { decomposeTransform } from '../animation/authoring.ts';
+import { pathGeometryBounds } from '../geometry/material-gradient.ts';
 import { smoothPath } from '../geometry/svg.ts';
 import { pathData } from '../import/path.ts';
-import { multiply, type Affine, type Point } from '../math/affine.ts';
+import { IDENTITY, multiply, transform, transformPoint, type Affine, type Point } from '../math/affine.ts';
 import type { EvaluatedWeightedPart } from '../rig/weighted.ts';
 import { evaluateRuntimeClip, type RuntimeArtboard, type RuntimeAsset, type RuntimeNode, type RuntimeWeightedBinding } from '../runtime/asset.ts';
 import type { PaintStyle } from '../scene/types.ts';
 
-export interface BakeOptions {
+/** Output framing shared by animations and posters. Defaults: the artboard size and `0 0 width height`. */
+export interface FrameOptions {
+  readonly width?: number;
+  readonly height?: number;
+  /** Visible region in artboard units. */
+  readonly viewBox?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+}
+export interface BakeOptions extends FrameOptions {
   /** Artboard ID; defaults to the first. */
   readonly artboard?: string;
   /** Clip ID or name. */
   readonly clip: string;
+  /** Clip seconds baked as the SVG timeline: [start, end], default the whole clip. A loop repeats this range. */
+  readonly start?: number;
+  readonly end?: number;
   /** Samples per second (30 or 60 recommended). */
   readonly fps?: number;
   /** true: repeat indefinitely, wrapping to the first frame; false: play once and freeze the final frame. */
@@ -21,7 +32,7 @@ export interface BakeOptions {
   /** Prefix of every generated ID, so several baked SVGs can be inlined in one document (default "riglf"). */
   readonly idPrefix?: string;
 }
-export interface PosterOptions {
+export interface PosterOptions extends FrameOptions {
   readonly artboard?: string;
   /** Clip ID or name; omitted or null draws the rest pose. */
   readonly clip?: string | null;
@@ -29,6 +40,13 @@ export interface PosterOptions {
   readonly time?: number;
   readonly precision?: number;
   readonly idPrefix?: string;
+}
+/** Largest distance, in artboard units, between the SVG's linear interpolation and the exact pose midway between samples. */
+export interface BakeFidelity {
+  readonly maxDeviation: number;
+  /** Clip seconds where it occurs. */
+  readonly at: number;
+  readonly samples: number;
 }
 
 /** Uniform 1/fps samples over [0,duration], always ending exactly on the duration. */
@@ -55,6 +73,33 @@ function resolveClip(board: RuntimeArtboard, clip: string) {
   const found = board.clips.find(c => c.id === clip) ?? board.clips.find(c => c.name === clip);
   if (!found) throw new Error(`Unknown clip ${clip}; available: ${board.clips.map(c => c.name).join(', ') || 'none'}`);
   return found;
+}
+interface RigidParts { readonly x: number; readonly y: number; readonly rotation: number; readonly scaleX: number; readonly scaleY: number; readonly skew: number }
+/** translate·rotate·scale·skewX per sample, rotation unwrapped so interpolation never takes the long way round. */
+function rigidParts(matrices: readonly Affine[]): RigidParts[] {
+  let previous: number | null = null;
+  return matrices.map(m => {
+    const { values, residual } = decomposeTransform(m);
+    let rotation = values.rotation;
+    if (previous !== null) {
+      while (rotation - previous > Math.PI) rotation -= 2 * Math.PI;
+      while (rotation - previous < -Math.PI) rotation += 2 * Math.PI;
+    }
+    previous = rotation;
+    return { x: values.x, y: values.y, rotation, scaleX: values.scaleX, scaleY: values.scaleY, skew: Math.atan(residual[2]) };
+  });
+}
+function composeRigid(p: RigidParts): Affine {
+  return multiply(transform(p.x, p.y, p.rotation, p.scaleX, p.scaleY), [1, 0, Math.tan(p.skew), 1, 0, 0]);
+}
+function frameHeader(board: RuntimeArtboard, options: FrameOptions): Required<FrameOptions> {
+  const width = options.width ?? board.scene.width, height = options.height ?? board.scene.height;
+  const viewBox = options.viewBox ?? { x: 0, y: 0, width: board.scene.width, height: board.scene.height };
+  if (![width, height].every(v => Number.isFinite(v) && v > 0)) throw new Error('Output width and height must be positive');
+  if (![viewBox.x, viewBox.y].every(Number.isFinite) || ![viewBox.width, viewBox.height].every(v => Number.isFinite(v) && v > 0)) {
+    throw new Error('viewBox must be finite with a positive width and height');
+  }
+  return { width, height, viewBox };
 }
 /** Least-squares affine from rest samples to posed samples (approximate material frame). */
 function fitAffine(from: readonly Point[], to: readonly Point[]): Affine {
@@ -88,8 +133,10 @@ class Baker {
   private readonly digits: number;
   private readonly prefix: string;
 
-  constructor(board: RuntimeArtboard, frames: readonly AnimationPreview[], keyTimes: string, timing: string, digits: number, prefix: string) {
-    this.board = board; this.frames = frames; this.keyTimes = keyTimes; this.timing = timing; this.digits = digits; this.prefix = prefix;
+  private readonly framing: Required<FrameOptions>;
+
+  constructor(board: RuntimeArtboard, frames: readonly AnimationPreview[], keyTimes: string, timing: string, digits: number, prefix: string, framing: Required<FrameOptions>) {
+    this.board = board; this.frames = frames; this.keyTimes = keyTimes; this.timing = timing; this.digits = digits; this.prefix = prefix; this.framing = framing;
     this.weighted = new Map(board.weightedBindings.map(b => [b.nodeId, b]));
   }
 
@@ -105,7 +152,8 @@ class Baker {
         + ` x1="${coordinate(gradient.x1)}" y1="${coordinate(gradient.y1)}" x2="${coordinate(gradient.x2)}" y2="${coordinate(gradient.y2)}">${this.stops(gradient.stops)}</linearGradient>`);
     }
     const body = this.node(scene.root);
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${this.num(scene.width)}" height="${this.num(scene.height)}" viewBox="0 0 ${this.num(scene.width)} ${this.num(scene.height)}">`
+    const { width, height, viewBox: v } = this.framing;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${this.num(width)}" height="${this.num(height)}" viewBox="${[v.x, v.y, v.width, v.height].map(n => this.num(n)).join(' ')}">`
       + (this.defs.length ? `<defs>${this.defs.join('')}</defs>` : '') + body + '</svg>';
   }
 
@@ -161,22 +209,14 @@ class Baker {
   private animateMatrix(attribute: string, matrices: readonly Affine[]): string {
     const strings = matrices.map(m => this.matrix(m));
     if (strings.every(s => s === strings[0])) return '';
-    const parts = matrices.map(m => decomposeTransform(m));
-    let previous = parts[0]!.values.rotation;
-    const rotations = parts.map(({ values }) => {
-      let r = values.rotation;
-      while (r - previous > Math.PI) r -= 2 * Math.PI;
-      while (r - previous < -Math.PI) r += 2 * Math.PI;
-      previous = r;
-      return r;
-    });
+    const parts = rigidParts(matrices);
     const deg = (r: number) => this.num(r * 180 / Math.PI);
     const component = (type: string, values: readonly string[], additive: boolean) =>
       `<animateTransform attributeName="${attribute}" type="${type}" values="${values.join(';')}" keyTimes="${this.keyTimes}" calcMode="linear"${additive ? ' additive="sum"' : ''}${this.timing}/>`;
-    return component('translate', parts.map(p => `${this.num(p.values.x)} ${this.num(p.values.y)}`), false)
-      + component('rotate', rotations.map(deg), true)
-      + component('scale', parts.map(p => `${this.num(p.values.scaleX)} ${this.num(p.values.scaleY)}`), true)
-      + component('skewX', parts.map(p => deg(Math.atan(p.residual[2]))), true);
+    return component('translate', parts.map(p => `${this.num(p.x)} ${this.num(p.y)}`), false)
+      + component('rotate', parts.map(p => deg(p.rotation)), true)
+      + component('scale', parts.map(p => `${this.num(p.scaleX)} ${this.num(p.scaleY)}`), true)
+      + component('skewX', parts.map(p => deg(p.skew)), true);
   }
 
   private node(node: RuntimeNode): string {
@@ -224,18 +264,27 @@ function settings(options: { readonly precision?: number; readonly idPrefix?: st
   return { digits, prefix };
 }
 
-/** Self-contained SMIL SVG of one clip, sampled at a fixed rate through the shared evaluator.
+interface BakeTimeline { readonly board: RuntimeArtboard; readonly clipId: string; readonly start: number; readonly duration: number; readonly times: readonly number[] }
+function timeline(asset: RuntimeAsset, options: BakeOptions): BakeTimeline {
+  const board = resolveBoard(asset, options.artboard), clip = resolveClip(board, options.clip);
+  const start = options.start ?? 0, end = options.end ?? clip.duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > clip.duration || end <= start) {
+    throw new Error(`Range must satisfy 0 ≤ start < end ≤ ${clip.duration} s`);
+  }
+  return { board, clipId: clip.id, start, duration: end - start, times: bakeSampleTimes(end - start, options.fps ?? 30) };
+}
+
+/** Self-contained SMIL SVG of one clip range, sampled at a fixed rate through the shared evaluator.
  * Static attributes hold the first frame, so renderers without SMIL show a valid pose. */
 export function bakeAnimatedSvg(asset: RuntimeAsset, options: BakeOptions): string {
-  const board = resolveBoard(asset, options.artboard), clip = resolveClip(board, options.clip);
+  const { board, clipId, start, duration, times } = timeline(asset, options);
   const { digits, prefix } = settings(options);
-  const times = bakeSampleTimes(clip.duration, options.fps ?? 30);
-  // Unwrapped evaluation: the last sample is the pose AT the duration. Looping SMIL then restarts
+  // Unwrapped evaluation: the last sample is the pose AT the range end. Looping SMIL then restarts
   // at the first value, matching the runtime's half-open [0,duration) wrap.
-  const frames = times.map(t => evaluateRuntimeClip(asset, board.id, clip.id, t, false));
-  const keyTimes = times.map(t => (t / clip.duration).toFixed(9).replace(/\.?0+$/, '') || '0').join(';');
-  const timing = ` begin="0s" dur="${clip.duration}s" ${options.loop ?? true ? 'repeatCount="indefinite"' : 'fill="freeze"'}`;
-  return new Baker(board, frames, keyTimes, timing, digits, prefix).document();
+  const frames = times.map(t => evaluateRuntimeClip(asset, board.id, clipId, start + t, false));
+  const keyTimes = times.map(t => (t / duration).toFixed(9).replace(/\.?0+$/, '') || '0').join(';');
+  const timing = ` begin="0s" dur="${duration}s" ${options.loop ?? true ? 'repeatCount="indefinite"' : 'fill="freeze"'}`;
+  return new Baker(board, frames, keyTimes, timing, digits, prefix, frameHeader(board, options)).document();
 }
 
 /** Static SVG of one evaluated frame (rest pose by default): the poster / reduced-motion fallback. */
@@ -245,5 +294,49 @@ export function bakePosterSvg(asset: RuntimeAsset, options: PosterOptions = {}):
   const clipId = options.clip === undefined || options.clip === null ? null : resolveClip(board, options.clip).id;
   const time = options.time ?? 0;
   if (!Number.isFinite(time)) throw new Error('Poster time must be finite');
-  return new Baker(board, [evaluateRuntimeClip(asset, board.id, clipId, time, false)], '', '', digits, prefix).document();
+  return new Baker(board, [evaluateRuntimeClip(asset, board.id, clipId, time, false)], '', '', digits, prefix,
+    frameHeader(board, options)).document();
+}
+
+/** Measures what SVG interpolation does between samples: rigid parts interpolate their decomposed
+ * components and deforming outlines their points, compared with the exact evaluator at each midpoint
+ * (bounding-box corners of rigid paths, every sample of weighted outlines, in artboard units). */
+export function bakeFidelity(asset: RuntimeAsset, options: BakeOptions): BakeFidelity {
+  const { board, clipId, start, times } = timeline(asset, options);
+  const at = (t: number) => evaluateRuntimeClip(asset, board.id, clipId, start + t, false);
+  const frames = times.map(at);
+  const weighted = new Set(board.weightedBindings.map(b => b.nodeId));
+  let maxDeviation = 0, worst = start;
+  for (let i = 0; i + 1 < times.length; i++) {
+    const middle = (times[i]! + times[i + 1]!) / 2, exact = at(middle), a = frames[i]!, b = frames[i + 1]!;
+    const local = (node: RuntimeNode): Affine => {
+      const [p, q] = rigidParts([a.artwork.get(node.id)!.transform, b.artwork.get(node.id)!.transform]) as [RigidParts, RigidParts];
+      return composeRigid({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, rotation: (p.rotation + q.rotation) / 2,
+        scaleX: (p.scaleX + q.scaleX) / 2, scaleY: (p.scaleY + q.scaleY) / 2, skew: (p.skew + q.skew) / 2 });
+    };
+    const measure = (points: readonly Point[], interpolated: Affine, reference: Affine, exactPoints: readonly Point[] = points) => {
+      for (let k = 0; k < points.length; k++) {
+        const p = transformPoint(interpolated, points[k]!), q = transformPoint(reference, exactPoints[k]!);
+        const distance = Math.hypot(p.x - q.x, p.y - q.y);
+        if (distance > maxDeviation) { maxDeviation = distance; worst = start + middle; }
+      }
+    };
+    const visit = (node: RuntimeNode, parent: Affine): void => {
+      if (!node.visible) return;
+      const world = multiply(parent, local(node)), reference = exact.artwork.get(node.id)!.world;
+      if (node.kind === 'group') { for (const child of node.children) visit(child, world); return; }
+      if (weighted.has(node.id)) {
+        const pa = a.weightedLocal.get(node.id)!.parts, pb = b.weightedLocal.get(node.id)!.parts, pe = exact.weightedLocal.get(node.id)!.parts;
+        for (let j = 0; j < pe.length; j++) {
+          const mid = pa[j]!.contours.flat().map((p, k) => { const q = pb[j]!.contours.flat()[k]!; return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; });
+          measure(mid, world, reference, pe[j]!.contours.flat());
+        }
+        return;
+      }
+      const box = pathGeometryBounds(node.commands);
+      measure([{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y }, { x: box.x, y: box.y + box.height }, { x: box.x + box.width, y: box.y + box.height }], world, reference);
+    };
+    visit(board.scene.root, IDENTITY);
+  }
+  return { maxDeviation, at: worst, samples: times.length };
 }

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { AnimationPlayer } from '@riglf/player';
 import { RiglfPlayer } from '@riglf/player/react';
 
-const poster = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 240'%3E%3Crect x='60' y='96' width='190' height='28' fill='%23d9825b'/%3E%3C/svg%3E";
+const poster = '/.proof/arm-poster.svg'; // baked by bakePosterSvg (step 17)
 const events: string[] = [];
 Object.assign(window, { reactExample: { events, player: null as AnimationPlayer | null } });
 

@@ -330,7 +330,7 @@ test('workspace imports safely, selects artwork, navigates the tree, and control
     await box(page.locator('#selection-outline')); // A horizontal stroked path still needs a visible selection outline.
     assert.equal(await page.locator('#import-report').isVisible(), false);
     for (const role of ['button', 'link'] as const) {
-      assert.equal(await page.getByRole(role, {name: /^(?:Export|Timeline|Play|Pause|Add keyframe)\b/i}).count(), 0, 'Later roadmap controls are not exposed as working features');
+      assert.equal(await page.getByRole(role, {name: /^(?:Timeline|Play|Pause|Add keyframe)\b/i}).count(), 0, 'Later roadmap controls are not exposed as working features');
     }
     assert.deepEqual(errors, [], 'The real UI has no uncaught browser errors');
     assert.deepEqual(remoteRequests, []);

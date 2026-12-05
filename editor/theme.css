@@ -117,6 +117,9 @@
   --empty-artboard-size: 72px;
   --dialog-max-width: 640px;
   --project-tile-min-width: 200px;
+  --export-dialog-max-width: 760px;
+  --export-preview-size: 220px;
+  --export-option-min-width: 160px;
   --divider-height: 16px;
   --history-status-max-width: 200px;
   --shadow-dialog: 0 16px 48px #0009;

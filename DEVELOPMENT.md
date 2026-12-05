@@ -332,6 +332,37 @@ Focused acceptance:
 
 Not yet verified in Firefox or Safari, as `<img>`, or for reduced-motion poster switching (step 18 wires the poster and reduced-motion examples).
 
+## Editor export workflow (step 18)
+
+**Export** (header, next to Save) opens the Export window (`src/editor/export-controls.ts`). Opening it finishes any pending field and pauses playback, then compiles a snapshot of the current project with `compileRuntimeAsset`. Exporting only reads that snapshot, and the browser test confirms Save project returns identical bytes before and after.
+
+- **Interactive JSON:** downloads `<project>.riglf-runtime.json` with every artboard and clip. The window shows the size (and gzip size), the clips, and a rest-or-first-clip preview, and explains that the player evaluates it exactly at any size and rate.
+- **Animated SVG** (active artboard; disabled when it has no clips) has these settings:
+  - **Clip and range:** start/end seconds, baked as the SVG timeline; a loop repeats the range.
+  - **Playback:** loop or play-once (holds the last frame).
+  - **Samples per second:** 30/60.
+  - **Geometry quality:** coordinate precision Draft 0.1 / Standard 0.01 / High 0.001 artboard units.
+  - **Output:** width/height and viewBox.
+  - **Poster time.**
+
+  The summary shows file and gzip size, sample count, the poster size, and fidelity, using `bakeFidelity`. Fidelity is the largest distance in artboard units between SVG's linear interpolation and the exact evaluator at every midpoint between samples (rigid-path bbox corners and every weighted outline sample). It falls roughly with the square of the rate: about 0.08 at 30/s and 0.02 at 60/s for the arm. The preview is the baked SVG itself, animating in an `<img>`. **Download poster SVG** writes `bakePosterSvg` at the poster time with the same framing and precision.
+- **Explanations and snippets:** the window explains baked motion (fixed clip, no input, no JavaScript) versus interactive playback (live clips, crossfades, overrides, events; needs JavaScript). An **Embedding** snippet gives a `<picture>` with a `prefers-reduced-motion: reduce` poster source for SVG, or a player snippet for JSON (the player skips autoplay under reduced motion).
+- **Errors:** invalid inputs, such as a malformed viewBox or an out-of-range time, are shown inline and disable Download.
+- **Baker changes:** `BakeOptions` gained `start`/`end` and `width`/`height`/`viewBox`, posters gained framing, and the new `bakeFidelity` provides the metric.
+- **Examples:** `npm run player` now also writes `.proof/arm-bend.svg` and `.proof/arm-poster.svg` and serves `/examples/svg/`, a no-JavaScript `<picture>` with the reduced-motion poster. The HTML and React player examples now use that baked poster.
+
+Focused acceptance: `node --test tests/bake.test.ts` covers range offsets, framing, range and viewBox validation, and fidelity decreasing with rate. `node --test tests/editor-export.browser.test.ts` opens the acceptance arm project file in the editor and runs the whole export from the UI:
+
+- the JSON export decodes and contains no editor data;
+- an SVG at 60/s, play-once, high quality and 640×480 has 121 compatible samples, `fill="freeze"` and the chosen header, with fidelity shown below 0.1;
+- a broken viewBox blocks download;
+- the poster has no animation;
+- the project is byte-identical after exporting.
+
+It then confirms the downloaded JSON plays in the standalone player page, the SVG deforms with JavaScript disabled while making no requests beyond itself, and the poster renders a static bent frame. With the exported files in `/examples/svg/`, `<picture>` picks the animation normally and the poster under reduced motion. Screenshot: `.proof/editor-export.png`.
+
+Not verified: Firefox and Safari, or SVG playback inside `<img>` in other browsers (the preview relies on Chromium's SMIL-in-image support).
+
 ## Separate deformation proof
 
 ```sh

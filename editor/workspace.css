@@ -358,3 +358,24 @@ span.timeline-graph-key-0,span.timeline-graph-key-1,span.timeline-graph-key-2,sp
   .timeline-panel { max-height: 46%; }
   .skeleton-section > .rig-scope-note:last-child { display: none; }
 }
+
+/* Export window */
+.export-dialog { width: min(var(--export-dialog-max-width),92vw); }
+.export-formats { border: 0; padding: 0; margin: 0 0 var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
+.export-formats legend { font-size: var(--font-xs); color: var(--color-subtle); margin-bottom: var(--space-1); }
+.export-formats label { display: flex; align-items: baseline; gap: var(--space-1); font-size: var(--font-body); }
+.export-formats small { color: var(--color-subtle); font-size: var(--font-tiny); }
+.export-options { display: grid; grid-template-columns: repeat(auto-fill,minmax(var(--export-option-min-width),1fr)); gap: var(--space-2) var(--space-3); margin: var(--space-3) 0; }
+.export-options[hidden] { display: none; }
+.export-options label { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-xs); color: var(--color-muted); }
+.export-options .export-wide { grid-column: span 2; }
+.export-options small { color: var(--color-subtle); font-size: var(--font-tiny); }
+.export-result { display: flex; gap: var(--space-4); align-items: flex-start; margin: var(--space-3) 0; }
+#export-preview { width: var(--export-preview-size); height: calc(var(--export-preview-size) * 0.75); object-fit: contain; flex: none; background: var(--color-bg); border: 1px solid var(--color-border-soft); border-radius: var(--radius-sm); }
+.export-summary { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--font-sm); }
+.export-summary dt { color: var(--color-subtle); }
+.export-summary dd { margin: 0; overflow-wrap: anywhere; }
+.export-embed summary { cursor: pointer; font-size: var(--font-sm); color: var(--color-muted); }
+.export-embed pre { font: var(--font-xs)/1.5 var(--font-mono); background: var(--color-bg); padding: var(--space-3); border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.export-error { color: var(--color-error); font-size: var(--font-sm); }
+.export-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }

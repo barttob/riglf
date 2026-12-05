@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { armAssetJson, armProject } from '../scripts/arm-asset.ts';
-import { bakeAnimatedSvg, bakePosterSvg, bakeSampleTimes } from '../src/export/bake.ts';
+import { bakeAnimatedSvg, bakeFidelity, bakePosterSvg, bakeSampleTimes } from '../src/export/bake.ts';
 import { smoothPath } from '../src/geometry/svg.ts';
 import { multiply, transform, type Affine } from '../src/math/affine.ts';
 import { compileRuntimeAsset, decodeRuntimeAsset, evaluateRuntimeClip } from '../src/runtime/asset.ts';
@@ -83,4 +83,21 @@ test('weighted material gradients follow the mesh through an animated gradient f
   const material = /<linearGradient id="(riglf-\d+)" gradientUnits="userSpaceOnUse"[^>]*>.*?<\/linearGradient>/.exec(svg)!;
   assert.match(material[0], /attributeName="gradientTransform" type="rotate"/);
   assert.match(svg, new RegExp(`fill="url\\(#${material[1]}\\)" fill-rule="evenodd"`));
+});
+
+test('range, framing and fidelity options: range offsets the timeline, framing sets the header, deviation falls with the rate', () => {
+  const svg = bakeAnimatedSvg(asset, { clip: 'Bend', start: 0.5, end: 1.5, fps: 10, width: 640, height: 480, viewBox: { x: -10, y: 0, width: 340, height: 240 } });
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" width="640" height="480" viewBox="-10 0 340 240">/);
+  assert.match(svg, /dur="1s"/);
+  const values = attribute(/<animate attributeName="d"[^>]*>/.exec(svg)![0], 'values').split(';');
+  assert.equal(values.length, 11);
+  const rest = asset.artboards[0]!.weightedBindings[0]!.parts[0]!.contours.map(ring => ring.map(s => s.point));
+  const at = (t: number) => numbers(smoothPath(evaluateRuntimeClip(asset, 'artboard-1', 'clip-1', t).weightedLocal.get('node-1')!.parts[0]!.contours, rest));
+  assert.ok(numbers(values[0]!).every((v, k) => Math.abs(v - at(0.5)[k]!) <= 5e-4), 'first sample is the range start');
+  assert.ok(numbers(values.at(-1)!).every((v, k) => Math.abs(v - at(1.5)[k]!) <= 5e-4), 'last sample is the range end');
+  assert.throws(() => bakeAnimatedSvg(asset, { clip: 'Bend', start: 1, end: 1 }), /Range must satisfy/);
+  assert.throws(() => bakeAnimatedSvg(asset, { clip: 'Bend', viewBox: { x: 0, y: 0, width: 0, height: 1 } }), /viewBox/);
+  const coarse = bakeFidelity(asset, { clip: 'Bend', fps: 10 }), fine = bakeFidelity(asset, { clip: 'Bend', fps: 60 });
+  assert.ok(coarse.maxDeviation > fine.maxDeviation * 10 && fine.maxDeviation > 0, `${coarse.maxDeviation} vs ${fine.maxDeviation}`);
+  assert.equal(fine.samples, 121);
 });

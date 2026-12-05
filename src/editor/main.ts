@@ -24,6 +24,7 @@ import { evaluateRigid } from '../rig/binding.ts';
 import { evaluateWeighted } from '../rig/weighted.ts';
 import { createAutosaveStorage, LocalAutosave } from '../project/autosave.ts';
 import type { AutosaveStatus } from '../project/autosave.ts';
+import { ExportControls } from './export-controls.ts';
 /** Empty clip: Animate evaluates rest-based defaults until the user creates a clip. Frozen for preview caching. */
 const REST_CLIP: AnimationClip = Object.freeze({id:'rest',name:'Rest',duration:1,tracks:Object.freeze([])});
 
@@ -46,6 +47,7 @@ const fileInput = element<HTMLInputElement>('svg-file'),importButton = element<H
 const projectInput = element<HTMLInputElement>('project-file');
 const guideInput = element<HTMLInputElement>('rig-guide-file'),guideButton = element<HTMLButtonElement>('import-rig-guide');
 const openProjectButton = element<HTMLButtonElement>('open-project'),saveProjectButton = element<HTMLButtonElement>('save-project');
+const exportButton = element<HTMLButtonElement>('export-open');
 const projectErrorDialog = element<HTMLDialogElement>('project-error');
 let fileBusy = false;
 let workspaceChanging = false;
@@ -338,7 +340,7 @@ function refreshDocument(): void {
 }
 function updateActions(): void {
   if (!stageGesture && !boneGesture && !weightGesture && !fieldGesture && !nudge) workspace.observe();
-  saveProjectButton.disabled = !model || fileBusy;
+  saveProjectButton.disabled = !model || fileBusy; exportButton.disabled = !model || fileBusy;
   guideButton.disabled = !model || fileBusy || model.mode !== 'setup' || model.animating || model.hasActiveGesture
     || stageGesture || boneGesture || weightGesture;
   const editable = model?.canEditSelection() ?? false;
@@ -801,7 +803,7 @@ function setFileBusy(busy: boolean): void {
   element('workspace').inert = busy;
   importButton.closest('header')!.inert = busy;
   importButton.disabled = busy; openProjectButton.disabled = busy;
-  saveProjectButton.disabled = busy || !model;
+  saveProjectButton.disabled = busy || !model; exportButton.disabled = busy || !model;
   guideButton.disabled = busy || !model || model.mode !== 'setup' || model.hasActiveGesture;
   renderArtboards();
   if (!busy) scheduleCompletedAutosave();
@@ -1002,17 +1004,37 @@ openProjectButton.addEventListener('click',() => {
   stage.cancelInteractions(); timeline.cancelInteractions();
   if (prepareProjectAction()) projectInput.click();
 },{signal});
+/** Browser download of generated text; the URL is revoked after the click is dispatched. */
+function downloadText(filename: string,text: string,type: string): void {
+  const url = URL.createObjectURL(new Blob([text],{type}));
+  const link = make('a'); link.href = url; link.download = filename;
+  document.body.append(link); link.click(); link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url),1000);
+}
 saveProjectButton.addEventListener('click',() => {
   if (!model || !prepareProjectAction()) return;
   try {
     const project = captureProject(),text = encodeProject(project);
     const filename = project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_')+'.riglf.json';
-    const url = URL.createObjectURL(new Blob([text],{type:'application/json'}));
-    const link = make('a'); link.href = url; link.download = filename;
-    document.body.append(link); link.click(); link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url),1000);
+    downloadText(filename,text,'application/json');
     status.textContent = 'Project download started · '+filename+'. Keep the file to reopen your work.';
   } catch (error) { projectError(error); }
+},{signal});
+const exportControls = new ExportControls({
+  source: () => {
+    const project = captureProject();
+    if (!activeBoardId) throw new Error('Open an artboard before exporting.');
+    return {project,artboardId:activeBoardId};
+  },
+  download: downloadText,
+  announce: message => { status.textContent = message; },
+  signal,
+});
+exportButton.addEventListener('click',() => {
+  stage.cancelInteractions(); timeline.cancelInteractions();
+  if (!model || !prepareProjectAction()) return;
+  try { exportControls.open(); }
+  catch (error) { status.textContent = 'Export unavailable: '+(error instanceof Error ? error.message : String(error)); }
 },{signal});
 projectInput.addEventListener('change',async () => {
   const file = projectInput.files?.[0]; if (!file) return;

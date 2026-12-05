@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riglf animated SVG — poster and reduced motion</title>
+  <style>body { margin: 0; padding: 16px; font: 14px system-ui, sans-serif; } img { display: block; border: 1px solid #ccc; }</style>
+</head>
+<body>
+  <h1>Baked SVG with a reduced-motion poster</h1>
+  <p>No JavaScript. Browsers that prefer reduced motion load the static poster; everyone else gets the baked animation.</p>
+  <picture>
+    <source srcset="/.proof/arm-poster.svg" media="(prefers-reduced-motion: reduce)">
+    <img id="arm" src="/.proof/arm-bend.svg" width="320" height="240" alt="Weighted arm bending">
+  </picture>
+  <h2>Poster only</h2>
+  <img id="poster" src="/.proof/arm-poster.svg" width="320" height="240" alt="Weighted arm at rest">
+</body>
+</html>

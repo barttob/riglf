@@ -109,7 +109,7 @@ fixtures/    Sample SVG files
 - [x] Runtime asset compilation
 - [x] Standalone player, `@riglf/player` package and React wrapper
 - [x] Fixed-rate animated SVG baker and posters (library API)
-- [ ] Animated SVG and JSON exports from the editor
+- [x] Animated SVG and JSON exports from the editor (Export window)
 
 ## Built with
 
