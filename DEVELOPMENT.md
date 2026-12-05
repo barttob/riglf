@@ -222,7 +222,7 @@ Focused acceptance: `node --test tests/autosave.test.ts tests/editor-autosave.br
 
 - `compileRuntimeAsset(project)` reads the project and returns a frozen, validated asset that shares no structure with it; the project is never mutated.
 - `encodeRuntimeAsset(asset)` validates and serializes (exact numbers, including `-0`). `decodeRuntimeAsset(source)` parses untrusted JSON under the project character/byte/depth/value budgets and validates it.
-- `evaluateRuntimeClip(asset, artboardId, clipId, seconds, loop?)` returns the same `AnimationPreview` as the editor, through the shared `evaluateAnimationPreview`.
+- `evaluateRuntimeClip(asset, artboardId, clipId | null, seconds, loop?)` (null = rest pose) returns the same `AnimationPreview` as the editor, through the shared `evaluateAnimationPreview`.
 
 Schema (`format: "riglf-runtime"`, `version: 1`; any other format/version is rejected with an actionable error, and there is no migrator):
 
@@ -242,6 +242,32 @@ Node = { id, name, kind: "group"|"path", transform, opacity, visible, paint, cli
 Coordinates, matrices, paints, path commands, easing and clip semantics are exactly those of the editable project (`[a,b,c,d,e,f]`, y-down, radians, absolute seconds, rest-default TRS with QR residuals). Bone poses come only from clips; artwork/bone defaults are the rest locals. Omitted: original SVG, filenames, `sourceId`/`sourceKind`, locks, scene title/description, transient pose, bone influence, automatic-weight settings, manual-correction keys, binding warnings/spacing, allocator IDs, and all editor context. Validation reuses the project codec's reference, hierarchy-cycle, binding, normalized-influence, topology and clip checks; any editor-only field present in an asset is an unknown field. Clip events are not supported in version 1 because the editor authors none; the field is absent rather than empty.
 
 Focused acceptance: `node --test tests/runtime.test.ts` checks that compiling leaves the project byte-identical, the asset contains no editor-only fields, encode/decode is stable, the decoded asset matches editor-preview rig poses, artwork transforms/opacity and weighted contours exactly at equal timestamps (play-once and loop, including pre-roll and post-end), and that wrong formats/versions, editor fields and broken references are rejected.
+
+## Standalone browser player (step 15)
+
+```sh
+npm run player   # http://127.0.0.1:2138/player/
+```
+
+`player/index.html` is a plain HTML page (no framework) that loads `.proof/arm.riglf.json`, or `?src=<url>`, or a file picked with **Open asset**. The server script writes that example asset from `scripts/arm-asset.ts`: the weighted-arm rig (a weighted arm, a rigid hand with a gradient fill and stroke, a translucent marker and a two-second bend clip), built as a project in Node and compiled with `compileRuntimeAsset`. Editor export UI is step 18, so this asset does not come from the editor UI.
+
+`src/player/player.ts` (`AnimationPlayer`) imports only the runtime asset module, the shared evaluator and `src/player/render.ts`; no editor or UI framework code is bundled.
+
+```ts
+const player = await AnimationPlayer.load({ canvas, src: 'arm.riglf.json', fit: 'contain' }); // or source / asset
+player.play('Bend', { loop: true }); player.pause(); player.seek(0.5); player.setSpeed(0.75);
+player.setLoop(false); player.setFit('cover'); player.resize(400, 300); player.destroy();
+```
+
+- **Loading:** exactly one of `src`, `source` or `asset`; `signal` aborts the fetch. Network, HTTP and validation failures reject with `Could not load animation …` / `Invalid animation asset: <path>: …`; nothing is drawn. Options: `artboard`, `clip` (ID or name; rest pose when the artboard has none), `autoplay` (true), `loop` (true), `speed` (positive), `fit`, `pixelRatio`, `background` (null keeps the canvas transparent), `onError`.
+- **Timing:** absolute clip seconds from the shared evaluator. Loops wrap to `[0,duration)`; play-once clamps and stops on the final frame. A frame step is capped at 0.1 s, so a hidden tab or stall resumes where it stopped instead of jumping ahead. Hidden pages get no rAF callbacks.
+- **Layout:** `contain`/`cover`/`fill`/`none` (1 artboard unit = 1 CSS px), centered. A `ResizeObserver` and a `devicePixelRatio` media query keep the backing store at CSS size × ratio. A canvas with no author CSS size gets its initial CSS size pinned, so the DPR backing store cannot grow it.
+- **Rendering:** Canvas 2D with SVG semantics: `display:none` subtrees skipped, group/fill+stroke opacity composited once through scratch layers, local clip paths (`userSpaceOnUse`/`objectBoundingBox`), static linear gradients drawn in gradient space (strokes via a scratch mask), and dashes/caps/joins. Weighted parts use the editor's `smoothPath` outlines and material-gradient patches.
+- **Cleanup:** `destroy()` is idempotent. It cancels rAF, disconnects observers and listeners, frees scratch canvases and clears the canvas; later calls throw.
+
+Known limits: a clip whose shapes mix `clip-rule`s is combined with `nonzero`. Weighted material patches are antialiased individually, so faint seams can show where their stop alpha is below 1 (the editor uses crisp edges with a separate alpha mask). Gradient stops interpolate in canvas (premultiplied) space. Crossfade, bone overrides, events, reduced motion and packaging are step 16.
+
+Focused acceptance: `node --test tests/player.browser.test.ts` (Chromium, DPR 2). It checks that no editor or third-party requests are made and that the backing store is CSS size × 2. It checks that playback advances, that the canvas stays transparent, and that seeking shows the rest arm, the −60° elbow bend, the rigid hand following and the animated marker opacity at the expected pixels. It also checks loop wrap, the play-once final frame, resizing both through the viewport and through `resize()`, `destroy()` stopping and clearing, and the 404 and wrong-format load errors. Screenshot: `.proof/player.png`.
 
 ## Separate deformation proof
 

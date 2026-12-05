@@ -107,7 +107,7 @@ fixtures/    Sample SVG files
 - [x] Timeline animation
 - [x] Project files and autosave
 - [x] Runtime asset compilation
-- [ ] Standalone player
+- [x] Standalone player
 - [ ] Animated SVG and JSON exports
 
 ## Built with

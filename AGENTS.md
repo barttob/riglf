@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–14 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, and a playback-only runtime asset compiler (`src/runtime/asset.ts`, no editor UI yet). The player and production exports (steps 15+) are not implemented.
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–15 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, a playback-only runtime asset compiler (`src/runtime/asset.ts`), and a framework-independent canvas player (`src/player/`). Player integrations and production exports (steps 16+) are not implemented.
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
