@@ -19,7 +19,7 @@
 
 Riglf lets you import a vector illustration, draw a skeleton on top of it, bind the artwork to bones (rigidly or with smooth weighted deformation), and animate it on a timeline. Everything runs locally in your browser. No account, no upload, no server-side processing.
 
-> **Status:** early development. Editing, rigging, animation and project save/load work today. The runtime player and the animated SVG / JSON exports are **not implemented yet**. See the [roadmap](roadmap.md).
+> 🚧 **Work in progress.** Riglf is in early development: expect bugs, missing features and breaking changes. Editing, rigging, animation, project save/load and the runtime player work today. The animated SVG / JSON exports are **not implemented yet**. See the [roadmap](roadmap.md).
 
 ## Features
 
