@@ -4,7 +4,7 @@
 
 To start, prompt **“Implement roadmap step 01 only.”** After each step, stop at its exit check, report what was verified and any limitations, and wait for the next prompt. A later step is not permission to start it early. Steps are ordered by dependency; the feasibility gate must pass before editor work starts.
 
-**Steps 01–16 are implemented.** They include the deformation proof, SVG import, artwork and rig editing, weighted binding and correction, animation authoring, editable projects, local recovery, the runtime asset compiler, and the standalone Canvas 2D player. The player has crossfade, bone overrides, playback events, a typed `@riglf/player` package, and plain HTML and React examples. See `DEVELOPMENT.md` for commands and geometry limits. Steps 17 and 18 cover SVG baking and editor export controls.
+**Steps 01–17 are implemented.** They include the deformation proof, SVG import, artwork and rig editing, weighted binding and correction, animation authoring, editable projects, local recovery, the runtime asset compiler, and the standalone Canvas 2D player. The player has crossfade, bone overrides, playback events, a typed `@riglf/player` package, and plain HTML and React examples. See `DEVELOPMENT.md` for commands and geometry limits. Step 17 adds the fixed-rate animated SVG baker and static posters (`src/export/bake.ts`, library API); step 18 covers editor export controls.
 
 **Editor upgrades before step 14** include vertical numeric scrubbing, connected-child stretching in Setup/Pose, spatial keyframe editing with visual easing, and direct Animate stage manipulation with a visible Auto-key toggle that starts on. Multi-artboard projects use editable format v2 and can read v1. Automatic-weight candidates support per-bone range and softness.
 

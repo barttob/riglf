@@ -300,6 +300,38 @@ Focused acceptance: `node --test tests/clips.test.ts` covers blend endpoints, mi
 
 It also runs the React example under StrictMode: clip prop updates, a poster plus `HTTP 404` for a missing asset, and destroy on unmount. Screenshot: `.proof/player-react.png`.
 
+## Fixed-rate SVG baker (step 17)
+
+`src/export/bake.ts` turns a runtime asset clip into a self-contained SMIL SVG, plus a static poster. It is a library API; the editor export UI is step 18.
+
+```ts
+bakeAnimatedSvg(asset, { clip: 'Bend', fps: 30, loop: true, precision: 3, idPrefix: 'riglf', artboard? });
+bakePosterSvg(asset, { clip: 'Bend', time: 0 });   // clip omitted/null = rest pose
+bakeSampleTimes(duration, fps);                       // the exact sample instants
+```
+
+- **Sampling:** frames are evaluated with `evaluateRuntimeClip`, the same evaluator the editor and player use, at `i/fps` and always exactly at the duration. `keyTimes` are those instants divided by the duration, with `calcMode="linear"`. Every animation element shares `begin="0s"` and `dur`, so they stay in lockstep.
+- **Loop and play-once:** the last sample is the unwrapped pose at the duration. A loop uses `repeatCount="indefinite"` and restarts on the first value, matching the runtime's half-open `[0,duration)` wrap. Play-once uses `fill="freeze"` and holds the final frame.
+- **Deforming art:** weighted parts become one `<path>` each. Their `d` values are `smoothPath` outlines with one M, one C per sample and a Z, so the command topology is identical at every sample and browsers interpolate between them.
+- **Rigid art and groups:** these keep their authored path data. Their evaluated local matrix is animated as `translate`, `rotate`, `scale` and `skewX` (additive `animateTransform` components). The decomposition is exact at each sample, rotation is unwrapped between samples, and opacity uses `<animate>`. Anything that doesn't change is written statically. Static attributes hold the first frame, so renderers without SMIL show a valid pose.
+- **Structure and paint:** document order follows the scene (stacking), with `display="none"`, effective paints, strokes and dashes. Local clip paths and linear gradients go into `<defs>`. Every ID is `<idPrefix>-<n>` with references rewritten, so several baked SVGs can be inlined in one page. There are no scripts, styles, `href`s or external resources.
+- **Weighted material gradients:** approximated by one least-squares affine material frame per sample, animated as `gradientTransform`. The runtime/editor triangle patches can change topology between poses and so cannot be baked as compatible paths. Strongly bent gradient meshes therefore differ from the player inside the shape; the outline itself is exact at each sample.
+- **Precision:** coordinates are rounded to `precision` decimals (default 3). Between samples, geometry is a linear interpolation of the samples; redundant-sample removal and adaptive sampling are step 19.
+
+Focused acceptance:
+
+- `node --test tests/bake.test.ts` checks:
+  - the sample instants;
+  - that every baked `d` sample has the same command letters and is within 5e-4 of the evaluator's outline at each sample time;
+  - that the rigid hand stays a transform animation recomposing to the evaluated matrix (< 2e-3), with play-once ending on the final pose;
+  - prefixed IDs with no dangling references and no external or active content;
+  - posters equal to the evaluated frame;
+  - clear errors for an unknown clip or an unsafe prefix;
+  - weighted material gradients getting an animated frame.
+- `node --test tests/bake.browser.test.ts` renders the baked SVG paused with `setCurrentTime` against the exact poster frame at the same clip time, in the same renderer at 2×. It measured coverage-normalized alpha error ≤ 0.03% at samples, the loop boundary (2 s → frame 0) and the play-once final frame (3 s → frame at 2 s). Between samples (0.5167 s, 1.35 s, 1.99 s, 2.5167 s and play-once 1.0167 s) it measured ≤ 0.22%. Limits are 0.5% at samples and 2.5% between them; between samples up to about 1.1% of common opaque pixels shift colour where interpolated edges overlap. The report is in `.proof/bake-fidelity.json`. The test also confirms that two inline instances have no ID collisions, that the standalone file parses with no unsafe elements, and that it animates with JavaScript disabled while making no requests beyond itself (`.proof/arm-bend.svg`, `.proof/arm-poster.svg`, `.proof/bake-standalone.png`).
+
+Not yet verified in Firefox or Safari, as `<img>`, or for reduced-motion poster switching (step 18 wires the poster and reduced-motion examples).
+
 ## Separate deformation proof
 
 ```sh
