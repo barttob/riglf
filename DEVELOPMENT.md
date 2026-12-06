@@ -1,6 +1,6 @@
 # Riglf
 
-Riglf implements **roadmap steps 01–16**, from the deformation proof and SVG editor through local project recovery, runtime asset compilation, and standalone Canvas 2D playback. The typed player package includes an optional React wrapper. Steps 17 and 18 cover SVG baking and editor export controls.
+Riglf implements **roadmap steps 01–16**, from the deformation proof and SVG editor through local project recovery, runtime asset compilation, and standalone Canvas 2D playback. The typed player package includes an optional React wrapper. Steps 17–19 cover SVG baking, editor export controls and adaptive sampling; step 20 records cross-engine compatibility and fidelity.
 
 ## Setup and checks
 
@@ -364,7 +364,7 @@ Focused acceptance: `node --test tests/bake.test.ts` covers range offsets, frami
 
 It then confirms the downloaded JSON plays in the standalone player page, the SVG deforms with JavaScript disabled while making no requests beyond itself, and the poster renders a static bent frame. With the exported files in `/examples/svg/`, `<picture>` picks the animation normally and the poster under reduced motion. Screenshot: `.proof/editor-export.png`.
 
-Not verified: Firefox and Safari, or SVG playback inside `<img>` in other browsers (the preview relies on Chromium's SMIL-in-image support).
+Cross-engine playback, including SVG inside `<img>`, is recorded in step 20 below.
 
 ## SVG optimization (step 19)
 
@@ -391,6 +391,55 @@ Continuous eased bending leaves little to remove. Held or linear sections compre
 Focused acceptance: `node --test tests/bake.test.ts` checks adaptive Bend (60/s, tolerance 0.1). It confirms there are fewer samples and fewer bytes than fixed rate, endpoints at keyTimes 0 and 1, and identical path command letters. It also interpolates the baked document itself (SMIL linear over its own `keyTimes`/`values`) at arbitrary intermediate times every 0.00731 s, which are not planner check points. The on-curve outline points and the hand's bbox corners stay within tolerance + 0.002 (rounding), and endpoints are exact. A hold clip has no samples inside the hold, is within tolerance at intermediate times, and a tight 0.005 tolerance adds samples beyond the fixed rate.
 
 `node --test tests/bake.browser.test.ts` compares intermediate adaptive renders and the loop boundary with the exact poster frames. It also checks native stepped transform/opacity playback and disabled clip definitions. `node --test tests/editor-export.browser.test.ts` checks the size comparison, rejection for an unattainable tolerance, the generated HTML embedding snippet, and clip events through authoring, reopen, export and playback. Screenshot: `.proof/editor-export-adaptive.png`.
+
+## Compatibility and fidelity (step 20)
+
+`node --test tests/compat.browser.test.ts` (part of `npm run test:browser`) runs the same checks in Playwright's Chromium, Firefox and WebKit and writes per-engine measurements to `.proof/compat-results.json`. Install the engines once with `npx playwright install chromium firefox webkit`.
+
+### Supported SVG matrix
+
+| Feature | Import + editor | JSON player | Baked SVG / poster |
+| --- | --- | --- | --- |
+| Paths, basic shapes, nested groups, affine transforms, viewBox | Yes | Yes | Yes |
+| Solid fill/stroke, both fill rules, caps/joins/miter | Yes | Yes | Yes |
+| Group and path opacity (compositing preserved), opacity keys | Yes | Yes | Yes (animated) |
+| Static linear gradients (`userSpaceOnUse`/`objectBoundingBox`, `gradientTransform`, solid stops) on unbound or rigid art | Yes | Yes | Yes |
+| Linear gradients on weighted art (material frame) | Yes | Yes | Yes (animated `gradientTransform`, approximate per sample) |
+| Local static clip paths (direct shapes/paths, both units, transforms, `clip-rule`, union of shapes) on unbound or rigid art | Yes | Yes | Yes |
+| Clipping on weighted art | Imports; binding rejected | — | — |
+| Dashed strokes | Imports; weighted binding rejected | Yes (rigid/unbound) | Yes (rigid/unbound) |
+| Rigid bone motion | Yes | Yes | Yes (`animateTransform`) |
+| Weighted deformation | Yes | Yes | Yes (path `d` samples, fixed topology) |
+| Stepped / linear / cubic keys | Yes | Yes | Stepped native; linear/cubic sampled within the measured error |
+| Clip events | Yes | Yes (`clipEvent`) | Not represented (no scripting) |
+| Radial gradients, masks, filters, images, text/fonts, patterns, `<use>`, nested `<svg>`, stylesheets, source animation | **Blocked** with an import report | — | — |
+| Scripts, event handlers, external/data references, DTD/entities | **Blocked** (unsafe) | — | — |
+
+The test imports a source with a linear gradient and an `objectBoundingBox` clip (`ready`, one of each) in every engine's XML parser. It imports radial gradient, mask, filter, text, image and script sources, which block with error reports and execute nothing. Export rows use an asset with the weighted arm, the gradient-filled stroked rigid hand, and an animated-opacity, dash-stroked marker under a visible `objectBoundingBox` even-odd clip.
+
+### Recorded results (2026-12-06, Windows 11 x64, Playwright 1.65.2)
+
+Engines: Chromium 159.0.8154.6, Firefox 159.0, WebKit 27.2. Inline frames are paused with `setCurrentTime` and compared at 640×480 against exact poster frames. Alpha comes from white/black background captures. The table shows the maximum of four cases: a sample time, two times between samples, and the loop boundary.
+
+| Check | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| Inline SVG, max coverage-normalized alpha error (limit 0.025) | 0.0020 | 0.0020 | 0.0020 |
+| Inline SVG, max share of opaque pixels > 3 RGB levels (limit 0.025) | 0.0128 | 0.0127 | 0.0128 |
+| Two inline instances (`idPrefix` differs): unique IDs; alpha / RGB difference (limit 0.01) | yes; 0.00007 / 0.0040 | yes; 0 / 0 | yes; 0 / 0 |
+| SVG in `<img>` animates (pixel change between 350 ms captures) | 7.7% | 7.7% | 7.7% |
+| `<picture>` example, reduced motion → poster, otherwise animation (JS disabled) | Pass | Pass | Pass |
+| JSON player, desktop 900×700 @2×: plays, seeks | Pass | Pass | Pass |
+| JSON player, mobile emulation: plays, seeks | Pixel 7 (2.625×) Pass | Not available | iPhone 14 (3×) Pass |
+| JSON player under reduced motion: no autoplay, seek works | Pass | Pass | Pass |
+| Import matrix (supported ready; unsupported blocked, nothing executed) | Pass | Pass | Pass |
+
+The RGB share between samples comes from interpolated edges inside opaque overlaps, such as the hand stroke over the arm. A sample time is exact (0 RGB). The pose-difference sanity check stays above 0.05 alpha in every engine. Stepped keys are exported but not in the cross-engine fixture. Their native playback is checked in Chromium only (`tests/bake.browser.test.ts`).
+
+Not verified: Safari itself, Firefox for Android, and physical mobile devices. WebKit is Playwright's WebKit build on Windows, and mobile rows use Playwright device emulation (viewport, DPR, touch and user agent), not real hardware or mobile GPUs. Firefox has no Playwright mobile emulation. Record those results here when they are run.
+
+### Embedding several SVGs on one page
+
+Every baked ID carries `BakeOptions.idPrefix` (default `riglf`). Inlining two exports with the same prefix duplicates IDs (invalid HTML), and `url(#…)` references for clips and gradients resolve to whichever definition comes first. For different exports this draws the wrong clips and gradients. Give each inline copy a distinct `idPrefix` (as the test does), or embed the files with `<img>`/`<picture>`, which isolates each document. The editor Export window always uses the default prefix, so prefer `<img>`/`<picture>` for several editor exports on one page.
 
 ## Separate deformation proof
 

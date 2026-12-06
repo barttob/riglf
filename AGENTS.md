@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–19 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, a playback-only runtime asset compiler (`src/runtime/asset.ts`), and a framework-independent canvas player (`src/player/`) with crossfade, bone overrides, events, the `@riglf/player` package and a thin React wrapper, plus a fixed-rate self-contained animated SVG baker and static poster (`src/export/bake.ts`). The editor Export window (`src/editor/export-controls.ts`) downloads both exports and the poster; baked SVG can be fixed-rate or adaptive within an explicit error tolerance (step 19).
+Riglf is a planned local browser SVG rigging/animation editor with JSON/player and self-contained animated SVG exports. Steps 01–19 implement math/deformation proofs, safe import, artwork/history, skeleton authoring, rigid attachments with rest rebinding, automatic weighted contour deformation, manual weight correction, absolute-time clip evaluation, timeline authoring, versioned editable project files, IndexedDB autosave/recovery, a playback-only runtime asset compiler (`src/runtime/asset.ts`), and a framework-independent canvas player (`src/player/`) with crossfade, bone overrides, events, the `@riglf/player` package and a thin React wrapper, plus a fixed-rate self-contained animated SVG baker and static poster (`src/export/bake.ts`). The editor Export window (`src/editor/export-controls.ts`) downloads both exports and the poster; baked SVG can be fixed-rate or adaptive within an explicit error tolerance (step 19). Step 20 records Chromium/Firefox/WebKit compatibility and the supported SVG matrix (`tests/compat.browser.test.ts`, DEVELOPMENT.md).
 
 Read `docs.md` for authoritative requirements and `roadmap.md` for scope and exit checks. Implement only the explicitly requested step, verify it, report limitations, and stop. Preserve the shared-contour feasibility contract when adding the importer/editor.
 
@@ -78,7 +78,7 @@ Do not treat future modules or package layouts as already established.
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install chromium firefox webkit
 npm run typecheck
 npm run dev
 npm test

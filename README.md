@@ -62,6 +62,8 @@ Riglf imports paths and basic shapes, nested groups and transforms, solid fills 
 
 Import is **blocked** for radial gradients, masks, filters, images, text, patterns, `<use>`, nested `<svg>`, stylesheets, embedded animation and scripts. Dashed strokes and clipped shapes can be imported but not weight-deformed.
 
+Both exports (JSON player and baked SVG) support solid paint, opacity, static linear gradients and local clip paths. The per-feature matrix and the recorded Chromium, Firefox and WebKit results are in [DEVELOPMENT.md](DEVELOPMENT.md#compatibility-and-fidelity-step-20).
+
 ## Development
 
 | Command | What it does |
@@ -73,7 +75,7 @@ Import is **blocked** for radial gradients, masks, filters, images, text, patter
 | `npm run test:browser` | Browser tests with Playwright |
 | `npm run check` | Everything above |
 
-Browser tests need Chromium once: `npx playwright install chromium`.
+Browser tests need Chromium, Firefox and WebKit once: `npx playwright install chromium firefox webkit`.
 
 ### Project layout
 
