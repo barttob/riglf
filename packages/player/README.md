@@ -1,6 +1,6 @@
 # @riglf/player
 
-Framework-independent canvas player for Riglf runtime assets (`format: "riglf-runtime"`, version 1; schema in the repository's `DEVELOPMENT.md`). It has no runtime dependencies. React is an optional peer of the `@riglf/player/react` wrapper only.
+Framework-independent canvas player for Riglf runtime assets (`format: "riglf-runtime"`, versions 1 and 2). The schema is in the repository's `DEVELOPMENT.md`. The core has no runtime dependencies. React is an optional peer of the `@riglf/player/react` wrapper.
 
 Build from the repository root with `npm run package:player`. That writes `dist/` (minified ESM; `index.js` and `react.js` share one chunk) and `types/` (declarations), and typechecks `examples/` against the built package.
 
@@ -12,17 +12,17 @@ Build from the repository root with `npm run package:player`. That writes `dist/
   <canvas id="arm" style="position:absolute;inset:0;width:100%;height:100%"></canvas>
 </div>
 <script type="module">
-  import { AnimationPlayer } from '@riglf/player';
+  import { AnimationPlayer } from './riglf-player/index.js';
   const player = await AnimationPlayer.load({ canvas: document.getElementById('arm'), src: '/arm.riglf.json', fit: 'contain' });
   player.play('Bend', { loop: true });
   player.crossFade('Raise', { duration: 0.2 });
   player.setBoneRotation('forearm', 15);          // degrees; null returns it to the animation
-  const off = player.on('animationEnd', e => console.log(e.clip, e.time));
+  const off = player.on('clipEvent', e => console.log(e.clip, e.time, e.name));
   // later: off(); player.destroy();
 </script>
 ```
 
-See `examples/html/index.html` for a complete page.
+Build the package and copy the full `packages/player/dist/` directory as `riglf-player/` beside the HTML. Serve it over HTTP with the asset and poster. Bundled applications can import from `@riglf/player`. See `examples/html/index.html` for a complete page.
 
 ## React
 
@@ -45,17 +45,19 @@ The wrapper loads on mount and whenever `src`/`source`/`asset`/`artboard` change
 | `setClip(clip)` | Selects a clip by ID or name. A different clip starts at time 0 and keeps the current play or pause state. |
 | `crossFade(clip, { duration = 0.25, loop? })` | Starts `clip` at time 0 and blends from the current pose over `duration` seconds. The outgoing clip keeps running. An interrupted fade uses the displayed blend as a fixed outgoing pose. Rotations blend in unwrapped radians. When scale signs differ, magnitudes blend and the sign changes at the midpoint. |
 | `setBoneOverride(bone, { x?, y?, rotation?, scaleX?, scaleY? } \| null)`, `setBoneRotation(bone, degrees \| null)`, `clearBoneOverrides()` | `bone` is an ID or name. Values are absolute bone-local (rotation in degrees). Omitted properties stay animated. |
-| `on(type, handler) → unsubscribe` | `play`, `pause`, `loop`, `animationEnd` (play-once reached its end after any crossfade; playback stops), `crossFadeEnd`, `error`. Handlers receive `{ type, clip, time }`. Handler exceptions go to `reportError` and never break playback. An `error` with no listener is reported. |
+| `on(type, handler) → unsubscribe` | `play`, `pause`, `loop`, `animationEnd`, `crossFadeEnd`, `clipEvent`, `error`. A `clipEvent` carries `{ type, clip, time, name }`. Its time is the authored marker time. Handler exceptions go to `reportError`. |
 | `setSpeed`, `setLoop`, `setFit`, `resize(w?, h?)` | `resize` sets the CSS size when given; size and `devicePixelRatio` changes are otherwise observed. |
 | `destroy()` | Idempotent. Stops playback and removes all observers, listeners and subscribers, frees scratch canvases and clears the canvas. Later calls throw. |
 | `clips`, `bones`, `clip`, `time`, `duration`, `playing`, `suspended`, `crossFading`, `speed`, `loop`, `fit`, `pixelRatio`, `prefersReducedMotion` | Read-only state. |
 
 **Precedence, per bone property:** bone override > crossfade blend > clip track > rest default. Overrides apply after blending and before skinning, so they affect weighted and rigidly attached art exactly like animation. Artwork tracks cannot be overridden.
 
+**Clip markers:** Version 2 assets can include named markers. Forward playback emits markers as their times are crossed, in time order. Starting or restarting a clip includes its zero-time markers. A loop emits end markers and then start markers at the wrap. If one render step spans several loops, each marker is delivered at most once that frame. Seeking emits no markers. During a crossfade, markers come from the incoming clip.
+
 **Hidden and offscreen:** when the canvas leaves the viewport (`IntersectionObserver`) or the page is hidden, the clock is suspended. `playing` stays true, `suspended` becomes true, and time does not advance; playback resumes from the same time. A single frame step is capped at 0.1 s, so long tasks do not jump ahead. `seek` and overrides still redraw while suspended.
 
 **Reduced motion:** with `reducedMotion: 'respect'` (the default), `prefers-reduced-motion: reduce` suppresses autoplay; the first frame of the selected clip is drawn statically. Switching the preference on while playing pauses. Explicit `play()`/`crossFade()` calls are the application's decision and still run. `'ignore'` disables both behaviors.
 
-**Poster fallback:** put a static image behind or under the canvas, and hide it once `load` resolves (the HTML example uses `data-ready`). It also covers no-JavaScript and load-failure cases. The React wrapper's `poster` prop does this for you. The fixed-rate SVG baker (step 17) will generate posters; until then, any image works.
+**Poster fallback:** put an exported poster under the canvas and hide it once `load` resolves, as the HTML example does with `data-ready`. The React wrapper supports this through its `poster` prop.
 
-Not supported: state machines, data binding, authored clip events, artwork overrides.
+State machines, data binding and artwork overrides remain outside the player API.

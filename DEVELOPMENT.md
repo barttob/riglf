@@ -169,7 +169,9 @@ Import artwork and rig/bind it in Setup, then choose **Animate**. Select a bone 
 - Animation tracks cannot introduce new shear beyond the authored rest matrix's fixed QR residual. A world-space artwork rotation/scale under a nonuniform or sheared parent can require new shear; such gestures reject atomically with a local-channel editing hint instead of distorting the artwork. Edit its local animation channels or animate an appropriate parent instead.
 - Setup structural deletion removes dangling target tracks in the same undoable command. New imports add a fresh artboard with no clips while retaining existing boards. Download an editable project file for an independent backup. Production exports are not implemented.
 
-Focused acceptance: `node --test tests/timeline.test.ts tests/animation-preview.test.ts tests/editor-timeline.browser.test.ts`. The browser imports the weighted arm, draws/binds a chain, authors a straight-to-bent clip, edits/duplicates/deletes keys with undo/redo, and compares actual played/scrubbed geometry. The authored timeline screenshot is written to `.proof/timeline-elbow.png`. Event tracks, blending, and production export controls remain out of scope.
+Open **Clip events** to name a marker and add it at the playhead. Selecting a marker seeks to its time. Adding or removing markers shares undo and project persistence. Markers travel with the interactive JSON export and are delivered by the player during playback.
+
+Focused acceptance: `node --test tests/timeline.test.ts tests/animation-preview.test.ts tests/editor-timeline.browser.test.ts`. The browser imports the weighted arm, draws/binds a chain, authors a straight-to-bent clip, edits/duplicates/deletes keys with undo/redo, and compares actual played/scrubbed geometry. The authored timeline screenshot is written to `.proof/timeline-elbow.png`.
 
 ### Keyframe editor and canvas keying
 
@@ -225,7 +227,7 @@ Focused acceptance: `node --test tests/autosave.test.ts tests/editor-autosave.br
 - `encodeRuntimeAsset(asset)` validates and serializes (exact numbers, including `-0`). `decodeRuntimeAsset(source)` parses untrusted JSON under the project character/byte/depth/value budgets and validates it.
 - `evaluateRuntimeClip(asset, artboardId, clipId | null, seconds, loop?)` (null = rest pose) returns the same `AnimationPreview` as the editor, through the shared `evaluateAnimationPreview`.
 
-Schema (`format: "riglf-runtime"`, `version: 1`; any other format/version is rejected with an actionable error, and there is no migrator):
+Schema (`format: "riglf-runtime"`, versions 1 and 2). The compiler writes version 1 for projects without clip events and version 2 for projects with them. Both versions use the same scene and track fields.
 
 ```text
 { format, version, name, artboards: [ {
@@ -236,11 +238,12 @@ Schema (`format: "riglf-runtime"`, `version: 1`; any other format/version is rej
     rig: { bones: [{id, name, parentId, length, restLocal}] },
     bindings: [{nodeId, boneId, inverseBind, bindWorld}],
     weightedBindings: [{nodeId, boneIds, inverseBinds, parts:[{fill, opacity, layer?, gradient?, contours:[[{point{x,y}, influences:[{bone, weight}]}]]}]}],
-    clips: [{id, name, duration, tracks:[{target: "bone"|"artwork", id, property, keys:[{time, value, easing?}]}]}] } ] }
+    clips: [{id, name, duration, tracks:[{target: "bone"|"artwork", id, property, keys:[{time, value, easing?}]}],
+             events?: [{time, name}]}] } ] }
 Node = { id, name, kind: "group"|"path", transform, opacity, visible, paint, clipPath, children | commands }
 ```
 
-Coordinates, matrices, paints, path commands, easing and clip semantics are exactly those of the editable project (`[a,b,c,d,e,f]`, y-down, radians, absolute seconds, rest-default TRS with QR residuals). Bone poses come only from clips; artwork/bone defaults are the rest locals. Omitted: original SVG, filenames, `sourceId`/`sourceKind`, locks, scene title/description, transient pose, bone influence, automatic-weight settings, manual-correction keys, binding warnings/spacing, allocator IDs, and all editor context. Validation reuses the project codec's reference, hierarchy-cycle, binding, normalized-influence, topology and clip checks; any editor-only field present in an asset is an unknown field. Clip events are not supported in version 1 because the editor authors none; the field is absent rather than empty.
+Coordinates, matrices, paints, path commands, easing and clip semantics are exactly those of the editable project (`[a,b,c,d,e,f]`, y-down, radians, absolute seconds, rest-default TRS with QR residuals). Bone poses come only from clips and artwork/bone defaults are the rest locals. Omitted: original SVG, filenames, `sourceId`/`sourceKind`, locks, scene title/description, transient pose, bone influence, automatic-weight settings, manual-correction keys, binding warnings/spacing, allocator IDs, and all editor context. Validation reuses the project codec's reference, hierarchy-cycle, binding, normalized-influence, topology and clip checks. Event times are sorted clip seconds within `[0,duration]` and names are nonempty text up to 160 characters. Equal times preserve authored order. The editable project and the runtime asset share a cumulative limit of 4,096 markers.
 
 Focused acceptance: `node --test tests/runtime.test.ts` checks that compiling leaves the project byte-identical, the asset contains no editor-only fields, encode/decode is stable, the decoded asset matches editor-preview rig poses, artwork transforms/opacity and weighted contours exactly at equal timestamps (play-once and loop, including pre-roll and post-end), and that wrong formats/versions, editor fields and broken references are rejected.
 
@@ -282,7 +285,7 @@ The full integration guide and API table are in `packages/player/README.md`. It 
 - **Shared evaluation:** `ClipEvaluator.sample` returns absolute TRS/opacity values; `evaluate` now builds its matrices from them. `blendClipValues` blends two samples linearly (unwrapped rotation). `evaluateAnimationValues` is the shared deformation path, and `evaluateAnimationPreview` is that path applied to one clip sample. The runtime exposes `sampleRuntimeClip` and `evaluateRuntimeValues`. The editor, `evaluateRuntimeClip` and the player all run through the same function, so crossfade and overrides add no second animation path.
 - **Crossfade** uses linear weights over the given duration. The outgoing clip keeps its clock and loop mode until a new fade interrupts it, at which point the current blend becomes the fixed outgoing pose. When scale signs differ, magnitudes blend and the sign changes at the midpoint. Seeking or `play(clip)` cancels the fade. A play-once target emits `animationEnd` after the fade finishes.
 - **Overrides:** precedence is override > blend > clip > rest, per bone property, applied before skinning.
-- **Events:** `play`, `pause`, `loop`, `animationEnd`, `crossFadeEnd`, `error`. They are emitted after the frame is drawn. The `onError` option was replaced by the `error` event.
+- **Events:** `play`, `pause`, `loop`, `animationEnd`, `crossFadeEnd`, `clipEvent`, `error`. Use `clipEvent` for named markers authored in a clip. It carries the clip ID, marker name, and authored seconds. See the [player API](packages/player/README.md) for seek, loop, and crossfade semantics.
 - **Package:** `@riglf/player` (`packages/player`, linked into `node_modules` as a `file:` dev dependency for the examples) exports `.` and `./react`, with React as an optional peer. Declarations are emitted by `tsconfig.player.json`.
 - The core bundle measures 181,668 bytes minified and 55,176 bytes gzip using `npm run package:player`. That includes the shared runtime validator and deformation geometry. Load time and frame cost still need measurement on target devices.
 - **Example asset:** the arm asset now has two clips, **Bend** and **Raise**, and bones named `upper` and `forearm`.
@@ -310,13 +313,13 @@ bakePosterSvg(asset, { clip: 'Bend', time: 0 });   // clip omitted/null = rest p
 bakeSampleTimes(duration, fps);                       // the exact sample instants
 ```
 
-- **Sampling:** frames are evaluated with `evaluateRuntimeClip`, the same evaluator the editor and player use, at `i/fps` and always exactly at the duration. `keyTimes` are those instants divided by the duration, with `calcMode="linear"`. Every animation element shares `begin="0s"` and `dur`, so they stay in lockstep.
+- **Sampling:** frames are evaluated with `evaluateRuntimeClip`, the same evaluator the editor and player use. Fixed-rate sampling includes the regular grid, every key in the selected range and the exact endpoints. At a stepped key, two values share the key time. The interval ends on the previous value and the next interval starts on the new value. Animation elements share the same timeline.
 - **Loop and play-once:** the last sample is the unwrapped pose at the duration. A loop uses `repeatCount="indefinite"` and restarts on the first value, matching the runtime's half-open `[0,duration)` wrap. Play-once uses `fill="freeze"` and holds the final frame.
 - **Deforming art:** weighted parts become one `<path>` each. Their `d` values are `smoothPath` outlines with one M, one C per sample and a Z, so the command topology is identical at every sample and browsers interpolate between them.
 - **Rigid art and groups:** these keep their authored path data. Their evaluated local matrix is animated as `translate`, `rotate`, `scale` and `skewX` (additive `animateTransform` components). The decomposition is exact at each sample, rotation is unwrapped between samples, and opacity uses `<animate>`. Anything that doesn't change is written statically. Static attributes hold the first frame, so renderers without SMIL show a valid pose.
 - **Structure and paint:** document order follows the scene (stacking), with `display="none"`, effective paints, strokes and dashes. Local clip paths and linear gradients go into `<defs>`. Every ID is `<idPrefix>-<n>` with references rewritten, so several baked SVGs can be inlined in one page. There are no scripts, styles, `href`s or external resources.
 - **Weighted material gradients:** approximated by one least-squares affine material frame per sample, animated as `gradientTransform`. The runtime/editor triangle patches can change topology between poses and so cannot be baked as compatible paths. Strongly bent gradient meshes therefore differ from the player inside the shape; the outline itself is exact at each sample.
-- **Precision:** coordinates are rounded to `precision` decimals (default 3). Between samples, geometry is a linear interpolation of the samples; redundant-sample removal and adaptive sampling are step 19.
+- **Precision:** coordinates are rounded to `precision` decimals (default 3). Geometry interpolates linearly over continuous intervals.
 
 Focused acceptance:
 
@@ -345,8 +348,8 @@ Not yet verified in Firefox or Safari, as `<img>`, or for reduced-motion poster 
   - **Output:** width/height and viewBox.
   - **Poster time.**
 
-  The summary shows file and gzip size, sample count, the poster size, and fidelity, using `bakeFidelity`. Fidelity is the largest distance in artboard units between SVG's linear interpolation and the exact evaluator, measured at seven interior points (eighths) of every interval between samples (since step 19; rigid-path bbox corners and every weighted outline sample). It falls roughly with the square of the rate: about 0.08 at 30/s and 0.02 at 60/s for the arm. The preview is the baked SVG itself, animating in an `<img>`. **Download poster SVG** writes `bakePosterSvg` at the poster time with the same framing and precision.
-- **Explanations and snippets:** the window explains baked motion (fixed clip, no input, no JavaScript) versus interactive playback (live clips, crossfades, overrides, events; needs JavaScript). An **Embedding** snippet gives a `<picture>` with a `prefers-reduced-motion: reduce` poster source for SVG, or a player snippet for JSON (the player skips autoplay under reduced motion).
+  The summary shows file and gzip size, sample count, poster size, and measured interpolation error in artboard units. The preview is the baked SVG itself, animating in an `<img>`. The export runs in a worker and replacing settings or closing the dialog cancels the previous bake. **Download poster SVG** writes the frame at the chosen poster time with the same framing and precision.
+- **Embedding:** the SVG snippet uses `<picture>` with a `prefers-reduced-motion: reduce` poster source. The JSON snippet imports the browser build at `./riglf-player/index.js`. Build it with `npm run package:player`, copy the full `packages/player/dist/` directory as `riglf-player/` beside the HTML and JSON, and serve the files over HTTP.
 - **Errors:** invalid inputs, such as a malformed viewBox or an out-of-range time, are shown inline and disable Download.
 - **Baker changes:** `BakeOptions` gained `start`/`end` and `width`/`height`/`viewBox`, posters gained framing, and the new `bakeFidelity` provides the metric.
 - **Examples:** `npm run player` now also writes `.proof/arm-bend.svg` and `.proof/arm-poster.svg` and serves `/examples/svg/`, a no-JavaScript `<picture>` with the reduced-motion poster. The HTML and React player examples now use that baked poster.
@@ -365,30 +368,29 @@ Not verified: Firefox and Safari, or SVG playback inside `<img>` in other browse
 
 ## SVG optimization (step 19)
 
-`BakeOptions.tolerance` (artboard units) switches `bakeAnimatedSvg` from fixed-rate to adaptive sampling; `opacityTolerance` defaults to 1/255. Without `tolerance`, output is exactly the step-17 fixed-rate document. In the editor this is **Sampling → Adaptive (within tolerance)** with a **Tolerance** field.
+`BakeOptions.tolerance` (artboard units) enables adaptive sampling in `bakeAnimatedSvg` and `bakeSvgWithFidelity`. The opacity tolerance defaults to 1/255. In the editor, choose **Sampling → Adaptive (within tolerance)** and enter the geometric tolerance.
 
 - **Error measure:** the same as `bakeFidelity`. It is what SVG `calcMode="linear"` shows: rigid nodes interpolate their translate/rotate/scale/skew components, composed through interpolated parents, and weighted outlines interpolate their sample points. Geometry is measured as the largest artboard-unit distance from the exact evaluator (rigid-path bbox corners, every outline sample), and opacity as the largest local opacity difference. Coordinate rounding (geometry quality) comes on top and is not counted.
-- **Adaptive refinement:** starting from the fixed-rate grid at the chosen samples per second, each interval is halved until interpolation is within tolerance at its 1/4, 1/2 and 3/4 points, up to 16 samples per original interval (more than 20,000 samples is rejected).
-- **Redundant-sample removal:** from each kept sample, the next kept sample is the farthest one for which every skipped dense sample, and the quarter points of every dense interval in between, stays within tolerance.
-- **Preserved:** first and last samples are always kept, so timing, the loop wrap and the play-once final frame are unchanged. One shared `keyTimes` list keeps every animation in lockstep. Path command topology and self-contained output are unchanged.
+- **Adaptive refinement:** clip keys and range endpoints divide the timeline into spans. An interval is retained when the measured geometry and opacity errors fit the tolerances at a grid eight times denser than the chosen rate across the span. Failed intervals split until they pass or reach the subdivision or work budget. An unattainable tolerance blocks download and reports an error.
+- **Redundant samples:** held spans retain their endpoints without probing. Other spans keep only the tested intervals needed to represent their motion. All outputs share key times, including the two samples at a step boundary.
 - **Not measured:** weighted material-gradient frames share the chosen samples but are not part of the error measure, since their per-sample frame is already approximate.
-- **Independent check:** `bakeFidelity` measures the output at seven interior points (eighths) of every baked interval and reports `samples` against `fixedSamples`. The Export window shows both, plus a **Versus fixed rate** row with size and maximum deviation.
+- **Fidelity:** the estimate covers checked times, excluding coordinate rounding and color. The Export window shows the measured deviation and a **Versus fixed rate** row with the size and deviation of each output.
 
 The arm's Bend clip (2 s; continuous eased motion; precision 3; measured with `bakeFidelity`):
 
 | Output | Samples | Size | Max deviation (artboard units) |
 | --- | --- | --- | --- |
-| Fixed 30/s | 61 | 122,225 B | 0.076 |
-| Fixed 60/s | 121 | 240,847 B | 0.019 |
-| Adaptive 60/s, tolerance 0.1 | 59 | 118,501 B | 0.093 |
-| Adaptive 30/s, tolerance 0.25 | 49 | 98,597 B | 0.247 |
-| Adaptive 30/s, tolerance 0.005 | 241 (refined) | 478,011 B | 0.0048 |
+| Fixed 30/s | 61 | 124,007 B | 0.076 |
+| Fixed 60/s | 121 | 244,423 B | 0.019 |
+| Adaptive 60/s, tolerance 0.1 | 63 | 128,063 B | 0.081 |
+| Adaptive 30/s, tolerance 0.25 | 51 | 104,364 B | 0.247 |
+| Adaptive 30/s, tolerance 0.005 | 241 (refined) | 487,485 B | 0.0048 |
 
 Continuous eased bending leaves little to remove. Held or linear sections compress far more: a hold clip keeps no samples inside its 1-second hold.
 
 Focused acceptance: `node --test tests/bake.test.ts` checks adaptive Bend (60/s, tolerance 0.1). It confirms there are fewer samples and fewer bytes than fixed rate, endpoints at keyTimes 0 and 1, and identical path command letters. It also interpolates the baked document itself (SMIL linear over its own `keyTimes`/`values`) at arbitrary intermediate times every 0.00731 s, which are not planner check points. The on-curve outline points and the hand's bbox corners stay within tolerance + 0.002 (rounding), and endpoints are exact. A hold clip has no samples inside the hold, is within tolerance at intermediate times, and a tight 0.005 tolerance adds samples beyond the fixed rate.
 
-`node --test tests/bake.browser.test.ts` adds adaptive renders paused between its sparser samples (0.37, 1.23 and 1.99 s) and at the loop boundary, compared with the exact poster frames: alpha error 0.02–0.07%, and ≤ 0.52% of common opaque pixels differ by more than 3 RGB levels. `node --test tests/editor-export.browser.test.ts` selects Adaptive at 0.1 in the Export window. It checks the comparison row (fixed 121 samples, size reduction) and that the downloaded SVG has fewer than 121 keyTimes with fixed endpoints. Screenshot: `.proof/editor-export-adaptive.png`.
+`node --test tests/bake.browser.test.ts` compares intermediate adaptive renders and the loop boundary with the exact poster frames. It also checks native stepped transform/opacity playback and disabled clip definitions. `node --test tests/editor-export.browser.test.ts` checks the size comparison, rejection for an unattainable tolerance, the generated HTML embedding snippet, and clip events through authoring, reopen, export and playback. Screenshot: `.proof/editor-export-adaptive.png`.
 
 ## Separate deformation proof
 

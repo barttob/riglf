@@ -44,6 +44,10 @@ export class TimelineControls {
   private readonly clips = element<HTMLSelectElement>('timeline-clip');
   private readonly name = element<HTMLInputElement>('timeline-clip-name');
   private readonly duration = element<HTMLInputElement>('timeline-duration');
+  private readonly eventName = element<HTMLInputElement>('timeline-event-name');
+  private readonly eventList = element<HTMLSelectElement>('timeline-event-list');
+  private readonly removeEvent = element<HTMLButtonElement>('timeline-event-remove');
+  private eventClip: AnimationClip | null = null;
   private readonly fpsInput = element<HTMLInputElement>('timeline-fps');
   private readonly frame = element<HTMLInputElement>('timeline-frame');
   private readonly seconds = element<HTMLInputElement>('timeline-seconds');
@@ -128,6 +132,21 @@ export class TimelineControls {
     change(this.duration, () => {
       const id = this.clipId, duration = this.readNumber(this.duration, 0, true);
       if (id) this.command('Set animation duration', doc => doc.setClipDuration(id, duration));
+    });
+    on('timeline-event-add', () => {
+      const id = this.clipId;
+      if (!id) return;
+      const event = { time: this.playhead, name: this.eventName.value };
+      this.command('Add clip event', doc => doc.addClipEvent(id, event), () => { this.eventName.value = ''; });
+    });
+    change(this.eventList, () => {
+      const event = this.eventList.value === '' ? undefined : this.clip()?.events?.[Number(this.eventList.value)];
+      if (event) this.seek(event.time);
+      this.removeEvent.disabled = !event;
+    });
+    on('timeline-event-remove', () => {
+      const id = this.clipId, index = this.eventList.value;
+      if (id && index !== '') this.command('Remove clip event', doc => doc.removeClipEvent(id, Number(index)));
     });
     change(this.fpsInput, () => {
       if (!this.prepare()) return;
@@ -481,6 +500,14 @@ export class TimelineControls {
     this.frame.disabled = !clip;
     this.seconds.disabled = !clip;
     for (const id of ['timeline-rename', 'timeline-delete-clip']) element<HTMLButtonElement>(id).disabled = !clip;
+    element('timeline-events').hidden = !clip;
+    if (this.eventClip !== clip) {
+      this.eventClip = clip;
+      this.eventList.replaceChildren(new Option('Select an event', ''),
+        ...(clip?.events ?? []).map((event, index) => new Option(`${number(event.time)} s · ${event.name}`, String(index))));
+      this.eventList.disabled = !clip?.events?.length;
+      this.removeEvent.disabled = true;
+    }
     this.renderTransport();
     this.renderTracks(clip);
     this.targetOutput.textContent = target ? `${target.target === 'bone' ? 'Bone' : 'Artwork'} · ${(target.target === 'bone'

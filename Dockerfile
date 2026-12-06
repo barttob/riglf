@@ -4,7 +4,7 @@ COPY package.json package-lock.json ./
 COPY packages packages
 RUN npm ci --ignore-scripts
 COPY src src
-RUN npx esbuild src/editor/main.ts --bundle --format=esm --target=es2023 --minify --outfile=.proof/editor.js
+RUN npx esbuild editor=src/editor/main.ts export-worker=src/editor/export-worker.ts --bundle --format=esm --target=es2023 --minify --outdir=.proof
 
 FROM nginx:alpine
 WORKDIR /usr/share/nginx/html

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { armAssetJson, armProject } from '../scripts/arm-asset.ts';
+import type { Track } from '../src/animation/clips.ts';
 import { bakeAnimatedSvg, bakeFidelity, bakePosterSvg, bakeSampleTimes } from '../src/export/bake.ts';
 import { smoothPath } from '../src/geometry/svg.ts';
 import { multiply, transform, type Affine } from '../src/math/affine.ts';
@@ -165,4 +166,40 @@ test('redundant samples of a held pose are removed and tight tolerances add samp
   assert.ok(worst <= 0.05 + 2e-3, `intermediate ${worst}`);
   const tight = bakeFidelity(asset, { clip: 'Bend', fps: 30, tolerance: 0.005 });
   assert.ok(tight.samples > tight.fixedSamples && tight.maxDeviation <= 0.005, 'adaptive refinement adds samples where needed');
+});
+
+function markerAsset(tracks: readonly Track[], duration = 1) {
+  const project = armProject(), board = project.artboards[0]!;
+  return compileRuntimeAsset({ ...project, artboards: [{ ...board, document: { ...board.document,
+    clips: [{ id: 'clip-1', name: 'Marker', duration, tracks }],
+  } }] });
+}
+
+test('both sampling modes keep off-grid keys, including a pulse entirely between fixed-rate frames', () => {
+  const source = markerAsset([{ target: 'artwork', id: 'node-3', property: 'x', keys: [
+    { time: 0.002, value: 0 }, { time: 0.004, value: 100 }, { time: 0.006, value: 0 },
+  ] }]);
+  for (const sampling of [{}, { tolerance: 0.1 }]) {
+    const options = { ...sampling, clip: 'Marker', fps: 30 };
+    const svg = bakeAnimatedSvg(source, options);
+    const animation = /<animateTransform[^>]*type="translate"[^>]*>/.exec(svg)![0];
+    const times = attribute(animation, 'keyTimes').split(';').map(Number);
+    const translations = attribute(animation, 'values').split(';');
+    assert.equal(translations[times.indexOf(0.004)], '100 0');
+    assert.equal(translations[times.indexOf(0.006)], '0 0');
+    assert.ok(bakeFidelity(source, options).maxDeviation < 1e-8);
+  }
+});
+
+test('held clips export two samples and adaptive export rejects an unattainable tolerance', () => {
+  const held = bakeFidelity(markerAsset([], 60), { clip: 'Marker', fps: 60, tolerance: 0.05 });
+  assert.equal(held.samples, 2);
+  assert.equal(held.fixedSamples, 3601);
+  assert.equal(held.maxDeviation, 0);
+  assert.throws(() => bakeAnimatedSvg(asset, { clip: 'Bend', fps: 1, tolerance: 1e-8 }), /SVG tolerance could not be met/);
+  const spin = markerAsset([{ target: 'artwork', id: 'node-3', property: 'rotation', keys: [
+    { time: 0, value: 0 }, { time: 1, value: 480 * Math.PI },
+  ] }]);
+  // Every probe on a 240 Hz grid would see the same angle for this clip.
+  assert.throws(() => bakeAnimatedSvg(spin, { clip: 'Marker', fps: 30, tolerance: 0.1 }), /SVG tolerance could not be met/);
 });

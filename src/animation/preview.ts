@@ -67,14 +67,14 @@ function animatedMatrix(sample: Affine, rest: Baseline): Affine {
 }
 
 /** Absolute local values of `clip` at `seconds`, before blending, overrides or deformation. */
-export function sampleAnimation(scene: SvgScene, rig: RigState, clip: AnimationClip, seconds: number, loop = false): ClipValues {
+export function sampleAnimation(scene: SvgScene, rig: RigState, clip: AnimationClip, seconds: number, loop = false, beforeKey = false): ClipValues {
   const rest = compileRest(scene, rig);
   let evaluator = rest.clips.get(clip);
   if (!evaluator) {
     evaluator = compileAnimation({ artboardId: scene.root.id, defaults: animationDefaults(scene, rig), clips: [clip] })[0]!;
     rest.clips.set(clip, evaluator);
   }
-  return evaluator.sample(seconds, loop);
+  return evaluator.sample(seconds, loop, beforeKey);
 }
 
 /** Read-only shared preview of one clip; see `evaluateAnimationValues`. */

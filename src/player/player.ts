@@ -1,4 +1,4 @@
-import { blendClipValues, type ClipValues, type TransformValues } from '../animation/clips.ts';
+import { blendClipValues, type AnimationClip, type ClipValues, type TransformValues } from '../animation/clips.ts';
 import type { Affine } from '../math/affine.ts';
 import { decodeRuntimeAsset, evaluateRuntimeValues, sampleRuntimeClip, type RuntimeArtboard, type RuntimeAsset } from '../runtime/asset.ts';
 import { CanvasRenderer } from './render.ts';
@@ -54,6 +54,8 @@ export interface PlayerEventMap {
   /** A play-once clip reached its final frame (after any crossfade finished); playback stopped. */
   animationEnd: PlayerEvent<'animationEnd'>;
   crossFadeEnd: PlayerEvent<'crossFadeEnd'>;
+  /** A named marker on the active clip. Time is the authored marker time. */
+  clipEvent: PlayerEvent<'clipEvent'> & { readonly clip: string; readonly name: string };
   /** A frame failed to evaluate or draw; playback paused. Unhandled errors go to `reportError`. */
   error: PlayerEvent<'error'> & { readonly error: Error };
 }
@@ -114,6 +116,7 @@ export class AnimationPlayer {
   private readonly onVisibility = (): void => { this.pageVisible = document.visibilityState !== 'hidden'; this.schedule(); };
   private clipId: string | null;
   private seconds = 0;
+  private atClipStart = true;
   private fade: Fade | null = null;
   private looping: boolean;
   private rate: number;
@@ -212,7 +215,7 @@ export class AnimationPlayer {
     this.alive();
     if (clip !== undefined) this.resetClip(this.findClip(clip));
     if (options.loop !== undefined) this.looping = options.loop;
-    if (this.clipId !== null && !this.looping && this.seconds >= this.duration && !this.fade) this.seconds = 0;
+    if (this.clipId !== null && !this.looping && this.seconds >= this.duration && !this.fade) this.resetClip(this.clipId);
     this.start();
     this.draw();
   }
@@ -221,9 +224,8 @@ export class AnimationPlayer {
     this.alive();
     const target = this.findClip(clip), duration = positive(options.duration ?? DEFAULT_CROSSFADE_SECONDS, 'Crossfade duration');
     const from = this.fade ? this.blendedValues() : { clipId: this.clipId, seconds: this.seconds, loop: this.looping };
+    this.resetClip(target);
     this.fade = { from, elapsed: 0, duration };
-    this.clipId = target;
-    this.seconds = 0;
     if (options.loop !== undefined) this.looping = options.loop;
     this.start();
     this.draw();
@@ -241,6 +243,7 @@ export class AnimationPlayer {
     if (!Number.isFinite(seconds)) throw new Error('Seek time must be finite');
     this.fade = null;
     this.seconds = this.normalize(seconds, this.clipId, this.looping);
+    this.atClipStart = false;
     this.draw();
   }
   setSpeed(speed: number): void { this.alive(); this.rate = positive(speed, 'Speed'); }
@@ -315,33 +318,56 @@ export class AnimationPlayer {
     if (this.destroyed || !this.wantPlay) return;
     const step = this.last === null ? 0 : Math.min(MAX_STEP_SECONDS, (now - this.last) / 1000) * this.rate;
     this.last = now;
-    const events: Exclude<keyof PlayerEventMap, 'error'>[] = [];
+    const events: ('crossFadeEnd' | 'loop' | 'animationEnd')[] = [];
     const fade = this.fade;
     if (fade) {
       if ('clipId' in fade.from) fade.from.seconds = this.normalize(fade.from.seconds + step, fade.from.clipId, fade.from.loop);
       fade.elapsed += step;
       if (fade.elapsed >= fade.duration) { this.fade = null; events.push('crossFadeEnd'); }
     }
-    const duration = this.duration, next = this.seconds + step;
+    const clip = this.artboard.clips.find(candidate => candidate.id === this.clipId);
+    const duration = clip?.duration ?? 0, previous = this.seconds, next = previous + step;
+    const wrapped = duration > 0 && this.looping && next >= duration;
     let ended = false;
     if (duration > 0 && !this.looping && next >= duration) { this.seconds = duration; ended = true; }
     else {
-      if (duration > 0 && this.looping && Math.floor(next / duration) > Math.floor(this.seconds / duration)) events.push('loop');
+      if (wrapped) events.push('loop');
       this.seconds = this.normalize(next, this.clipId, this.looping);
     }
     if (ended && !this.fade) { this.wantPlay = false; events.push('animationEnd'); }
+    const markers = clip && this.listeners.get('clipEvent')?.size
+      ? this.crossedMarkers(clip, previous, next, wrapped) : [];
+    this.atClipStart = false;
+    const playbackEvents = events.map(type => ({ type, clip: this.clipId, time: this.seconds }));
     this.draw();
     // Continue the same clock; schedule() would restart it with a zero step.
     if (this.wantPlay && !this.suspended && !this.destroyed && this.frame === 0) this.frame = requestAnimationFrame(this.tick);
-    for (const type of events) this.emit(type);
+    for (const marker of markers) this.dispatch(marker);
+    for (const event of playbackEvents) this.dispatch(event);
   };
 
-  private emit(type: Exclude<keyof PlayerEventMap, 'error'>): void;
+  private crossedMarkers(clip: AnimationClip, previous: number, next: number, wrapped: boolean): PlayerEventMap['clipEvent'][] {
+    const events = clip.events ?? [];
+    const crossed = events.filter(event => (event.time > previous || (this.atClipStart && event.time === 0))
+      && event.time <= Math.min(next, clip.duration));
+    if (wrapped) {
+      // Emit each authored marker at most once if one frame crosses several cycles.
+      const end = next / clip.duration >= 2 ? clip.duration : this.seconds;
+      const seen = new Set(crossed);
+      for (const event of events) if (event.time <= end && !seen.has(event)) crossed.push(event);
+    }
+    return crossed.map(({ time, name }) => ({ type: 'clipEvent', clip: clip.id, time, name }));
+  }
+
+  private emit(type: 'play' | 'pause'): void;
   private emit(type: 'error', error: Error): void;
-  private emit(type: keyof PlayerEventMap, error?: Error): void {
-    const event = { type, clip: this.clipId, time: this.seconds, ...(error ? { error } : {}) } as PlayerEventMap[typeof type];
-    const set = this.listeners.get(type);
-    if (type === 'error' && !set?.size) { report(error); return; }
+  private emit(type: 'play' | 'pause' | 'error', error?: Error): void {
+    if (type === 'error') this.dispatch({ type, clip: this.clipId, time: this.seconds, error: error! });
+    else this.dispatch({ type, clip: this.clipId, time: this.seconds });
+  }
+  private dispatch(event: PlayerEventMap[keyof PlayerEventMap]): void {
+    const set = this.listeners.get(event.type);
+    if (event.type === 'error' && !set?.size) { report(event.error); return; }
     for (const handler of [...(set ?? [])]) {
       try { handler(event); } catch (failure) { report(failure); }
     }
@@ -364,6 +390,7 @@ export class AnimationPlayer {
   private resetClip(id: string): void {
     this.clipId = id;
     this.seconds = 0;
+    this.atClipStart = true;
     this.fade = null;
   }
   private findBone(bone: string): string {

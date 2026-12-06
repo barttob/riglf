@@ -38,7 +38,10 @@ export interface AnimationClip {
   readonly name: string;
   readonly duration: number;
   readonly tracks: readonly Track[];
+  readonly events?: readonly ClipEvent[];
 }
+export interface ClipEvent { readonly time: number; readonly name: string }
+export const MAX_CLIP_EVENT_NAME = 160;
 /** An artboard owns its own clip namespace and target baselines. */
 export interface ArtboardAnimation {
   readonly artboardId: string;
@@ -61,7 +64,7 @@ export interface ClipEvaluator {
   readonly id: string;
   readonly name: string;
   readonly duration: number;
-  sample(seconds: number, loop?: boolean): ClipValues;
+  sample(seconds: number, loop?: boolean, beforeKey?: boolean): ClipValues;
   evaluate(seconds: number, loop?: boolean): EvaluatedClip;
 }
 const properties: readonly string[] = ['x', 'y', 'rotation', 'scaleX', 'scaleY'];
@@ -104,25 +107,27 @@ function ease(progress: number, easing: Easing | undefined): number {
   }
   return bezier((low + high) / 2, easing.y1, easing.y2);
 }
-function sample(keys: readonly Keyframe[], time: number): number {
+function sample(keys: readonly Keyframe[], time: number, beforeKey = false): number {
   const first = keys[0]!, last = keys[keys.length - 1]!;
   if (time <= first.time) return first.value;
-  if (time >= last.time) return last.value;
+  if (time > last.time || (time === last.time && !beforeKey)) return last.value;
   let low = 0, high = keys.length - 1;
   while (high - low > 1) {
     const middle = (low + high) >>> 1;
-    if (keys[middle]!.time <= time) low = middle;
+    const keyTime = keys[middle]!.time;
+    if (keyTime < time || (keyTime === time && !beforeKey)) low = middle;
     else high = middle;
   }
   const a = keys[low]!, b = keys[high]!;
+  if (time === b.time) return a.easing === 'stepped' ? a.value : b.value;
   const progress = ease((time - a.time) / (b.time - a.time), a.easing);
   return (1 - progress) * a.value + progress * b.value;
 }
 
 /** The exact per-track interpolation playback uses, for editors that draw value curves. Keys must be sorted. */
-export function sampleTrack(keys: readonly Keyframe[], time: number): number {
+export function sampleTrack(keys: readonly Keyframe[], time: number, beforeKey = false): number {
   if (!keys.length) throw new Error('A track needs at least one key');
-  return sample(keys, time);
+  return sample(keys, time, beforeKey);
 }
 
 /** Validate/copy once; seeking never mutates authored keys, defaults or prior results. */
@@ -143,6 +148,17 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
     finite(clip.duration);
     if (clip.duration <= 0) throw new Error('Clip duration must be positive');
     const duration = clip.duration;
+    let previousEvent = -1;
+    for (const event of clip.events ?? []) {
+      finite(event.time);
+      if (event.time < 0 || event.time > duration || event.time < previousEvent) {
+        throw new Error('Clip events must be in time order within the clip duration');
+      }
+      if (!event.name.trim() || event.name.length > MAX_CLIP_EVENT_NAME) {
+        throw new Error(`Event names must contain 1–${MAX_CLIP_EVENT_NAME} characters`);
+      }
+      previousEvent = event.time;
+    }
     const used = new Set<string>();
     const tracks = clip.tracks.map(track => {
       const targets = track.target === 'bone' ? bones : artwork;
@@ -171,7 +187,7 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
       });
       return { ...track, keys };
     });
-    const sampleAt = (seconds: number, loop = false): ClipValues => {
+    const sampleAt = (seconds: number, loop = false, beforeKey = false): ClipValues => {
       finite(seconds);
       // Play-once includes the final key; loops use [0,duration), including
       // negative pre-roll. A repeated terminal key is authored, never inserted.
@@ -183,7 +199,7 @@ export function compileAnimation(animation: ArtboardAnimation): readonly ClipEva
       for (const [id, value] of bones) boneValues[id] = { ...value };
       for (const [id, value] of artwork) artValues[id] = { ...value };
       for (const track of tracks) {
-        const value = sample(track.keys, time);
+        const value = sample(track.keys, time, beforeKey);
         if (track.target === 'bone') boneValues[track.id]![track.property] = value;
         else artValues[track.id]![track.property] = value;
       }

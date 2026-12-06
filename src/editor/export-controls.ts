@@ -1,6 +1,7 @@
-import { bakeAnimatedSvg, bakeFidelity, bakePosterSvg, type BakeOptions } from '../export/bake.ts';
+import { bakePosterSvg, type BakeOptions } from '../export/bake.ts';
 import type { ProjectFile } from '../project/types.ts';
 import { compileRuntimeAsset, encodeRuntimeAsset, type RuntimeArtboard, type RuntimeAsset } from '../runtime/asset.ts';
+import type { SvgExportRequest, SvgExportResponse, SvgExportResult } from './export-worker.ts';
 
 /** A completed-edit snapshot; exporting reads it and never writes the document. */
 export interface ExportSource { readonly project: ProjectFile; readonly artboardId: string }
@@ -31,7 +32,7 @@ const safeName = (name: string) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_
 const attribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const EXPLAIN: Record<Format, string> = {
   json: 'Interactive playback: the JSON asset holds the rig, deformation and every clip of every artboard. The @riglf/player runtime evaluates it live at any size and frame rate, with clip switching, crossfades, bone overrides and events. Requires JavaScript.',
-  svg: 'Baked motion: one clip range of this artboard, sampled at a fixed rate and stored as SVG animation. It plays in browsers, including as an <img>, with no JavaScript, but cannot switch clips or react to input. Between samples the motion is interpolated linearly; the maximum deviation below measures that.',
+  svg: 'Baked motion: one clip range stored as SVG animation. Plays without JavaScript, including in an <img>. The deviation below measures interpolation at checked times and excludes coordinate rounding.',
 };
 
 /** Export window: interactive JSON or baked SVG plus poster, with size and fidelity feedback. */
@@ -56,18 +57,22 @@ export class ExportControls {
   private readonly downloadButton = element<HTMLButtonElement>('export-download');
   private readonly posterButton = element<HTMLButtonElement>('export-poster');
   private asset: RuntimeAsset | null = null;
+  private runtimeSource = '';
   private board: RuntimeArtboard | null = null;
   private name = 'animation';
   private output: Output | null = null;
   private poster: Output | null = null;
   private previewUrl: string | null = null;
   private generation = 0;
+  private cancelBake: (() => void) | null = null;
 
   constructor(options: ExportControlsOptions) {
     this.options = options;
     const { signal } = options;
     element('close-export').addEventListener('click', () => this.dialog.close(), { signal });
-    this.dialog.addEventListener('close', () => this.release(), { signal });
+    const close = () => { this.generation++; this.cancelBake?.(); this.release(); };
+    this.dialog.addEventListener('close', close, { signal });
+    signal.addEventListener('abort', close, { once: true });
     for (const radio of this.dialog.querySelectorAll<HTMLInputElement>('input[name="export-format"]')) radio.addEventListener('change', () => this.refresh(), { signal });
     for (const field of [this.start, this.end, this.playback, this.fps, this.sampling, this.tolerance, this.quality, this.width, this.height, this.viewBox, this.posterTime]) {
       field.addEventListener('change', () => this.refresh(), { signal });
@@ -81,6 +86,7 @@ export class ExportControls {
   open(): void {
     const { project, artboardId } = this.options.source();
     this.asset = compileRuntimeAsset(project);
+    this.runtimeSource = encodeRuntimeAsset(this.asset);
     this.board = this.asset.artboards.find(board => board.id === artboardId) ?? null;
     if (!this.board) throw new Error('The active artboard could not be exported.');
     this.name = safeName(project.name);
@@ -92,8 +98,8 @@ export class ExportControls {
     this.width.value = String(width); this.height.value = String(height);
     this.viewBox.value = `0 0 ${width} ${height}`;
     this.resetRange();
-    this.refresh();
     if (!this.dialog.open) this.dialog.showModal();
+    void this.refresh();
   }
 
   private radio(format: Format): HTMLInputElement {
@@ -121,9 +127,10 @@ export class ExportControls {
       viewBox: { x: box[0]!, y: box[1]!, width: box[2]!, height: box[3]! } };
   }
 
-  private refresh(): void {
+  private async refresh(): Promise<void> {
     if (!this.asset || !this.board) return;
     const generation = ++this.generation, format = this.format;
+    this.cancelBake?.();
     element('export-svg-options').hidden = format !== 'svg';
     this.tolerance.closest('label')!.hidden = this.sampling.value !== 'adaptive';
     this.posterButton.hidden = format !== 'svg';
@@ -131,7 +138,7 @@ export class ExportControls {
     const rows: [string, string][] = [];
     try {
       if (format === 'json') {
-        const text = encodeRuntimeAsset(this.asset);
+        const text = this.runtimeSource;
         this.output = { filename: `${this.name}.riglf-runtime.json`, text, type: 'application/json' };
         this.poster = null;
         rows.push(['Format', `riglf-runtime v${this.asset.version}`],
@@ -139,27 +146,32 @@ export class ExportControls {
           ['Clips', this.board.clips.map(c => c.name).join(', ') || 'none (rest pose)'],
           ['Fidelity', 'Exact: evaluated live with the editor’s evaluator']);
         this.setPreview(bakePosterSvg(this.asset, { artboard: this.board.id, clip: this.board.clips[0]?.id ?? null }));
-        this.snippet(`<canvas id="arm" style="width:${this.board.scene.width}px;height:${this.board.scene.height}px"></canvas>\n<script type="module">\n  import { AnimationPlayer } from '@riglf/player';\n  // Respects prefers-reduced-motion: no autoplay, a static first frame instead.\n  const player = await AnimationPlayer.load({ canvas: document.getElementById('arm'), src: '${attribute(this.output.filename)}' });\n</script>`);
+        const src = JSON.stringify('./' + encodeURIComponent(this.output.filename));
+        this.snippet(`<!-- Run npm run package:player in Riglf, then copy packages/player/dist/ as riglf-player/ beside this HTML. Serve the HTML, JSON and riglf-player/ over HTTP. -->\n<canvas id="arm" style="width:${this.board.scene.width}px;height:${this.board.scene.height}px"></canvas>\n<script type="module">\n  import { AnimationPlayer } from './riglf-player/index.js';\n  const player = await AnimationPlayer.load({ canvas: document.getElementById('arm'), src: ${src} });\n</script>`);
       } else {
         const options = this.bakeOptions(), clip = this.board.clips.find(c => c.id === options.clip)!;
         const posterTime = Number(this.posterTime.value);
-        const text = bakeAnimatedSvg(this.asset, options);
-        const posterText = bakePosterSvg(this.asset, { artboard: options.artboard!, clip: options.clip, time: posterTime,
-          precision: options.precision!, width: options.width!, height: options.height!, viewBox: options.viewBox! });
-        const fidelity = bakeFidelity(this.asset, options), base = `${this.name}-${safeName(clip.name)}`;
+        this.error.hidden = true;
+        this.downloadButton.disabled = this.posterButton.disabled = true;
+        this.output = this.poster = null;
+        this.release();
+        this.snippet('');
+        this.rows([['Status', 'Preparing SVG…']]);
+        const { svg: text, poster: posterText, fidelity, fixed } = await this.bake({ source: this.runtimeSource, options, posterTime });
+        if (generation !== this.generation) return;
+        const base = `${this.name}-${safeName(clip.name)}`;
         this.output = { filename: `${base}.svg`, text, type: 'image/svg+xml' };
         this.poster = { filename: `${base}-poster.svg`, text: posterText, type: 'image/svg+xml' };
         rows.push(['Timing', `${options.start}–${options.end} s · ${options.loop ? 'loops' : 'plays once, holds last frame'}`],
           ['Samples', options.tolerance === undefined ? `${fidelity.samples} at ${options.fps}/s`
             : `${fidelity.samples} adaptive (fixed rate would use ${fidelity.fixedSamples} at ${options.fps}/s)`],
-          ['Max deviation', `${fidelity.maxDeviation.toFixed(3)} artboard units between samples (near ${fidelity.at.toFixed(2)} s)`
+          ['Measured deviation', `${fidelity.maxDeviation.toFixed(3)} artboard units (near ${fidelity.at.toFixed(3)} s)`
             + (options.tolerance === undefined ? '' : ` · tolerance ${options.tolerance}`)]);
-        if (options.tolerance !== undefined) {
-          const { tolerance: _, ...fixedOptions } = options;
-          const fixedSize = new Blob([bakeAnimatedSvg(this.asset, fixedOptions)]).size, size = new Blob([text]).size;
-          const fixed = bakeFidelity(this.asset, fixedOptions);
-          rows.push(['Versus fixed rate', `${bytes(fixedSize)} → ${bytes(size)} (${Math.round((size / fixedSize - 1) * 100)}%) · `
-            + `max deviation ${fixed.maxDeviation.toFixed(3)} → ${fidelity.maxDeviation.toFixed(3)}`]);
+        if (fixed && 'error' in fixed) rows.push(['Fixed-rate comparison', fixed.error]);
+        else if (fixed) {
+          const size = new Blob([text]).size;
+          rows.push(['Versus fixed rate', `${bytes(fixed.bytes)} → ${bytes(size)} (${Math.round((size / fixed.bytes - 1) * 100)}%) · `
+            + `deviation ${fixed.deviation.toFixed(3)} → ${fidelity.maxDeviation.toFixed(3)}`]);
         }
         rows.push(['Poster', `${bytes(new Blob([posterText]).size)} · frame at ${posterTime} s`]);
         this.setPreview(text);
@@ -172,11 +184,28 @@ export class ExportControls {
         if (gzip !== null && generation === this.generation) this.rows([['File size', `${bytes(size)} (${bytes(gzip)} gzip)`], ...rows.slice(1)]);
       });
     } catch (error) {
+      if (generation !== this.generation) return;
       this.output = this.poster = null;
+      this.release();
+      this.snippet('');
       this.error.textContent = error instanceof Error ? error.message : String(error);
       this.error.hidden = false; this.downloadButton.disabled = true; this.posterButton.disabled = true;
     }
     this.rows(rows);
+  }
+  private bake(request: SvgExportRequest): Promise<SvgExportResult> {
+    const worker = new Worker(new URL('./export-worker.js', import.meta.url), { type: 'module' });
+    return new Promise((resolve, reject) => {
+      const finish = () => { worker.terminate(); this.cancelBake = null; };
+      this.cancelBake = () => { finish(); reject(new Error('Export cancelled')); };
+      worker.onmessage = ({ data }: MessageEvent<SvgExportResponse>) => {
+        finish();
+        if ('error' in data) reject(new Error(data.error));
+        else resolve(data);
+      };
+      worker.onerror = event => { finish(); reject(new Error(event.message || 'Could not start SVG export')); };
+      worker.postMessage(request);
+    });
   }
   private rows(rows: readonly [string, string][]): void {
     this.summary.replaceChildren(...rows.flatMap(([term, value]) => {
@@ -194,6 +223,7 @@ export class ExportControls {
   private release(): void {
     if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
     this.previewUrl = null;
+    this.preview.removeAttribute('src');
   }
   private save(output: Output | null): void {
     if (!output) return;

@@ -1,7 +1,7 @@
 import { animationDefaults } from '../animation/authoring.ts';
 import type { KeyReference } from '../animation/authoring.ts';
 import { compileAnimation } from '../animation/clips.ts';
-import type { AnimationClip, ArtworkValues, Easing, Keyframe, Track } from '../animation/clips.ts';
+import type { AnimationClip, ArtworkValues, ClipEvent, Easing, Keyframe, Track } from '../animation/clips.ts';
 import { IDENTITY, inverse, multiply } from '../math/affine.ts';
 import type { Affine } from '../math/affine.ts';
 import type { Point } from '../math/affine.ts';
@@ -83,8 +83,13 @@ function sameEasing(a: Easing | undefined, b: Easing | undefined): boolean {
     && a.kind === b.kind && a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2);
 }
 
+function sameClipEvents(a: readonly ClipEvent[] = [], b: readonly ClipEvent[] = []): boolean {
+  return a.length === b.length && a.every((event, index) => event.time === b[index]!.time && event.name === b[index]!.name);
+}
+
 function sameClip(a: AnimationClip, b: AnimationClip): boolean {
   return a.id === b.id && a.name === b.name && a.duration === b.duration && a.tracks.length === b.tracks.length
+    && sameClipEvents(a.events, b.events)
     && a.tracks.every((track, index) => {
       const other = b.tracks[index]!;
       return track.target === other.target && track.id === other.id && track.property === other.property
@@ -96,7 +101,10 @@ function sameClip(a: AnimationClip, b: AnimationClip): boolean {
 }
 
 function freezeClip(clip: AnimationClip): AnimationClip {
-  return Object.freeze({ ...clip, tracks: Object.freeze(clip.tracks.map(track => Object.freeze({
+  const { events, ...settings } = clip;
+  return Object.freeze({ ...settings,
+    ...(events?.length ? { events: Object.freeze(events.map(event => Object.freeze({ ...event }))) } : {}),
+    tracks: Object.freeze(clip.tracks.map(track => Object.freeze({
     ...track, keys: Object.freeze(track.keys.map(key => Object.freeze({
       time: key.time, value: key.value,
       easing: typeof key.easing === 'object' ? Object.freeze({ ...key.easing }) : key.easing ?? 'linear',
@@ -387,6 +395,22 @@ export class ArtworkDocument {
     return this.replaceClip('Change clip duration', { ...this.clip(id), duration });
   }
 
+  addClipEvent(id: string, event: ClipEvent): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(id);
+    const events = [...clip.events ?? [], { time: event.time, name: event.name.trim() }].sort((a, b) => a.time - b.time);
+    return this.replaceClip('Add clip event', { ...clip, events });
+  }
+
+  removeClipEvent(id: string, index: number): boolean {
+    this.requireIdle();
+    this.requireAnimating();
+    const clip = this.clip(id);
+    if (!clip.events?.[index]) return false;
+    return this.replaceClip('Remove clip event', { ...clip, events: clip.events.filter((_, i) => i !== index) });
+  }
+
   insertKey(
     clipId: string, target: 'bone' | 'artwork', id: string, property: keyof ArtworkValues,
     time: number, value: number, easing: Easing = 'linear',
@@ -480,7 +504,9 @@ export class ArtworkDocument {
     const gesture = this.gesture;
     if (!gesture || gesture.kind !== 'clip' || gesture.clipId !== clip.id) throw new Error('No matching clip gesture is active');
     const original = gesture.before.clips.find(candidate => candidate.id === clip.id)!;
-    if (clip.duration !== original.duration || clip.name !== original.name) throw new Error('Key gestures cannot change clip settings');
+    if (clip.duration !== original.duration || clip.name !== original.name || !sameClipEvents(clip.events, original.events)) {
+      throw new Error('Key gestures cannot change clip settings');
+    }
     for (const track of clip.tracks) {
       const before = original.tracks.find(candidate => candidate.target === track.target && candidate.id === track.id && candidate.property === track.property);
       if (!before || before.keys.length !== track.keys.length || track.keys.some((key, index) => {

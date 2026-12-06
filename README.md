@@ -29,7 +29,7 @@ Riglf lets you import a vector illustration, draw a skeleton on top of it, bind 
 - **Rigid binding.** Attach whole pieces of artwork to a bone so they follow it without distortion.
 - **Weighted deformation.** Automatically weight filled shapes and strokes to several bones so they bend smoothly at joints.
 - **Weight correction.** Fix weights by number, with a brush, or with smoothing.
-- **Timeline animation.** Clips with keyframes for transform and opacity, linear/stepped/cubic easing, a graph editor, auto-key, and looping playback.
+- **Timeline animation.** Clips with transform and opacity keys, linear/stepped/cubic easing, a graph editor, auto-key, looping playback, and named clip events for the JSON player.
 - **Projects and autosave.** Save and open editable `.riglf.json` projects. Work is checkpointed to IndexedDB and restored after a reload.
 
 ## Getting started

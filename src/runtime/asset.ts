@@ -9,7 +9,7 @@ import type { WeightedBindings, WeightedPart } from '../rig/weighted.ts';
 import type { GradientCoordinate, PaintStyle, SceneNode } from '../scene/types.ts';
 
 export const RUNTIME_FORMAT = 'riglf-runtime';
-export const RUNTIME_VERSION = 1;
+export const RUNTIME_VERSION = 2;
 
 interface RuntimeNodeBase {
   readonly id: string;
@@ -73,7 +73,7 @@ export interface RuntimeArtboard {
 /** Playback-only asset: no editor state, history, authoring metadata or original SVG source. */
 export interface RuntimeAsset {
   readonly format: typeof RUNTIME_FORMAT;
-  readonly version: typeof RUNTIME_VERSION;
+  readonly version: 1 | typeof RUNTIME_VERSION;
   readonly name: string;
   readonly artboards: readonly RuntimeArtboard[];
 }
@@ -168,7 +168,8 @@ function remember(board: RuntimeArtboard, doc: PlaybackDocument): void {
 function validate(value: unknown): RuntimeAsset {
   const header = isRecord(value) ? value : fail('$', 'Expected an object');
   if (header.format !== RUNTIME_FORMAT) fail('$.format', `Expected "${RUNTIME_FORMAT}"; choose a Riglf runtime asset, not an editable project`);
-  if (header.version !== RUNTIME_VERSION) fail('$.version', `Unsupported or missing runtime version${typeof header.version === 'number' ? ` ${header.version}` : ''}; this runtime reads version ${RUNTIME_VERSION} only`);
+  const version = header.version;
+  if (version !== 1 && version !== RUNTIME_VERSION) fail('$.version', `Unsupported or missing runtime version${typeof version === 'number' ? ` ${version}` : ''}; this runtime reads versions 1 and ${RUNTIME_VERSION}`);
   const root = only(value, '$', ['format', 'version', 'name', 'artboards']);
   if (typeof root.name !== 'string' || !root.name.trim() || root.name.length > 65_536) fail('$.name', 'Expected a nonempty name');
   if (!Array.isArray(root.artboards) || !root.artboards.length || root.artboards.length > 256) fail('$.artboards', 'Expected 1–256 artboards');
@@ -178,12 +179,15 @@ function validate(value: unknown): RuntimeAsset {
     if (typeof board.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_.:-]{0,255}$/.test(board.id)) fail(`${path}.id`, 'Expected a safe local ID');
     if (ids.has(board.id)) fail(`${path}.id`, `Duplicate ID ${board.id}`);
     ids.add(board.id);
+    if (version === 1 && Array.isArray(board.clips)) for (const [index, clip] of board.clips.entries()) {
+      if (isRecord(clip) && Object.hasOwn(clip, 'events')) fail(`${path}.clips[${index}].events`, 'Clip events require runtime version 2');
+    }
     if (typeof board.name !== 'string' || !board.name.trim() || board.name.length > 65_536) fail(`${path}.name`, 'Expected a nonempty name');
     const doc = check(hydrate(board, path), path), result = runtimeArtboard(board.id, board.name, doc);
     boards.set(result, doc);
     return result;
   });
-  const asset = freeze({ format: RUNTIME_FORMAT, version: RUNTIME_VERSION, name: root.name, artboards } as RuntimeAsset);
+  const asset = freeze({ format: RUNTIME_FORMAT, version, name: root.name, artboards } as RuntimeAsset);
   for (const [board, doc] of boards) remember(board, doc);
   return asset;
 }
@@ -191,7 +195,8 @@ function validate(value: unknown): RuntimeAsset {
 /** Compile a validated project into a playback asset. The project is read, never mutated;
  * the result shares no mutable structure with it. */
 export function compileRuntimeAsset(project: ProjectFile): RuntimeAsset {
-  return validate(JSON.parse(stringifyBounded({ format: RUNTIME_FORMAT, version: RUNTIME_VERSION, name: project.name,
+  const version = project.artboards.some(board => board.document.clips.some(clip => clip.events !== undefined)) ? RUNTIME_VERSION : 1;
+  return validate(JSON.parse(stringifyBounded({ format: RUNTIME_FORMAT, version, name: project.name,
     artboards: project.artboards.map(board => runtimeArtboard(board.id, board.name, board.document)) })));
 }
 /** Serialize after full validation; -0 in inverse binds is preserved exactly. */
@@ -211,11 +216,11 @@ function preparedBoard(asset: RuntimeAsset, artboardId: string): Prepared {
   return doc;
 }
 /** Absolute local values of a clip (or the rest pose for `null`), before blending or overrides. */
-export function sampleRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false): ClipValues {
+export function sampleRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false, beforeKey = false): ClipValues {
   const doc = preparedBoard(asset, artboardId);
   const clip = clipId === null ? REST_CLIP : doc.clips.find(candidate => candidate.id === clipId);
   if (!clip) throw new Error(`Unknown clip ${clipId} on artboard ${artboardId}`);
-  return sampleAnimation(doc.scene, doc.rig, clip, seconds, loop);
+  return sampleAnimation(doc.scene, doc.rig, clip, seconds, loop, beforeKey);
 }
 /** Shared deformation/artwork frame from sampled, blended or overridden values. */
 export function evaluateRuntimeValues(asset: RuntimeAsset, artboardId: string, values: ClipValues): AnimationPreview {
@@ -223,6 +228,6 @@ export function evaluateRuntimeValues(asset: RuntimeAsset, artboardId: string, v
   return evaluateAnimationValues(doc.scene, doc.rig, doc.rigidMap, doc.weightedMap, values);
 }
 /** Evaluate a clip (or the rest pose for `null`) with the same shared evaluator the editor previews use. */
-export function evaluateRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false): AnimationPreview {
-  return evaluateRuntimeValues(asset, artboardId, sampleRuntimeClip(asset, artboardId, clipId, seconds, loop));
+export function evaluateRuntimeClip(asset: RuntimeAsset, artboardId: string, clipId: string | null, seconds: number, loop = false, beforeKey = false): AnimationPreview {
+  return evaluateRuntimeValues(asset, artboardId, sampleRuntimeClip(asset, artboardId, clipId, seconds, loop, beforeKey));
 }

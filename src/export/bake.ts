@@ -1,4 +1,5 @@
 import type { AnimationPreview } from '../animation/preview.ts';
+import { sampleTrack, type AnimationClip } from '../animation/clips.ts';
 import { decomposeTransform } from '../animation/authoring.ts';
 import { pathGeometryBounds } from '../geometry/material-gradient.ts';
 import { smoothPath } from '../geometry/svg.ts';
@@ -25,7 +26,7 @@ export interface BakeOptions extends FrameOptions {
   readonly end?: number;
   /** Samples per second (30 or 60 recommended). With `tolerance`, the base rate that adaptive sampling refines and thins. */
   readonly fps?: number;
-  /** Adaptive mode: maximum interpolation error in artboard units (excluding coordinate rounding). Omit for fixed-rate output. */
+  /** Adaptive mode: maximum checked interpolation error in artboard units, excluding coordinate rounding. */
   readonly tolerance?: number;
   /** Adaptive mode: maximum local opacity error (default 1/255). */
   readonly opacityTolerance?: number;
@@ -151,7 +152,7 @@ class Baker {
     const scene = this.board.scene;
     for (const clip of scene.clipPaths) {
       const shapes = clip.shapes.map(shape => `<path${this.matrixAttr('transform', shape.transform)} d="${xml(this.path(shape.commands))}" clip-rule="${shape.clipRule}"${shape.visible ? '' : ' display="none"'}/>`).join('');
-      this.defs.push(`<clipPath id="${this.id(`clip:${clip.id}`)}" clipPathUnits="${clip.units}"${this.matrixAttr('transform', clip.transform)}>${shapes}</clipPath>`);
+      this.defs.push(`<clipPath id="${this.id(`clip:${clip.id}`)}" clipPathUnits="${clip.units}"${clip.display ? '' : ' display="none"'}${this.matrixAttr('transform', clip.transform)}>${shapes}</clipPath>`);
     }
     for (const gradient of scene.linearGradients) {
       const coordinate = (c: { value: number; unit: string }) => this.num(c.value) + (c.unit === 'percent' ? '%' : '');
@@ -271,14 +272,32 @@ function settings(options: { readonly precision?: number; readonly idPrefix?: st
   return { digits, prefix };
 }
 
-interface BakeTimeline { readonly board: RuntimeArtboard; readonly clipId: string; readonly start: number; readonly duration: number; readonly times: readonly number[] }
+interface BakeTimeline {
+  readonly board: RuntimeArtboard;
+  readonly clip: AnimationClip;
+  readonly start: number;
+  readonly end: number;
+  readonly anchors: readonly number[];
+  readonly jumps: ReadonlySet<number>;
+  readonly fixedTimes: readonly number[];
+}
 function timeline(asset: RuntimeAsset, options: BakeOptions): BakeTimeline {
   const board = resolveBoard(asset, options.artboard), clip = resolveClip(board, options.clip);
   const start = options.start ?? 0, end = options.end ?? clip.duration;
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > clip.duration || end <= start) {
     throw new Error(`Range must satisfy 0 ≤ start < end ≤ ${clip.duration} s`);
   }
-  return { board, clipId: clip.id, start, duration: end - start, times: bakeSampleTimes(end - start, options.fps ?? 30) };
+  const keys = new Set([start, end]), jumps = new Set<number>();
+  for (const track of clip.tracks) for (const [index, key] of track.keys.entries()) {
+    if (key.time <= start || key.time > end) continue;
+    keys.add(key.time);
+    const previous = track.keys[index - 1];
+    if (previous?.easing === 'stepped' && previous.value !== key.value) jumps.add(key.time);
+  }
+  const fixed = bakeSampleTimes(end - start, options.fps ?? 30);
+  const fixedTimes = new Set(keys);
+  for (let i = 1; i < fixed.length - 1; i++) fixedTimes.add(start + fixed[i]!);
+  return { board, clip, start, end, anchors: [...keys].sort((a, b) => a - b), jumps, fixedTimes: [...fixedTimes].sort((a, b) => a - b) };
 }
 
 interface Deviation { readonly geometry: number; readonly opacity: number }
@@ -319,78 +338,110 @@ function deviation(board: RuntimeArtboard, weighted: ReadonlySet<string>, a: Ani
   return { geometry, opacity };
 }
 
-/** Interior fractions the adaptive planner checks in every interval. */
-const PLAN_CHECKS = [0.25, 0.5, 0.75] as const;
-/** Up to 2^4 = 16 samples per fixed-rate interval when a tolerance demands it. */
+const CHECKS_PER_INTERVAL = 8;
 const MAX_SUBDIVISION = 4;
 const MAX_PLANNED_SAMPLES = 20_000;
-interface BakePlan extends BakeTimeline {
-  readonly frames: readonly AnimationPreview[];
-  /** Sample count of the fixed-rate output at the same rate. */
-  readonly fixedSamples: number;
-  readonly weighted: ReadonlySet<string>;
-  readonly at: (time: number) => AnimationPreview;
+const MAX_PROBES = 250_000;
+interface BakeSample {
+  readonly time: number;
+  readonly frame: AnimationPreview;
 }
-/** Fixed-rate sample times, or with `tolerance` adaptive ones: each fixed-rate interval is subdivided until
- * interpolation stays within tolerance at its quarter points, then samples are removed greedily while every
- * remaining dense sample and quarter point stays within tolerance. First and last samples are always kept. */
-function plan(asset: RuntimeAsset, options: BakeOptions): BakePlan {
-  const base = timeline(asset, options), { board, clipId, start } = base;
-  const cache = new Map<number, AnimationPreview>();
-  const at = (time: number) => {
-    let frame = cache.get(time);
-    if (!frame) { frame = evaluateRuntimeClip(asset, board.id, clipId, start + time, false); cache.set(time, frame); }
-    return frame;
-  };
+function plan(asset: RuntimeAsset, options: BakeOptions, measureFixed: boolean) {
+  const base = timeline(asset, options), { board, clip, start, end, jumps, fixedTimes } = base;
   const weighted = new Set(board.weightedBindings.map(b => b.nodeId));
-  const fixedSamples = base.times.length;
-  if (options.tolerance === undefined) return { ...base, frames: base.times.map(at), fixedSamples, weighted, at };
-  const tolerance = options.tolerance, opacityTolerance = options.opacityTolerance ?? 1 / 255;
-  if (!Number.isFinite(tolerance) || tolerance <= 0) throw new Error('Tolerance must be a positive number of artboard units');
-  if (!Number.isFinite(opacityTolerance) || opacityTolerance <= 0 || opacityTolerance > 1) throw new Error('Opacity tolerance must be within (0, 1]');
-  const within = (ta: number, tb: number, t: number) => {
-    const d = deviation(board, weighted, at(ta), at(tb), (t - ta) / (tb - ta), at(t));
-    return d.geometry <= tolerance && d.opacity <= opacityTolerance;
-  };
-  const dense: number[] = [base.times[0]!];
-  const refine = (t0: number, t1: number, depth: number): void => {
-    if (depth < MAX_SUBDIVISION && !PLAN_CHECKS.every(q => within(t0, t1, t0 + q * (t1 - t0)))) {
-      const middle = (t0 + t1) / 2;
-      refine(t0, middle, depth + 1); refine(middle, t1, depth + 1);
-    } else {
-      dense.push(t1);
-      if (dense.length > MAX_PLANNED_SAMPLES) throw new Error('Tolerance needs too many samples; raise it or shorten the range');
+  const at = (time: number, before = false): BakeSample => ({
+    time, frame: evaluateRuntimeClip(asset, board.id, clip.id, time, false, before),
+  });
+  let maxDeviation = 0, maxOpacityDeviation = 0, worst = start, probes = 0;
+  const tolerance = options.tolerance ?? Infinity, opacityTolerance = options.opacityTolerance ?? 1 / 255;
+  if (options.tolerance !== undefined) {
+    if (!Number.isFinite(tolerance) || tolerance <= 0) throw new Error('Tolerance must be a positive number of artboard units');
+    if (!Number.isFinite(opacityTolerance) || opacityTolerance <= 0 || opacityTolerance > 1) throw new Error('Opacity tolerance must be within (0, 1]');
+  }
+  const samples = [at(start)];
+  const rotations = clip.tracks.filter(track => track.property === 'rotation');
+  const test = (a: BakeSample, b: BakeSample, intervals: number) => {
+    let geometry = 0, opacity = 0, time = a.time;
+    const count = intervals * CHECKS_PER_INTERVAL;
+    for (let k = 1; k < count; k++) {
+      const fraction = k / count;
+      const t = a.time + (b.time - a.time) * fraction;
+      if (t <= a.time || t >= b.time) continue;
+      if (++probes > MAX_PROBES) throw new Error('Too many fidelity checks; shorten the range or lower the sample rate');
+      const d = deviation(board, weighted, a.frame, b.frame, fraction, at(t).frame);
+      if (!Number.isFinite(d.geometry) || !Number.isFinite(d.opacity)) throw new Error('Could not measure SVG fidelity for this clip');
+      if (d.geometry > geometry) { geometry = d.geometry; time = t; }
+      opacity = Math.max(opacity, d.opacity);
+      if (options.tolerance !== undefined && (geometry > tolerance || opacity > opacityTolerance)) return false;
     }
-  };
-  for (let i = 0; i + 1 < base.times.length; i++) refine(base.times[i]!, base.times[i + 1]!, 0);
-  const segment = (ia: number, ib: number) => {
-    for (let k = ia; k < ib; k++) {
-      const t0 = dense[k]!, t1 = dense[k + 1]!;
-      if (k > ia && !within(dense[ia]!, dense[ib]!, t0)) return false;
-      if (!PLAN_CHECKS.every(q => within(dense[ia]!, dense[ib]!, t0 + q * (t1 - t0)))) return false;
-    }
+    if (geometry > maxDeviation) { maxDeviation = geometry; worst = time; }
+    maxOpacityDeviation = Math.max(maxOpacityDeviation, opacity);
     return true;
   };
-  const kept = [0];
-  for (let a = 0; a < dense.length - 1;) {
-    let b = a + 1;
-    while (b + 1 < dense.length && segment(a, b + 1)) b++;
-    kept.push(b); a = b;
+  const retain = (sample: BakeSample) => {
+    if (options.tolerance !== undefined && samples.length >= MAX_PLANNED_SAMPLES) {
+      throw new Error('Tolerance needs too many samples; raise it or shorten the range');
+    }
+    samples.push(sample);
+  };
+  const split = (a: BakeSample, b: BakeSample, intervals: number, depth = 0): void => {
+    // Transforms contain wrapped angles. Bound the authored angle change before checking sampled matrices.
+    const turn = rotations.reduce((total, { keys }) => total
+      + Math.abs(sampleTrack(keys, b.time, jumps.has(b.time)) - sampleTrack(keys, a.time)), 0);
+    if (turn <= Math.PI / 2 && test(a, b, intervals)) { retain(b); return; }
+    const left = Math.max(1, Math.floor(intervals / 2)), right = Math.max(1, intervals - left);
+    const middle = a.time + (b.time - a.time) * (left / (left + right));
+    if (depth >= MAX_SUBDIVISION || middle === a.time || middle === b.time) {
+      throw new Error(`SVG tolerance could not be met near ${middle.toPrecision(6)} s. Raise the tolerance or sample rate.`);
+    }
+    const m = at(middle), nextDepth = depth + Number(intervals === 1);
+    split(a, m, left, nextDepth);
+    split(m, b, right, nextDepth);
+  };
+  const boundaries = options.tolerance === undefined ? fixedTimes : base.anchors;
+  if (options.tolerance !== undefined && boundaries.length + jumps.size > MAX_PLANNED_SAMPLES) {
+    throw new Error('The selected range contains too many authored samples; shorten the range');
   }
-  const times = kept.map(i => dense[i]!);
-  return { ...base, times, frames: times.map(at), fixedSamples, weighted, at };
+  for (const time of boundaries.slice(1)) {
+    const a = samples.at(-1)!;
+    const jump = jumps.has(time);
+    if (options.tolerance === undefined) {
+      const b = at(time, jump);
+      if (measureFixed) test(a, b, 1);
+      retain(b);
+    } else {
+      // No track crosses a key inside this span. Equal endpoints then prove a held pose.
+      const held = clip.tracks.every(track => sampleTrack(track.keys, a.time) === sampleTrack(track.keys, time, jump));
+      if (held) retain({ time, frame: a.frame });
+      else split(a, at(time, jump), Math.max(1, Math.ceil((time - a.time) * (options.fps ?? 30))));
+    }
+    // SMIL skips the zero-length interval at a step's shared keyTime.
+    if (jump) retain(at(time));
+  }
+  const fidelity: BakeFidelity = { maxDeviation, maxOpacityDeviation, at: worst, samples: samples.length,
+    fixedSamples: fixedTimes.length + jumps.size };
+  return { board, start, end, samples, fidelity };
 }
 
-/** Self-contained SMIL SVG of one clip range, sampled through the shared evaluator at a fixed rate,
- * or adaptively within `tolerance`. Static attributes hold the first frame, so renderers without SMIL show a valid pose. */
-export function bakeAnimatedSvg(asset: RuntimeAsset, options: BakeOptions): string {
-  const { board, duration, times, frames } = plan(asset, options);
+function renderPlan({ board, start, end, samples }: ReturnType<typeof plan>, options: BakeOptions): string {
   const { digits, prefix } = settings(options);
+  const duration = end - start;
   // Unwrapped evaluation: the last sample is the pose AT the range end. Looping SMIL then restarts
   // at the first value, matching the runtime's half-open [0,duration) wrap.
-  const keyTimes = times.map(t => (t / duration).toFixed(9).replace(/\.?0+$/, '') || '0').join(';');
+  const keyTimes = samples.map(({ time }) => (time - start) / duration).join(';');
   const timing = ` begin="0s" dur="${duration}s" ${options.loop ?? true ? 'repeatCount="indefinite"' : 'fill="freeze"'}`;
-  return new Baker(board, frames, keyTimes, timing, digits, prefix, frameHeader(board, options)).document();
+  return new Baker(board, samples.map(sample => sample.frame), keyTimes, timing, digits, prefix, frameHeader(board, options)).document();
+}
+
+/** Self-contained SMIL SVG of one clip range. Static attributes hold the first frame. */
+export function bakeAnimatedSvg(asset: RuntimeAsset, options: BakeOptions): string {
+  return renderPlan(plan(asset, options, false), options);
+}
+
+/** Produces the SVG and its interpolation measurements from the same evaluated samples. */
+export function bakeSvgWithFidelity(asset: RuntimeAsset, options: BakeOptions): { svg: string; fidelity: BakeFidelity } {
+  const result = plan(asset, options, true);
+  return { svg: renderPlan(result, options), fidelity: result.fidelity };
 }
 
 /** Static SVG of one evaluated frame (rest pose by default): the poster / reduced-motion fallback. */
@@ -404,18 +455,7 @@ export function bakePosterSvg(asset: RuntimeAsset, options: PosterOptions = {}):
     frameHeader(board, options)).document();
 }
 
-/** Independent check of the output's sample set: interpolation versus the exact evaluator at seven interior
- * points (eighths) of every baked interval, excluding coordinate rounding. */
+/** Measured interpolation error for the output's sample set, excluding coordinate rounding. */
 export function bakeFidelity(asset: RuntimeAsset, options: BakeOptions): BakeFidelity {
-  const { board, start, times, frames, fixedSamples, weighted, at } = plan(asset, options);
-  let maxDeviation = 0, maxOpacityDeviation = 0, worst = start;
-  for (let i = 0; i + 1 < times.length; i++) {
-    for (let k = 1; k < 8; k++) {
-      const t = times[i]! + (times[i + 1]! - times[i]!) * k / 8;
-      const d = deviation(board, weighted, frames[i]!, frames[i + 1]!, k / 8, at(t));
-      if (d.geometry > maxDeviation) { maxDeviation = d.geometry; worst = start + t; }
-      maxOpacityDeviation = Math.max(maxOpacityDeviation, d.opacity);
-    }
-  }
-  return { maxDeviation, maxOpacityDeviation, at: worst, samples: times.length, fixedSamples };
+  return plan(asset, options, true).fidelity;
 }

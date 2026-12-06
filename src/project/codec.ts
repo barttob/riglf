@@ -1,5 +1,5 @@
 import { animationDefaults } from '../animation/authoring.ts';
-import { compileAnimation } from '../animation/clips.ts';
+import { compileAnimation, MAX_CLIP_EVENT_NAME } from '../animation/clips.ts';
 import type { AnimationClip, Easing, Keyframe, Track } from '../animation/clips.ts';
 import type { ContourSample } from '../geometry/contours.ts';
 import { assertDisjointParts } from '../geometry/deformation.ts';
@@ -22,7 +22,7 @@ export const MAX_PROJECT_CHARACTERS = 16 * 1024 * 1024;
 export const PROJECT_LIMITS = Object.freeze({
   depth: 96, values: 1_000_000, stringCharacters: 4_000_000, originalSource: 2_000_000,
   text: 65_536, id: 256, artboards: 256, nodes: 10_000, commands: 100_000, bones: 256,
-  clips: 256, tracks: 8192, keys: 100_000, bindings: 10_000,
+  clips: 256, tracks: 8192, keys: 100_000, events: 4096, bindings: 10_000,
   samples: 16_384, samplesPerBinding: 1024, ringsPerBinding: 64,
   topologyWork: 8_388_608, reservations: 50_000, coordinate: 1_000_000_000,
 });
@@ -226,7 +226,7 @@ function paint(value: unknown, path: string, gradients?: ReadonlySet<string>): P
     miterLimit: num(p.miterLimit, `${path}.miterLimit`, 1, PROJECT_LIMITS.coordinate), dashArray, dashOffset: coordinate(p.dashOffset, `${path}.dashOffset`) };
 }
 class Budget {
-  readonly totals = { nodes: 0, commands: 0, bones: 0, clips: 0, tracks: 0, keys: 0, bindings: 0, samples: 0, topologyWork: 0, reservations: 0, originalSource: 0 };
+  readonly totals = { nodes: 0, commands: 0, bones: 0, clips: 0, tracks: 0, keys: 0, events: 0, bindings: 0, samples: 0, topologyWork: 0, reservations: 0, originalSource: 0 };
   add(key: keyof Budget['totals'], amount: number, path: string, label: string): void {
     this.totals[key] += amount;
     if (this.totals[key] > PROJECT_LIMITS[key]) fail(path, `Cumulative ${label} budget exceeded`);
@@ -492,7 +492,7 @@ class Reader {
     const values = array(value, path, PROJECT_LIMITS.clips);
     this.budget.add('clips', values.length, path, 'animation clip');
     return values.map((value, i) => {
-      const at = `${path}[${i}]`, c = fields(value, at, ['id','name','duration','tracks']);
+      const at = `${path}[${i}]`, c = fields(value, at, ['id','name','duration','tracks'], ['events']);
       const clipId = unique(id(c.id, `${at}.id`), this.clipIds, `${at}.id`), name = unique(nonempty(c.name, `${at}.name`), names, `${at}.name`), duration = positive(c.duration, `${at}.duration`), used = new Set<string>();
       const tracks = array(c.tracks, `${at}.tracks`, PROJECT_LIMITS.tracks).map((value, j): Track => {
         const loc = `${at}.tracks[${j}]`, t = fields(value, loc, ['target','id','property','keys']);
@@ -525,7 +525,18 @@ class Reader {
         }
         return { target, id: targetId, property, keys };
       });
-      return { id: clipId, name, duration, tracks };
+      let previousEvent = -1;
+      const events = Object.hasOwn(c, 'events') ? array(c.events, `${at}.events`, PROJECT_LIMITS.events).map((value, j) => {
+        const loc = `${at}.events[${j}]`, event = fields(value, loc, ['time','name']);
+        this.budget.add('events', 1, loc, 'clip event');
+        const time = num(event.time, `${loc}.time`, 0, duration);
+        const name = text(event.name, `${loc}.name`, MAX_CLIP_EVENT_NAME);
+        if (!name.trim()) fail(`${loc}.name`, 'Must not be empty');
+        if (time < previousEvent) fail(`${loc}.time`, 'Events must be in time order');
+        previousEvent = time;
+        return { time, name };
+      }) : [];
+      return { id: clipId, name, duration, tracks, ...(events.length ? { events } : {}) };
     });
   }
   editor(value: unknown, path: string, clips: readonly AnimationClip[]): ProjectEditor {

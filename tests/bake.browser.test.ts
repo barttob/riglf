@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright';
-import { armAssetJson } from '../scripts/arm-asset.ts';
+import { armAssetJson, armProject } from '../scripts/arm-asset.ts';
 import { bakeAnimatedSvg, bakePosterSvg } from '../src/export/bake.ts';
-import { decodeRuntimeAsset } from '../src/runtime/asset.ts';
+import { parsePath } from '../src/import/path.ts';
+import { IDENTITY } from '../src/math/affine.ts';
+import { compileRuntimeAsset, decodeRuntimeAsset } from '../src/runtime/asset.ts';
 
 const asset = decodeRuntimeAsset(armAssetJson());
 const loop = bakeAnimatedSvg(asset, { clip: 'Bend', fps: 30, idPrefix: 'loop' });
@@ -115,4 +117,52 @@ test('baked SVG matches exact frames at and between samples, at the loop boundar
   } finally {
     await browser?.close();
   }
+});
+
+test('native SVG honors off-grid stepped transforms and opacity, and disabled clipping stays disabled', async () => {
+  const project = armProject(), board = project.artboards[0]!, doc = board.document;
+  const root = { ...doc.scene.root, children: doc.scene.root.children.map(node => node.id === 'node-3' ? { ...node, clipPath: 'clip-0' } : node) };
+  const source = compileRuntimeAsset({ ...project, artboards: [{ ...board, document: { ...doc,
+    scene: { ...doc.scene, root, clipPaths: [{
+      id: 'clip-0', sourceId: 'disabled', display: false, units: 'userSpaceOnUse', transform: IDENTITY,
+      shapes: [{ transform: IDENTITY, clipRule: 'nonzero', visible: true, commands: parsePath('M0 0H5V5H0Z') }],
+    }] },
+    ids: { ...doc.ids, usedNodeIds: [...doc.ids.usedNodeIds, 'clip-0'] },
+    clips: [{ id: 'clip-1', name: 'Steps', duration: 1, tracks: [
+      { target: 'artwork', id: 'node-3', property: 'x', keys: [{ time: 0, value: 0, easing: 'stepped' },
+        { time: 0.503, value: 100, easing: 'stepped' }, { time: 1, value: 130 }] },
+      { target: 'artwork', id: 'node-3', property: 'opacity', keys: [{ time: 0, value: 1, easing: 'stepped' }, { time: 0.503, value: 0.25 }] },
+    ] }],
+  } }] });
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const poster = bakePosterSvg(source, { clip: 'Steps' });
+    for (const sampling of [{}, { tolerance: 0.1 }]) {
+      const svg = bakeAnimatedSvg(source, { ...sampling, clip: 'Steps', loop: false });
+      await page.setContent(svg);
+      const samples = await page.evaluate(() => {
+        const svg = document.querySelector('svg')!;
+        const marker = document.querySelector<SVGGraphicsElement>('path[fill="#3a9d5d"]')!;
+        svg.pauseAnimations();
+        return [0.502, 0.503, 0.504, 0.999, 1, 1.1].map(time => {
+          svg.setCurrentTime(time);
+          return [marker.getCTM()!.e, Number(getComputedStyle(marker).opacity)];
+        });
+      });
+      assert.deepEqual(samples, [[0, 1], [100, 0.25], [100, 0.25], [100, 0.25], [130, 0.25], [130, 0.25]]);
+      const alpha = await page.evaluate(async images => Promise.all(images.map(async text => {
+        const image = new Image();
+        const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+        try {
+          image.src = url;
+          await image.decode();
+          const ctx = new OffscreenCanvas(320, 240).getContext('2d')!;
+          ctx.drawImage(image, 0, 0);
+          return ctx.getImageData(30, 30, 1, 1).data[3];
+        } finally { URL.revokeObjectURL(url); }
+      })), [svg, poster]);
+      assert.deepEqual(alpha, [255, 255]);
+    }
+  } finally { await browser.close(); }
 });

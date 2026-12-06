@@ -5,7 +5,7 @@ import { parsePath } from '../src/import/path.ts';
 import { IDENTITY, inverse, transform } from '../src/math/affine.ts';
 import { createRigBone, EMPTY_RIG, evaluateRig, setRigLocal } from '../src/rig/authoring.ts';
 import { createWeightedBinding } from '../src/rig/weighted.ts';
-import { encodeProject } from '../src/project/codec.ts';
+import { decodeProject, encodeProject } from '../src/project/codec.ts';
 import { PROJECT_FORMAT, PROJECT_VERSION, type ProjectFile } from '../src/project/types.ts';
 import { compileRuntimeAsset, decodeRuntimeAsset, encodeRuntimeAsset, evaluateRuntimeClip } from '../src/runtime/asset.ts';
 import type { PathNode, SvgScene } from '../src/scene/types.ts';
@@ -88,7 +88,7 @@ test('decoded asset evaluates the same geometry as the editor preview at equal t
 test('runtime decoding rejects wrong formats, versions, editor fields and broken references', () => {
   assert.throws(() => decodeRuntimeAsset(encodeProject(fixture())), /\$\.format: Expected "riglf-runtime"/);
   const asset = JSON.parse(encodeRuntimeAsset(compileRuntimeAsset(fixture())));
-  assert.throws(() => decodeRuntimeAsset(JSON.stringify({ ...asset, version: 2 })), /\$\.version: Unsupported or missing runtime version 2/);
+  assert.throws(() => decodeRuntimeAsset(JSON.stringify({ ...asset, version: 3 })), /\$\.version: Unsupported or missing runtime version 3/);
   assert.throws(() => decodeRuntimeAsset(JSON.stringify({ ...asset, editor: {} })), /\$\.editor: Unknown field/);
   assert.throws(() => decodeRuntimeAsset(edit(['scene', 'root', 'children', 0, 'sourceId'], 'x')), /root\.children\[0\]\.sourceId: Unknown field/);
   assert.throws(() => decodeRuntimeAsset(edit(['pose'], {})), /artboards\[0\]\.pose: Unknown field/);
@@ -98,4 +98,28 @@ test('runtime decoding rejects wrong formats, versions, editor fields and broken
   assert.throws(() => decodeRuntimeAsset(edit(['clips', 0, 'tracks', 1, 'id'], 'node-9')), /Unknown artwork target node-9/);
   assert.throws(() => decodeRuntimeAsset(edit(['scene', 'root', 'children', 1, 'clipPath'], 'clip-9')), /Unknown ID clip-9/);
   assert.throws(() => decodeRuntimeAsset(edit(['weightedBindings', 0, 'parts', 0, 'contours', 0, 0, 'influences'], [{ bone: 0, weight: 0.5 }])), /normalized influences/);
+});
+
+test('ordered clip events survive project and runtime round trips, with strict v1 compatibility', () => {
+  const project = fixture(), board = project.artboards[0]!, clip = board.document.clips[0]!;
+  const events = [{ time: 0, name: 'Begin' }, { time: 1, name: 'Contact' }, { time: 1, name: 'Sound' }, { time: 2, name: 'End' }];
+  const authored = { ...project, artboards: [{ ...board, document: { ...board.document, clips: [{ ...clip, events }] } }] };
+  const reopened = decodeProject(encodeProject(authored));
+  assert.deepEqual(reopened.artboards[0]!.document.clips[0]!.events, events);
+  const encoded = encodeRuntimeAsset(compileRuntimeAsset(reopened));
+  const asset = decodeRuntimeAsset(encoded);
+  assert.equal(asset.version, 2);
+  assert.deepEqual(asset.artboards[0]!.clips[0]!.events, events);
+  assert.equal(encodeRuntimeAsset(asset), encoded);
+  assert.equal(compileRuntimeAsset(project).version, 1);
+  assert.throws(() => decodeRuntimeAsset(JSON.stringify({ ...asset, version: 1 })), /events: Clip events require runtime version 2/);
+  for (const [invalid, message] of [
+    [[{ time: 3, name: 'Outside' }], /events\[0\]\.time/],
+    [[{ time: 1, name: ' ' }], /events\[0\]\.name/],
+    [[events[1], events[0]], /Events must be in time order/],
+  ] as const) {
+    const raw = JSON.parse(encoded);
+    raw.artboards[0].clips[0].events = invalid;
+    assert.throws(() => decodeRuntimeAsset(JSON.stringify(raw)), message);
+  }
 });
