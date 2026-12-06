@@ -26,6 +26,7 @@ import { createAutosaveStorage, LocalAutosave } from '../project/autosave.ts';
 import type { AutosaveStatus } from '../project/autosave.ts';
 import { ExportControls } from './export-controls.ts';
 import { ContextMenu } from './context-menu.ts';
+import { keyLabel, SHORTCUT_GROUPS } from './shortcuts.ts';
 import type { MenuEntry } from './context-menu.ts';
 /** Empty clip: Animate evaluates rest-based defaults until the user creates a clip. Frozen for preview caching. */
 const REST_CLIP: AnimationClip = Object.freeze({id:'rest',name:'Rest',duration:1,tracks:Object.freeze([])});
@@ -789,6 +790,7 @@ window.addEventListener('keydown',event => {
       }
       else runCommand('Artwork deleted.',doc => doc.remove());
       break;
+    case '?': showShortcuts(); break;
     case 'f2': { const rename = document.getElementById(model?.rigSelection ? 'bone-name' : 'rename-node') as HTMLInputElement|null; rename?.focus(); rename?.select(); break; }
     default: return;
   }
@@ -1226,11 +1228,62 @@ element('projects-open-file').addEventListener('click',() => openProjectButton.c
 element('projects-example').addEventListener('click',() => void openExample(),{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
 
+// ---------- Keyboard shortcuts window ----------
+const APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
+const shortcutsDialog = element<HTMLDialogElement>('shortcuts-dialog');
+const shortcutsFilter = element<HTMLInputElement>('shortcuts-filter');
+/** Rendered once from SHORTCUT_GROUPS; filtering only toggles `hidden`, so search text matches keys and actions. */
+function renderShortcuts(): void {
+  element('shortcuts-list').replaceChildren(...SHORTCUT_GROUPS.map(group => {
+    const section = make('section','shortcuts-group');
+    const heading = make('h3','',group.title); section.append(heading);
+    if (group.scope) section.append(make('p','shortcuts-scope',group.scope));
+    const list = make('dl');
+    for (const shortcut of group.shortcuts) {
+      const row = make('div','shortcut-row');
+      const keys = make('dt');
+      shortcut.keys.forEach((combo,index) => {
+        if (index) keys.append(make('span','shortcut-or','or'));
+        const chord = make('span','shortcut-chord');
+        for (const key of combo) chord.append(make('kbd','',keyLabel(key,APPLE)));
+        keys.append(chord);
+      });
+      row.append(keys,make('dd','',shortcut.action));
+      row.dataset.search = (group.title+' '+shortcut.action+' '+shortcut.keys.flat().map(key => keyLabel(key,APPLE)).join(' ')).toLowerCase();
+      list.append(row);
+    }
+    section.append(list); return section;
+  }));
+}
+function filterShortcuts(): void {
+  const terms = shortcutsFilter.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let any = false;
+  for (const section of element('shortcuts-list').querySelectorAll<HTMLElement>('.shortcuts-group')) {
+    let visible = false;
+    for (const row of section.querySelectorAll<HTMLElement>('.shortcut-row')) {
+      row.hidden = !terms.every(term => row.dataset.search!.includes(term));
+      visible ||= !row.hidden;
+    }
+    section.hidden = !visible; any ||= visible;
+  }
+  element('shortcuts-empty').hidden = any;
+}
+function showShortcuts(): void {
+  if (shortcutsDialog.open) return;
+  shortcutsFilter.value = ''; filterShortcuts();
+  shortcutsDialog.showModal();
+  shortcutsFilter.focus();
+}
+renderShortcuts();
+element('shortcuts-button').addEventListener('click',showShortcuts,{signal});
+element('close-shortcuts').addEventListener('click',() => shortcutsDialog.close(),{signal});
+shortcutsFilter.addEventListener('input',filterShortcuts,{signal});
+
 // ---------- Context menus ----------
 // Items delegate to the existing controls (toolbar, inspector, timeline buttons) so permissions, disabled states,
 // history and status messages stay identical to the visible UI; the menu only adds a pointer-local way to reach them.
 const contextMenu = new ContextMenu(document);
-const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+const MOD = APPLE ? '⌘' : 'Ctrl+';
 function control(id: string): HTMLButtonElement | null {
   const found = document.getElementById(id);
   return found instanceof HTMLButtonElement && !found.hidden && found.getClientRects().length > 0 ? found : null;
@@ -1328,6 +1381,8 @@ function canvasEntries(): MenuEntry[] {
     delegate('toggle-skeleton',rigVisible ? 'Hide skeleton' : 'Show skeleton'),
     delegate('toggle-mesh',control('toggle-mesh')?.textContent ?? 'Show mesh'),
     ...animateEntries(),
+    'separator',
+    {label:'Keyboard shortcuts',shortcut:'?',run:showShortcuts},
   ];
 }
 function artboardEntries(id: string): MenuEntry[] {

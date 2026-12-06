@@ -42,6 +42,10 @@ Width and height change the canvas extent only: artwork transforms, bone positio
 
 Focused artboard acceptance: `node --test tests/editor-workspace.test.ts tests/editor-artboards.browser.test.ts`.
 
+### Keyboard shortcuts window
+
+Press **?**, click the keyboard button next to Undo/Redo, or choose **Keyboard shortcuts** from the canvas context menu to open a window listing every shortcut. The list is grouped into General, Tools, Artwork and bones, Canvas, Timeline, Layers and Skeleton lists, Number fields, Context menus, and Panel dividers. Modifier names follow the platform (⌘/⌥ on Apple, Ctrl/Alt elsewhere). The filter field matches both actions and key names. Escape clears a non-empty filter, then closes the window. The list comes from one catalog, `src/editor/shortcuts.ts`. Update it whenever a handler changes. `tests/editor-shortcuts.browser.test.ts` checks that every catalog group and shortcut is shown, the filtering, the three ways to open it, and that the listed tool keys work.
+
 ### Context menus
 
 Right-click (or press the Menu key / Shift+F10) to open a menu for the thing under the pointer. Like a left click, a right-click selects that target first. Each item runs the same command as the matching toolbar, inspector or timeline control, with the same permissions and disabled states and the same undo entry. Disabled items show what applies but isn't allowed right now, for example artwork edits in Pose or Animate.

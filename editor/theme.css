@@ -120,6 +120,8 @@
   --export-dialog-max-width: 760px;
   --confirm-dialog-max-width: 420px;
   --context-menu-min-width: 200px;
+  --shortcuts-dialog-max-width: 860px;
+  --shortcuts-column-width: 360px;
   --context-menu-max-width: 300px;
   --export-preview-size: 220px;
   --export-option-min-width: 160px;
