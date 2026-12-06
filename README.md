@@ -73,7 +73,10 @@ Both exports (JSON player and baked SVG) support solid paint, opacity, static li
 | `npm run typecheck` | Strict TypeScript check |
 | `npm test` | Unit tests (`node:test`) |
 | `npm run test:browser` | Browser tests with Playwright |
-| `npm run check` | Everything above |
+| `npm run player` | Serve the standalone player and examples on port 2138 |
+| `npm run package:player` | Build `packages/player/dist` and `types` |
+| `npm run demo:assets` | Regenerate `examples/assets/` |
+| `npm run check` | Typecheck, unit tests and browser tests |
 
 Browser tests need Chromium, Firefox and WebKit once: `npx playwright install chromium firefox webkit`.
 
@@ -101,6 +104,9 @@ fixtures/    Sample SVG files
 - [docs.md](docs.md): product requirements
 - [roadmap.md](roadmap.md): planned steps and exit criteria
 - [AGENTS.md](AGENTS.md): guidelines for contributors and coding agents
+- [schemas/](schemas/): JSON Schemas for `riglf-project` (v2, legacy v1) and `riglf-runtime` (v1, v2); the codecs stay authoritative
+- [packages/player/README.md](packages/player/README.md): player API
+- [examples/](examples/): plain HTML, React and no-JavaScript SVG examples; `examples/assets/` holds the editable demo projects, runtime JSON, baked SVGs and poster (`npm run demo:assets` regenerates them)
 
 ## Roadmap
 
@@ -113,6 +119,8 @@ fixtures/    Sample SVG files
 - [x] Fixed-rate animated SVG baker and posters (library API)
 - [x] Animated SVG and JSON exports from the editor (Export window)
 - [x] Adaptive SVG sampling within an error tolerance
+- [x] Cross-browser compatibility matrix (Chromium, Firefox, WebKit)
+- [x] Release: measured performance budgets, JSON schemas, demo assets, end-to-end acceptance
 
 ## Built with
 

@@ -740,7 +740,8 @@ for (const [id,label,command] of [
   else runCommand(label,command);
 },{signal});
 window.addEventListener('keydown',event => {
-  if (event.defaultPrevented || fileBusy || reportDialog.open || projectErrorDialog.open) return;
+  // Every editor <dialog> is modal: shortcuts must not edit the document behind it, and Escape must reach the dialog.
+  if (event.defaultPrevented || fileBusy || document.querySelector('dialog[open]')) return;
   const target = event.target as Element;
   if (target.closest('input,textarea,select,[contenteditable="true"]')) return;
   const key = event.key.toLowerCase(),modifier = event.ctrlKey || event.metaKey;

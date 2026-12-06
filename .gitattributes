@@ -1,0 +1,2 @@
+# Generated demo assets are compared byte-for-byte with their generator (tests/demo-assets.test.ts).
+examples/assets/* -text

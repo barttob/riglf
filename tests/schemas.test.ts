@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { armAssetJson, armProject } from '../scripts/arm-asset.ts';
+import { decodeProject, encodeProject } from '../src/project/codec.ts';
+import { PROJECT_FORMAT, PROJECT_VERSION } from '../src/project/types.ts';
+import { compileRuntimeAsset, decodeRuntimeAsset, encodeRuntimeAsset, RUNTIME_FORMAT, RUNTIME_VERSION } from '../src/runtime/asset.ts';
+import { compileSchema } from './schema-validate.ts';
+
+type Json = Record<string, any>;
+const load = (name: string): Json => JSON.parse(readFileSync(new URL(`../schemas/${name}.schema.json`, import.meta.url), 'utf8'));
+const projectSchema = load('riglf-project'), runtimeSchema = load('riglf-runtime');
+const validateProject = compileSchema(projectSchema), validateRuntime = compileSchema(runtimeSchema);
+
+function eventAssetJson(): string {
+  const project = armProject(), board = project.artboards[0]!, clip = board.document.clips[0]!;
+  const events = [{ time: 0, name: 'Begin' }, { time: 1, name: 'Contact' }, { time: 1, name: 'Sound' }, { time: 2, name: 'End' }];
+  return encodeRuntimeAsset(compileRuntimeAsset({ ...project, artboards: [{ ...board, document: { ...board.document, clips: [{ ...clip, events }, ...board.document.clips.slice(1)] } }] }));
+}
+/** The arm project re-expressed in the released single-artboard v1 shape (no gradients or v2 authoring metadata). */
+function legacyArm(): Json {
+  const board = JSON.parse(encodeProject(armProject())).artboards[0], doc = board.document;
+  delete doc.scene.linearGradients;
+  for (const node of doc.scene.root.children) if (String(node.paint.fill).startsWith('url(')) node.paint.fill = '#d9825b';
+  for (const bone of doc.rig.bones) delete bone.influence;
+  for (const binding of doc.weightedBindings) {
+    delete binding.automatic; delete binding.manual;
+    for (const part of binding.parts) { delete part.layer; delete part.gradient; }
+  }
+  return { format: PROJECT_FORMAT, version: 1, name: 'Weighted arm', source: board.source, document: doc, editor: board.editor };
+}
+function mutate(source: string, change: (doc: Json) => void): Json {
+  const doc = JSON.parse(source);
+  change(doc);
+  return doc;
+}
+
+test('schemas pin the codec format/version constants', () => {
+  assert.deepEqual(projectSchema.$defs.projectV2.properties.format, { const: PROJECT_FORMAT });
+  assert.deepEqual(projectSchema.$defs.projectV2.properties.version, { const: PROJECT_VERSION });
+  assert.deepEqual(runtimeSchema.$defs.assetV2.properties.format, { const: RUNTIME_FORMAT });
+  assert.deepEqual(runtimeSchema.$defs.assetV2.properties.version, { const: RUNTIME_VERSION });
+});
+
+test('documents produced by the codec validate against the published schemas', () => {
+  assert.deepEqual(validateProject(JSON.parse(encodeProject(armProject()))), []);
+  const v1 = JSON.parse(armAssetJson());
+  assert.equal(v1.version, 1);
+  assert.deepEqual(validateRuntime(v1), []);
+  const v2 = JSON.parse(eventAssetJson());
+  assert.equal(v2.version, 2);
+  assert.equal(v2.artboards[0].clips[0].events.length, 4);
+  assert.deepEqual(validateRuntime(v2), []);
+  const legacy = legacyArm();
+  assert.equal(decodeProject(JSON.stringify(legacy)).artboards.length, 1);
+  assert.deepEqual(validateProject(legacy), []);
+});
+
+test('invalid projects fail both the schema and the codec', () => {
+  const source = encodeProject(armProject());
+  const cases: [string, Json, RegExp][] = [
+    ['wrong format', mutate(source, doc => { doc.format = RUNTIME_FORMAT; }), /\$\.format: expected "riglf-project"/],
+    ['unsupported version', mutate(source, doc => { doc.version = 3; }), /\$\.version: expected 2/],
+    ['missing scene', mutate(source, doc => { delete doc.artboards[0].document.scene; }), /document\.scene: missing required property/],
+    ['bad matrix length', mutate(source, doc => { doc.artboards[0].document.scene.root.transform = [1, 0, 0, 1, 0]; }), /root\.transform: fewer than 6 items/],
+    ['unknown easing', mutate(source, doc => { doc.artboards[0].document.clips[0].tracks[0].keys[0].easing = 'bounce'; }), /keys\[0\]\.easing/],
+    ['editor history field', mutate(source, doc => { doc.artboards[0].editor.history = []; }), /editor\.history: unknown property/],
+    ['opacity key out of range', mutate(source, doc => { doc.artboards[0].document.clips[0].tracks[1].keys[0].value = 2; }), /tracks\[1\]/],
+    ['v1 with gradients', { ...legacyArm(), document: { ...legacyArm().document, scene: { ...legacyArm().document.scene, linearGradients: [] } } }, /scene\.linearGradients: unknown property/],
+  ];
+  for (const [label, doc, message] of cases) {
+    const errors = validateProject(doc);
+    assert.ok(errors.length, `${label}: schema accepted it`);
+    assert.match(errors.join('\n'), message, label);
+    assert.throws(() => decodeProject(JSON.stringify(doc)), `${label}: codec accepted it`);
+  }
+});
+
+test('invalid runtime assets fail both the schema and the decoder', () => {
+  const v1 = armAssetJson(), v2 = eventAssetJson();
+  const cases: [string, Json, RegExp][] = [
+    ['wrong format', mutate(v1, doc => { doc.format = PROJECT_FORMAT; }), /\$\.format: expected "riglf-runtime"/],
+    ['unsupported version', mutate(v1, doc => { doc.version = 3; }), /\$\.version: expected [12]/],
+    ['missing scene', mutate(v1, doc => { delete doc.artboards[0].scene; }), /artboards\[0\]\.scene: missing required property/],
+    ['bad matrix length', mutate(v1, doc => { doc.artboards[0].bindings[0].inverseBind.push(0); }), /inverseBind: more than 6 items/],
+    ['unknown easing', mutate(v2, doc => { doc.artboards[0].clips[0].tracks[0].keys[0].easing = { kind: 'bounce', x1: 0, y1: 0, x2: 1, y2: 1 }; }), /keys\[0\]\.easing: matches no oneOf branch/],
+    ['events in version 1', mutate(v2, doc => { doc.version = 1; }), /\$: matches no oneOf branch/],
+    ['editor-only scene title', mutate(v1, doc => { doc.artboards[0].scene.title = ''; }), /scene\.title: unknown property/],
+    ['authoring metadata', mutate(v1, doc => { doc.artboards[0].weightedBindings[0].spacing = 8; }), /spacing: unknown property/],
+  ];
+  for (const [label, doc, message] of cases) {
+    const errors = validateRuntime(doc);
+    assert.ok(errors.length, `${label}: schema accepted it`);
+    assert.match(errors.join('\n'), message, label);
+    assert.throws(() => decodeRuntimeAsset(JSON.stringify(doc)), `${label}: decoder accepted it`);
+  }
+  // Pin the version 1 branch's reason: events, not some unrelated field.
+  const v1Only = compileSchema({ ...runtimeSchema, oneOf: [{ $ref: '#/$defs/assetV1' }] });
+  assert.match(v1Only(mutate(v2, doc => { doc.version = 1; })).join('\n'), /clips\[0\]\.events: unknown property/);
+});
+
+test('the validator rejects unsupported keywords and dangling references instead of ignoring them', () => {
+  const draft = 'https://json-schema.org/draft/2020-12/schema';
+  assert.throws(() => compileSchema({ $schema: draft, type: 'string', format: 'email' }), /unsupported keyword format/);
+  assert.throws(() => compileSchema({ $schema: draft, properties: { a: { oneOf: [{ type: 'number', multipleOf: 2 }] } } }), /unsupported keyword multipleOf/);
+  assert.throws(() => compileSchema({ $schema: draft, $ref: '#/$defs/missing' }), /unresolvable \$ref/);
+  const ambiguous = compileSchema({ $schema: draft, oneOf: [{ type: 'number' }, { type: 'integer' }] });
+  assert.match(ambiguous(1).join(), /matches 2 oneOf branches/);
+  assert.deepEqual(ambiguous(1.5), []);
+  const prefixed = compileSchema({ $schema: draft, type: 'array', prefixItems: [{ const: 'M' }], items: { enum: ['L', 'Z'] } });
+  assert.deepEqual(prefixed(['M', 'L', 'Z']), []);
+  assert.ok(prefixed(['L', 'M']).length === 2);
+});

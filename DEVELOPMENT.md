@@ -1,6 +1,6 @@
 # Riglf
 
-Riglf implements **roadmap steps 01–16**, from the deformation proof and SVG editor through local project recovery, runtime asset compilation, and standalone Canvas 2D playback. The typed player package includes an optional React wrapper. Steps 17–19 cover SVG baking, editor export controls and adaptive sampling; step 20 records cross-engine compatibility and fidelity.
+Riglf implements **roadmap steps 01–16**, from the deformation proof and SVG editor through local project recovery, runtime asset compilation, and standalone Canvas 2D playback. The typed player package includes an optional React wrapper. Steps 17–19 cover SVG baking, editor export controls and adaptive sampling; step 20 records cross-engine compatibility and fidelity; step 21 adds measured performance budgets, schemas, demo assets and the release acceptance run.
 
 ## Setup and checks
 
@@ -440,6 +440,81 @@ Not verified: Safari itself, Firefox for Android, and physical mobile devices. W
 ### Embedding several SVGs on one page
 
 Every baked ID carries `BakeOptions.idPrefix` (default `riglf`). Inlining two exports with the same prefix duplicates IDs (invalid HTML), and `url(#…)` references for clips and gradients resolve to whichever definition comes first. For different exports this draws the wrong clips and gradients. Give each inline copy a distinct `idPrefix` (as the test does), or embed the files with `<img>`/`<picture>`, which isolates each document. The editor Export window always uses the default prefix, so prefer `<img>`/`<picture>` for several editor exports on one page.
+
+## Performance and release (step 21)
+
+### Measured performance
+
+`node --test tests/performance.browser.test.ts` (in `test:browser`) measures first, then checks the budgets below, and writes `.proof/performance.json`. Reference machine: Intel Core i5-14600K (20 threads), 32 GiB, Windows 11 (10.0.26300), Node 24.21, Playwright 1.65.2. Mobile rows are Playwright device emulation; the Pixel 7 row adds Chromium's 4× CPU throttling as a rough mid-range phone stand-in. No physical phone has been measured.
+
+**Sizes:**
+
+| Artifact | Bytes | gzip | Budget (gzip) |
+| --- | --- | --- | --- |
+| Player core (`dist/index.js` + shared chunk) | 183,534 | 55,846 | 64 KiB |
+| Arm runtime JSON | 6,808 | 1,291 | 4 KiB |
+| Arm baked SVG, 30/s, 61 samples | 124,007 | 30,556 | 48 KiB |
+| Arm baked SVG, adaptive 60/s, tolerance 0.1 | 128,063 | 35,401 | — |
+| Arm poster SVG | 2,064 | 766 | — |
+| 17-arm stress JSON (16 extra weighted arms) | 70,643 | 1,944 | — |
+
+About half of the minified player is Clipper (≈99.5 KB of 183.5 KB, before gzip), which the shared geometry code pulls in for stroke-outline unions. The project codec's validators add ≈26 KB. These are the obvious places to save size later. This step does not change them.
+
+**Load and frame cost** (640×480 canvas; load = `AnimationPlayer.load` from a blob URL; frame = mean of 240 `seek` calls across Bend after warm-up, main-thread CPU for evaluation + Canvas 2D calls, GPU raster excluded; p95 in parentheses):
+
+| Profile | Load (ms) | Arm frame (ms) | 17-arm frame (ms) |
+| --- | --- | --- | --- |
+| Chromium 159 desktop 1× | 8.9 | 0.10 (0.2) | 1.22 (1.4) |
+| Chromium 159 desktop 2× | 9.1 | 0.11 (0.2) | 1.24 (1.5) |
+| Chromium 159 Pixel 7 emulation, CPU 4× | 44.5 | 0.56 (0.8) | 5.92 (6.9) |
+| Firefox 159 desktop | 8 | 0.27 (1) | 2.01 (3) |
+| WebKit 27.2 desktop | 21 | 0.15 (1) | 1.68 (2) |
+| WebKit 27.2 iPhone 14 emulation | 21 | 0.15 (1) | 1.72 (2) |
+
+Firefox and WebKit round timers to 1 ms, so their p95 values are coarse. Budgets, set after measuring: load ≤ 100 ms, arm frame ≤ 1 ms and 17-arm frame ≤ 8 ms on desktop, and arm frame ≤ 3 ms on the throttled Pixel 7 profile. They are regression alarms with 3–5× headroom, not promises for any device.
+
+### Release acceptance
+
+`node --test tests/release.browser.test.ts` (in `test:browser`) runs the docs.md §16 workflow as a fresh user in Chromium, with an empty profile and only file choosers, mouse and keyboard. It writes `.proof/release-results.json`, the exported files and screenshots to `.proof/release/`.
+
+1. Import `fixtures/weighted-arm.svg` and draw shoulder → elbow → wrist bones (tips at (140,110) and (220,110)).
+2. Bind the continuous arm with automatic weights and the hand rigidly to the forearm.
+3. Pose the elbow to 60°, then correct weights with one brush stroke. It records one undo step and raises 12 of 116 vertices, which stay normalized with ≤ 4 influences.
+4. Animate the straight-to-bent `Bend` clip. Frame 60 matches the manual pose within 1e-3.
+5. Save, then open the file in a second fresh context. Stage, frames and the re-saved document are identical.
+6. Export JSON, an animated SVG (61 samples, deviation 0.004) and a poster. The project bytes are unchanged after exporting.
+7. Outside the editor, the JSON plays in the standalone player (rest and bent frames differ, same-origin requests only). The SVG animates with JavaScript disabled and requests only itself. The poster is static and bent.
+
+**Accessibility checks (Chromium 159):**
+- Every displayed control in 13 editor, Export, dialog and player states has a computed accessible name, and both pages declare `lang`.
+- Keyboard: Tab reaches Import SVG, Save and Export, and Enter activates them. Escape closes the Export window, the import report and the project-error dialog, and focus returns to the opener.
+- This test found a bug, now fixed: editor shortcuts, including Escape and Delete, used to act on the document behind an open Export or Projects window. They now stop at any open modal dialog.
+- Not checked: screen-reader output, colour contrast, and complete keyboard-only authoring. Bones and weights still need a pointer on the stage.
+
+**Error-handling checks:**
+- A blocked import (`<script>`) shows the code, location and fix, and keeps the previous artwork. Nothing runs.
+- A truncated or invalid project file shows the parser message and keeps the document; the next save is unchanged.
+- The player given HTML, an invalid asset or a 404 shows a `data-error` status, creates no player and leaves the canvas transparent. A broken file chosen during playback keeps the previous animation running.
+
+### Schemas, demo assets and examples
+
+- `schemas/riglf-project.schema.json` (v2, legacy v1) and `schemas/riglf-runtime.schema.json` (v1, v2) are JSON Schema draft 2020-12. `tests/schemas.test.ts` validates the arm project, the arm asset, an events asset and a legacy v1 project. It also confirms that invalid documents fail both the schema and the codec. Schemas cannot express references, cycles, invertibility, weight normalization, ordering or the cumulative budgets; the codecs are authoritative.
+- `examples/assets/` holds the generated demo set from `npm run demo:assets`:
+  - the editable project and runtime JSON;
+  - Bend loop and adaptive SVGs, a play-once Raise SVG and a poster.
+
+  `tests/demo-assets.test.ts` fails if they are stale. `weighted-arm-editor.riglf-project.json` is the project saved by the release acceptance run through the editor UI; open it with **Open**.
+- Player API: `packages/player/README.md`. Examples: `examples/html/`, `examples/react/` and `examples/svg/`, served by `npm run player`.
+
+### Known limitations
+
+- **Import:** radial gradients, masks, filters, images, text, patterns, `<use>`, nested `<svg>`, stylesheets, source animation and scripts are blocked, with reports.
+- **Weighted binding:** dashed or clipped art can't be weight-bound. Weighted deformation uses fixed contour samples, and very sharp bends can pinch at the inner elbow (visible in `.proof/release/06-player-bent.png`).
+- **Rigging:** no IK, constraints, Bézier drawing tools, state machines, or animation of fill colours.
+- **Baked SVG:** clip events are not represented, and two different exports inlined with the same `idPrefix` collide (step 20).
+- **Verification gaps:** physical phones, Safari itself and Firefox for Android are not verified. Performance is measured on one desktop.
+- **Player size:** about half of the player is Clipper.
+- **Autosave:** one browser profile per origin; multiple tabs are last-writer-wins.
 
 ## Separate deformation proof
 

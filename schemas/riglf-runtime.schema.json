@@ -1,0 +1,1418 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:riglf:schema:riglf-runtime",
+  "title": "Riglf runtime asset",
+  "description": "Playback-only Riglf asset (`format: \"riglf-runtime\"`), compiled from a project: no editor state, history, authoring metadata or original SVG source. The compiler writes version 1 for projects without clip events and version 2 for projects with them; the runtime reads both. This schema describes structure, types, enums and per-value bounds only. `src/runtime/asset.ts` (`decodeRuntimeAsset`, which reuses the project codec's playback validator) is authoritative and additionally enforces what JSON Schema cannot: ID uniqueness and every cross-reference (parents, bindings, clip paths, gradients, track targets), acyclic bone hierarchies, matrix invertibility, normalized influences (sum to 1 within 1e-10), strictly increasing key times and ordered events within each clip duration, evaluable rigs/bindings/clips, simple disjoint weighted topology, the exact solid-color grammar, prototype-pollution names, and the cumulative project budgets (32 MiB / 16M characters, depth 96, 1000000 JSON values, 10000 nodes, 100000 path commands, 256 bones and clips, 8192 tracks, 100000 keys, 4096 events, 10000 bindings, 16384 samples). A document can validate against this schema and still be rejected by the decoder.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/assetV2"
+    },
+    {
+      "$ref": "#/$defs/assetV1"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "description": "Safe local ID: a letter or underscore, then letters, digits, _, ., : or -; at most 256 UTF-16 units. The codec additionally rejects the prototype names __proto__, prototype and constructor, and checks uniqueness and every reference.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]*$"
+    },
+    "nullableId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "text": {
+      "description": "Opaque text, never markup; at most 65536 UTF-16 units (the codec counts UTF-16 code units, JSON Schema counts code points).",
+      "type": "string",
+      "maxLength": 65536
+    },
+    "nonemptyText": {
+      "description": "Text containing at least one non-whitespace character; at most 65536 UTF-16 units.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536,
+      "pattern": "\\S"
+    },
+    "number": {
+      "description": "Finite JSON number.",
+      "type": "number"
+    },
+    "coordinate": {
+      "description": "Finite coordinate within ±1e9 scene units.",
+      "type": "number",
+      "minimum": -1000000000,
+      "maximum": 1000000000
+    },
+    "length": {
+      "description": "Positive distance in scene units, at most 1e9.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1000000000
+    },
+    "unit": {
+      "description": "Number in [0, 1].",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "affine": {
+      "description": "SVG affine matrix [a, b, c, d, e, f] (column vectors, parent × local, radians, y-down). The codec rejects non-invertible matrices.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      },
+      "minItems": 6,
+      "maxItems": 6
+    },
+    "gradientTransform": {
+      "description": "Gradient transform [a, b, c, d, e, f]: exactly six finite numbers.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/number"
+      },
+      "minItems": 6,
+      "maxItems": 6
+    },
+    "boundedAffine": {
+      "description": "Material frame [a, b, c, d, e, f]: exactly six coordinates within ±1e9.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/coordinate"
+      },
+      "minItems": 6,
+      "maxItems": 6
+    },
+    "solidColor": {
+      "description": "Restricted solid paint: hex (#rgb, #rgba, #rrggbb, #rrggbbaa), a CSS named color, or rgb()/rgba()/hsl()/hsla() with numeric components; at most 256 characters. The codec enforces the exact named-color list and component grammar; resources, variables, escapes and context paints are forbidden.",
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?:#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})|[A-Za-z]+|[Rr][Gg][Bb][Aa]?\\([0-9A-Za-z\\s.,%+/-]+\\)|[Hh][Ss][Ll][Aa]?\\([0-9A-Za-z\\s.,%+/-]+\\))$"
+    },
+    "gradientReference": {
+      "description": "Local reference url(#id) to a scene linear gradient; the codec checks that it exists.",
+      "type": "string",
+      "maxLength": 262,
+      "pattern": "^url\\(#[A-Za-z_][A-Za-z0-9_.:-]*\\)$"
+    },
+    "paintValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/solidColor"
+        },
+        {
+          "$ref": "#/$defs/gradientReference"
+        }
+      ]
+    },
+    "paint": {
+      "description": "Effective (inherited) presentation paint. fill/stroke are null, a restricted solid color, or url(#gradient-id) referencing scene.linearGradients.",
+      "type": "object",
+      "properties": {
+        "fill": {
+          "$ref": "#/$defs/paintValue"
+        },
+        "stroke": {
+          "$ref": "#/$defs/paintValue"
+        },
+        "fillRule": {
+          "enum": [
+            "nonzero",
+            "evenodd"
+          ]
+        },
+        "fillOpacity": {
+          "$ref": "#/$defs/unit"
+        },
+        "strokeOpacity": {
+          "$ref": "#/$defs/unit"
+        },
+        "strokeWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "lineCap": {
+          "enum": [
+            "butt",
+            "round",
+            "square"
+          ]
+        },
+        "lineJoin": {
+          "enum": [
+            "miter",
+            "round",
+            "bevel"
+          ]
+        },
+        "miterLimit": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "dashArray": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000000000
+          },
+          "maxItems": 1024
+        },
+        "dashOffset": {
+          "$ref": "#/$defs/coordinate"
+        }
+      },
+      "required": [
+        "fill",
+        "stroke",
+        "fillRule",
+        "fillOpacity",
+        "strokeOpacity",
+        "strokeWidth",
+        "lineCap",
+        "lineJoin",
+        "miterLimit",
+        "dashArray",
+        "dashOffset"
+      ],
+      "additionalProperties": false
+    },
+    "moveTo": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "M"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "lineTo": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "L"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "cubicTo": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "C"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "x1": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y1": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "x2": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y2": {
+          "$ref": "#/$defs/coordinate"
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2"
+      ],
+      "additionalProperties": false
+    },
+    "quadTo": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Q"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "x1": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y1": {
+          "$ref": "#/$defs/coordinate"
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y",
+        "x1",
+        "y1"
+      ],
+      "additionalProperties": false
+    },
+    "arcTo": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "A"
+        },
+        "x": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "rx": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "ry": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "rotation": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "largeArc": {
+          "type": "boolean"
+        },
+        "sweep": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "x",
+        "y",
+        "rx",
+        "ry",
+        "rotation",
+        "largeArc",
+        "sweep"
+      ],
+      "additionalProperties": false
+    },
+    "closePath": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "Z"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "pathCommand": {
+      "description": "Normalized absolute path command.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/moveTo"
+        },
+        {
+          "$ref": "#/$defs/lineTo"
+        },
+        {
+          "$ref": "#/$defs/cubicTo"
+        },
+        {
+          "$ref": "#/$defs/quadTo"
+        },
+        {
+          "$ref": "#/$defs/arcTo"
+        },
+        {
+          "$ref": "#/$defs/closePath"
+        }
+      ]
+    },
+    "pathCommands": {
+      "description": "Normalized absolute M/L/C/Q/A/Z commands; a nonempty path starts with M. Command counts share a cumulative budget of 100000.",
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/moveTo"
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/pathCommand"
+      },
+      "maxItems": 100000
+    },
+    "gradientCoordinate": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "unit": {
+          "enum": [
+            "number",
+            "percent"
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "unit"
+      ],
+      "additionalProperties": false
+    },
+    "gradientStop": {
+      "description": "Gradient stop. The codec requires offsets to be nondecreasing.",
+      "type": "object",
+      "properties": {
+        "offset": {
+          "$ref": "#/$defs/unit"
+        },
+        "color": {
+          "$ref": "#/$defs/solidColor"
+        },
+        "opacity": {
+          "$ref": "#/$defs/unit"
+        }
+      },
+      "required": [
+        "offset",
+        "color",
+        "opacity"
+      ],
+      "additionalProperties": false
+    },
+    "influence": {
+      "type": "object",
+      "properties": {
+        "bone": {
+          "description": "Index into the binding's boneIds palette (checked by the codec).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "weight": {
+          "$ref": "#/$defs/unit"
+        }
+      },
+      "required": [
+        "bone",
+        "weight"
+      ],
+      "additionalProperties": false
+    },
+    "contourSample": {
+      "description": "Fixed artboard-space contour sample with its normalized influences.",
+      "type": "object",
+      "properties": {
+        "point": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "$ref": "#/$defs/coordinate"
+            },
+            "y": {
+              "$ref": "#/$defs/coordinate"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "additionalProperties": false
+        },
+        "influences": {
+          "description": "1–4 influences with distinct palette indices whose weights sum to 1 (±1e-10); the codec never repairs weights.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/influence"
+          },
+          "minItems": 1,
+          "maxItems": 4
+        }
+      },
+      "required": [
+        "point",
+        "influences"
+      ],
+      "additionalProperties": false
+    },
+    "contour": {
+      "description": "Closed ring without a duplicated endpoint. A binding holds at most 1024 samples and 64 rings in total; the codec also checks simple, disjoint, nonfolding topology at rest.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/contourSample"
+      },
+      "minItems": 3,
+      "maxItems": 1024
+    },
+    "materialGradient": {
+      "description": "Material gradient captured at bind time. The codec requires the id to name a scene gradient, the part fill to be exactly url(#id) matching the authored layer paint, and coordinates/stops to match the normalized scene definition.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "x1": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y1": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "x2": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "y2": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gradientStop"
+          },
+          "minItems": 1,
+          "maxItems": 10000
+        },
+        "transform": {
+          "$ref": "#/$defs/boundedAffine"
+        }
+      },
+      "required": [
+        "id",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "stops",
+        "transform"
+      ],
+      "additionalProperties": false
+    },
+    "weightedPart": {
+      "description": "Filled deformable part. Solid parts use a solid fill; gradient parts carry captured material metadata.",
+      "type": "object",
+      "properties": {
+        "fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/solidColor"
+            },
+            {
+              "$ref": "#/$defs/gradientReference"
+            }
+          ]
+        },
+        "opacity": {
+          "$ref": "#/$defs/unit"
+        },
+        "contours": {
+          "description": "Outer ring first, then holes/islands.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contour"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "layer": {
+          "enum": [
+            "fill",
+            "stroke"
+          ]
+        },
+        "gradient": {
+          "$ref": "#/$defs/materialGradient"
+        }
+      },
+      "required": [
+        "fill",
+        "opacity",
+        "contours"
+      ],
+      "additionalProperties": false
+    },
+    "rigidBinding": {
+      "description": "Rigid attachment. The codec checks that the node exists, is not the scene root, has at most one binding, and that the bone exists.",
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/id"
+        },
+        "boneId": {
+          "$ref": "#/$defs/id"
+        },
+        "inverseBind": {
+          "$ref": "#/$defs/affine"
+        },
+        "bindWorld": {
+          "$ref": "#/$defs/affine"
+        }
+      },
+      "required": [
+        "nodeId",
+        "boneId",
+        "inverseBind",
+        "bindWorld"
+      ],
+      "additionalProperties": false
+    },
+    "keyframe": {
+      "description": "Absolute local value. easing describes the outgoing segment; omitted means linear.",
+      "type": "object",
+      "properties": {
+        "time": {
+          "description": "Absolute seconds within [0, duration]; key times increase strictly (checked by the codec).",
+          "type": "number",
+          "minimum": 0
+        },
+        "value": {
+          "$ref": "#/$defs/number"
+        },
+        "easing": {
+          "$ref": "#/$defs/easing"
+        }
+      },
+      "required": [
+        "time",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "opacityKeyframe": {
+      "type": "object",
+      "properties": {
+        "time": {
+          "type": "number",
+          "minimum": 0
+        },
+        "value": {
+          "$ref": "#/$defs/unit"
+        },
+        "easing": {
+          "$ref": "#/$defs/easing"
+        }
+      },
+      "required": [
+        "time",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "easing": {
+      "description": "Outgoing segment easing.",
+      "oneOf": [
+        {
+          "enum": [
+            "linear",
+            "stepped"
+          ]
+        },
+        {
+          "description": "Cubic Bézier handles, each in [0, 1].",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "cubic"
+            },
+            "x1": {
+              "$ref": "#/$defs/unit"
+            },
+            "y1": {
+              "$ref": "#/$defs/unit"
+            },
+            "x2": {
+              "$ref": "#/$defs/unit"
+            },
+            "y2": {
+              "$ref": "#/$defs/unit"
+            }
+          },
+          "required": [
+            "kind",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "transformProperty": {
+      "description": "Animatable TRS channel; rotation is unwrapped radians.",
+      "enum": [
+        "x",
+        "y",
+        "rotation",
+        "scaleX",
+        "scaleY"
+      ]
+    },
+    "track": {
+      "description": "One channel of one target. The codec checks that the target exists, that each target/property pair appears once per clip, and that keys fit the clip duration.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "target": {
+              "const": "bone"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "property": {
+              "$ref": "#/$defs/transformProperty"
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/keyframe"
+              },
+              "minItems": 1,
+              "maxItems": 100000
+            }
+          },
+          "required": [
+            "target",
+            "id",
+            "property",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {
+              "const": "artwork"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "property": {
+              "$ref": "#/$defs/transformProperty"
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/keyframe"
+              },
+              "minItems": 1,
+              "maxItems": 100000
+            }
+          },
+          "required": [
+            "target",
+            "id",
+            "property",
+            "keys"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {
+              "const": "artwork"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "property": {
+              "const": "opacity"
+            },
+            "keys": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/opacityKeyframe"
+              },
+              "minItems": 1,
+              "maxItems": 100000
+            }
+          },
+          "required": [
+            "target",
+            "id",
+            "property",
+            "keys"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "clipEvent": {
+      "description": "Named event at absolute seconds within [0, duration]; events are nondecreasing in time (checked by the codec).",
+      "type": "object",
+      "properties": {
+        "time": {
+          "type": "number",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "time",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "clip": {
+      "description": "Animation clip with absolute-time keys. Clip IDs and names are unique per artboard; tracks, keys and events share cumulative budgets of 8192, 100000 and 4096.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "duration": {
+          "description": "Positive seconds.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          },
+          "maxItems": 8192
+        },
+        "events": {
+          "description": "Ordered clip events; empty event lists are omitted on output.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clipEvent"
+          },
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "duration",
+        "tracks"
+      ],
+      "additionalProperties": false
+    },
+    "viewBox": {
+      "type": "object",
+      "properties": {
+        "minX": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "minY": {
+          "$ref": "#/$defs/coordinate"
+        },
+        "width": {
+          "$ref": "#/$defs/length"
+        },
+        "height": {
+          "$ref": "#/$defs/length"
+        }
+      },
+      "required": [
+        "minX",
+        "minY",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "preserveAspectRatio": {
+      "type": "string",
+      "pattern": "^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max) (?:meet|slice))$"
+    },
+    "groupNode": {
+      "description": "Group node; transforms are local to the parent.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "transform": {
+          "$ref": "#/$defs/affine"
+        },
+        "opacity": {
+          "$ref": "#/$defs/unit"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "paint": {
+          "$ref": "#/$defs/paint"
+        },
+        "clipPath": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "kind": {
+          "const": "group"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          },
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "transform",
+        "opacity",
+        "visible",
+        "paint",
+        "clipPath",
+        "kind",
+        "children"
+      ],
+      "additionalProperties": false
+    },
+    "pathNode": {
+      "description": "Path leaf with normalized commands.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "transform": {
+          "$ref": "#/$defs/affine"
+        },
+        "opacity": {
+          "$ref": "#/$defs/unit"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "paint": {
+          "$ref": "#/$defs/paint"
+        },
+        "clipPath": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "kind": {
+          "const": "path"
+        },
+        "commands": {
+          "$ref": "#/$defs/pathCommands"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "transform",
+        "opacity",
+        "visible",
+        "paint",
+        "clipPath",
+        "kind",
+        "commands"
+      ],
+      "additionalProperties": false
+    },
+    "node": {
+      "description": "Recursive playback node (no sourceId, locked or sourceKind). IDs are unique across nodes, clip paths and gradients; nodes share a cumulative budget of 10000 and nesting depth is bounded at 96.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/groupNode"
+        },
+        {
+          "$ref": "#/$defs/pathNode"
+        }
+      ]
+    },
+    "clipShape": {
+      "type": "object",
+      "properties": {
+        "transform": {
+          "$ref": "#/$defs/affine"
+        },
+        "commands": {
+          "$ref": "#/$defs/pathCommands"
+        },
+        "clipRule": {
+          "enum": [
+            "nonzero",
+            "evenodd"
+          ]
+        },
+        "visible": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "transform",
+        "commands",
+        "clipRule",
+        "visible"
+      ],
+      "additionalProperties": false
+    },
+    "clipPathDefinition": {
+      "description": "Static clip definition.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "units": {
+          "enum": [
+            "userSpaceOnUse",
+            "objectBoundingBox"
+          ]
+        },
+        "display": {
+          "type": "boolean"
+        },
+        "transform": {
+          "$ref": "#/$defs/affine"
+        },
+        "shapes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clipShape"
+          },
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "id",
+        "units",
+        "display",
+        "transform",
+        "shapes"
+      ],
+      "additionalProperties": false
+    },
+    "linearGradient": {
+      "description": "Static linear gradient.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "units": {
+          "enum": [
+            "userSpaceOnUse",
+            "objectBoundingBox"
+          ]
+        },
+        "transform": {
+          "$ref": "#/$defs/gradientTransform"
+        },
+        "x1": {
+          "$ref": "#/$defs/gradientCoordinate"
+        },
+        "y1": {
+          "$ref": "#/$defs/gradientCoordinate"
+        },
+        "x2": {
+          "$ref": "#/$defs/gradientCoordinate"
+        },
+        "y2": {
+          "$ref": "#/$defs/gradientCoordinate"
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gradientStop"
+          },
+          "minItems": 1,
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "id",
+        "units",
+        "transform",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "stops"
+      ],
+      "additionalProperties": false
+    },
+    "scene": {
+      "description": "Playback scene without title, description or source metadata. The compiler always writes linearGradients; the decoder accepts it omitted.",
+      "type": "object",
+      "properties": {
+        "width": {
+          "$ref": "#/$defs/length"
+        },
+        "height": {
+          "$ref": "#/$defs/length"
+        },
+        "viewBox": {
+          "$ref": "#/$defs/viewBox"
+        },
+        "preserveAspectRatio": {
+          "$ref": "#/$defs/preserveAspectRatio"
+        },
+        "root": {
+          "$ref": "#/$defs/groupNode"
+        },
+        "clipPaths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clipPathDefinition"
+          },
+          "maxItems": 10000
+        },
+        "linearGradients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/linearGradient"
+          },
+          "maxItems": 10000
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "viewBox",
+        "preserveAspectRatio",
+        "root",
+        "clipPaths"
+      ],
+      "additionalProperties": false
+    },
+    "bone": {
+      "description": "Rest bone extending along local +x; playback poses come from clips. The decoder checks unique IDs, existing parents and an acyclic hierarchy.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "parentId": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "length": {
+          "$ref": "#/$defs/length"
+        },
+        "restLocal": {
+          "$ref": "#/$defs/affine"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "parentId",
+        "length",
+        "restLocal"
+      ],
+      "additionalProperties": false
+    },
+    "rig": {
+      "description": "Rest hierarchy only.",
+      "type": "object",
+      "properties": {
+        "bones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bone"
+          },
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "bones"
+      ],
+      "additionalProperties": false
+    },
+    "weightedBinding": {
+      "description": "Weighted contour mapping of an unclipped path node, without authoring metadata (spacing, warnings, automatic, manual).",
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/id"
+        },
+        "boneIds": {
+          "description": "Nonempty palette of distinct existing bones.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "inverseBinds": {
+          "description": "One inverse rest bind per palette bone.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/affine"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/weightedPart"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "nodeId",
+        "boneIds",
+        "inverseBinds",
+        "parts"
+      ],
+      "additionalProperties": false
+    },
+    "clipV1": {
+      "description": "Version 1 clip: clip events require version 2.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "duration": {
+          "description": "Positive seconds.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          },
+          "maxItems": 8192
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "duration",
+        "tracks"
+      ],
+      "additionalProperties": false
+    },
+    "artboardV1": {
+      "title": "Version 1 artboard",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Safe local artboard ID, unique within the asset.",
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "scene": {
+          "$ref": "#/$defs/scene"
+        },
+        "rig": {
+          "$ref": "#/$defs/rig"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rigidBinding"
+          },
+          "maxItems": 10000
+        },
+        "weightedBindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/weightedBinding"
+          },
+          "maxItems": 10000
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clipV1"
+          },
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scene",
+        "rig",
+        "bindings",
+        "weightedBindings",
+        "clips"
+      ],
+      "additionalProperties": false
+    },
+    "artboard": {
+      "title": "Version 2 artboard",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Safe local artboard ID, unique within the asset.",
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "scene": {
+          "$ref": "#/$defs/scene"
+        },
+        "rig": {
+          "$ref": "#/$defs/rig"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rigidBinding"
+          },
+          "maxItems": 10000
+        },
+        "weightedBindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/weightedBinding"
+          },
+          "maxItems": 10000
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/clip"
+          },
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scene",
+        "rig",
+        "bindings",
+        "weightedBindings",
+        "clips"
+      ],
+      "additionalProperties": false
+    },
+    "assetV1": {
+      "title": "Riglf runtime asset version 1",
+      "description": "Written for projects without clip events.",
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "riglf-runtime"
+        },
+        "version": {
+          "const": 1
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "artboards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artboardV1"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "name",
+        "artboards"
+      ],
+      "additionalProperties": false
+    },
+    "assetV2": {
+      "title": "Riglf runtime asset version 2",
+      "description": "Written for projects with clip events; identical to version 1 plus optional clip events.",
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "riglf-runtime"
+        },
+        "version": {
+          "const": 2
+        },
+        "name": {
+          "$ref": "#/$defs/nonemptyText"
+        },
+        "artboards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artboard"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      },
+      "required": [
+        "format",
+        "version",
+        "name",
+        "artboards"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
