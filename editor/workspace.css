@@ -201,6 +201,9 @@ dialog::backdrop { background: var(--color-backdrop); }
 
 /* Projects window */
 .projects-dialog { width: min(var(--dialog-max-width),88vw); }
+.confirm-dialog { width: min(var(--confirm-dialog-max-width),88vw); }
+.confirm-dialog h2 { font-size: var(--font-heading); margin-bottom: var(--space-2); overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-4); }
 .project-starts { display: grid; grid-template-columns: repeat(auto-fit,minmax(var(--project-tile-min-width),1fr)); gap: var(--space-2); margin-bottom: var(--space-5); }
 .project-tile { justify-content: flex-start; gap: var(--space-3); padding: var(--space-3); min-height: 0; text-align: left; white-space: normal; background: var(--color-bg); border-color: var(--color-border-soft); border-radius: var(--radius-md); }
 .project-tile:hover:not(:disabled) { border-color: var(--color-accent); background: var(--color-bg); }
@@ -211,6 +214,10 @@ dialog::backdrop { background: var(--color-backdrop); }
 .projects-recent { list-style: none; margin: 0 0 var(--space-4); padding: 0; display: flex; flex-direction: column; gap: var(--space-px2); }
 .recent-project { width: 100%; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); min-height: 0; text-align: left; }
 .recent-project > span:first-child { min-width: 0; }
+.recent-row { display: flex; align-items: center; gap: var(--space-px2); }
+.recent-row > .recent-project { flex: 1; min-width: 0; }
+.recent-delete { flex: none; }
+.recent-delete:hover:not(:disabled) { color: var(--color-error); }
 .recent-project[aria-current="true"] { background: var(--color-accent-bg); }
 .recent-badge { flex: none; color: var(--color-accent); font-size: var(--font-tiny); }
 .projects-empty { color: var(--color-subtle); font-size: var(--font-sm); padding: var(--space-3); background: var(--color-bg); border-radius: var(--radius-md); }

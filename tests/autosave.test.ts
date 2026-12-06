@@ -44,6 +44,7 @@ class DeferredStorage implements AutosaveStorage {
   }
   list(): Promise<RecentProject[]> { return Promise.resolve([]); }
   load(): Promise<AutosaveRecord | null> { return Promise.resolve(null); }
+  remove(): Promise<void> { return Promise.resolve(); }
   close(): void { this.closeCount++; }
   private begin(): void { this.active++; this.maxActive = Math.max(this.maxActive, this.active); }
 }

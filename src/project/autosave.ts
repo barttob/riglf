@@ -19,6 +19,8 @@ export interface AutosaveStorage {
   /** Most recent first. A corrupt index reads as empty instead of blocking autosave. */
   list(): Promise<RecentProject[]>;
   load(id: string): Promise<AutosaveRecord | null>;
+  /** Deletes a library project and its index entry; also clears the reload checkpoint when it is that project. */
+  remove(id: string): Promise<void>;
   close(): void;
 }
 export type AutosaveStatus = {
@@ -207,6 +209,18 @@ export function createAutosaveStorage(factory?: IDBFactory): AutosaveStorage {
     },
     list: () => transact('readonly', [STORE], tx => tx.objectStore(STORE).get(RECENT), recentList),
     load: id => transact('readonly', [PROJECTS], tx => tx.objectStore(PROJECTS).get(id), value => value === undefined ? null : checkpoint(value)),
+    // One transaction: the stored project, its index entry and a matching reload checkpoint go together.
+    remove: id => transact('readwrite', [STORE, PROJECTS], tx => {
+      tx.objectStore(PROJECTS).delete(id);
+      tx.objectStore(STORE).get(RECENT).onsuccess = event => {
+        const value = (event.target as IDBRequest<unknown>).result;
+        tx.objectStore(STORE).put(recentList(value).filter(entry => entry.id !== id), RECENT);
+      };
+      return tx.objectStore(STORE).get(KEY);
+    }, (value, tx) => {
+      // Compare the id only: a corrupt checkpoint must not block deleting a library project.
+      if (typeof value === 'object' && value !== null && 'id' in value && value.id === id) tx.objectStore(STORE).delete(KEY);
+    }),
     close: () => {
       if (closed) return;
       closed = true;
@@ -286,6 +300,11 @@ export class LocalAutosave {
 
   loadRecent(id: string): Promise<AutosaveRecord | null> {
     return this.enqueue(() => this.storage.load(id));
+  }
+
+  /** Serialized after queued writes, so a pending checkpoint cannot recreate the entry afterwards. */
+  removeRecent(id: string): Promise<void> {
+    return this.enqueue(() => this.storage.remove(id));
   }
 
   reportError(error: unknown): void {

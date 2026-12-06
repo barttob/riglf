@@ -1101,6 +1101,7 @@ let placeRequested = false;
 importButton.addEventListener('click',() => { placeRequested = false; fileInput.click(); },{signal});
 element('empty-import').addEventListener('click',() => importButton.click(),{signal});
 element('empty-open').addEventListener('click',() => void showProjects(),{signal});
+element('empty-example').addEventListener('click',() => void openExample(),{signal});
 
 const projectsDialog = element<HTMLDialogElement>('projects-dialog');
 const recentDate = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
@@ -1116,14 +1117,43 @@ async function showProjects(): Promise<void> {
   }
   if (!recent.length) { list.replaceChildren(make('li','projects-empty','No recent projects yet. Projects you edit appear here automatically.')); return; }
   list.replaceChildren(...recent.map(entry => {
-    const item = make('li'),button = make('button','recent-project'); button.type = 'button';
-    const current = !!model && entry.id === projectId;
-    const text = make('span'); text.append(make('strong','',entry.name || 'Untitled project'),make('small','',recentDate.format(entry.savedAt)));
+    const item = make('li','recent-row'),button = make('button','recent-project'); button.type = 'button';
+    const current = !!model && entry.id === projectId, name = entry.name || 'Untitled project';
+    const text = make('span'); text.append(make('strong','',name),make('small','',recentDate.format(entry.savedAt)));
     button.append(text);
     if (current) { button.setAttribute('aria-current','true'); button.append(make('span','recent-badge','Open now')); }
     button.addEventListener('click',() => void (current ? projectsDialog.close() : openRecent(entry.id)));
-    item.append(button); return item;
+    // The open project keeps autosaving into its entry, so only other projects can be deleted.
+    const remove = make('button','icon-button recent-delete'); remove.type = 'button';
+    remove.setAttribute('aria-label','Delete '+name); remove.title = current ? 'The open project cannot be deleted; switch projects first.' : 'Delete from this browser';
+    remove.disabled = current;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg'),path = document.createElementNS('http://www.w3.org/2000/svg','path');
+    svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('aria-hidden','true');
+    path.setAttribute('d','M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6'); svg.append(path); remove.append(svg);
+    remove.addEventListener('click',() => void deleteRecent(entry.id,name));
+    item.append(button,remove); return item;
   }));
+}
+const confirmDialog = element<HTMLDialogElement>('confirm-dialog');
+/** In-app replacement for window.confirm: resolves true only for the accept button; Escape/Cancel resolve false. */
+function confirmAction(title: string,message: string,accept: string): Promise<boolean> {
+  element('confirm-title').textContent = title;
+  element('confirm-message').textContent = message;
+  element('confirm-accept').textContent = accept;
+  confirmDialog.returnValue = '';
+  // ES2023 lib target: no Promise.withResolvers.
+  return new Promise<boolean>(resolve => {
+    confirmDialog.addEventListener('close',() => resolve(confirmDialog.returnValue === 'accept'),{once:true,signal});
+    confirmDialog.showModal();
+  });
+}
+async function deleteRecent(id: string,name: string): Promise<void> {
+  if (!await confirmAction(`Delete “${name}”?`,'It is removed from this browser. Downloaded project files are not affected. This cannot be undone.','Delete project')) return;
+  try {
+    await localAutosave.removeRecent(id);
+    status.textContent = 'Deleted local project · '+name+'.';
+  } catch (error) { projectError(error); return; }
+  await showProjects();
 }
 async function openRecent(id: string): Promise<void> {
   stage.cancelInteractions(); timeline.cancelInteractions();
@@ -1140,6 +1170,31 @@ async function openRecent(id: string): Promise<void> {
     publishWorkspace(next); projectsDialog.close();
     lastReport = []; reportButton.hidden = true;
     status.textContent = 'Opened recent project · '+project.name+'. History starts fresh; playback is paused.';
+  } catch (error) { projectError(error); }
+  finally { setFileBusy(false); }
+}
+/** Bundled example: every test_assets character with its rig guide and an Idle clip (scripts/example-characters.ts). */
+const EXAMPLE_PROJECT_URL = new URL('../examples/assets/characters.riglf-project.json',location.href);
+async function openExample(): Promise<void> {
+  stage.cancelInteractions(); timeline.cancelInteractions();
+  if (!prepareProjectAction()) return;
+  recoveryObsolete = true;
+  setFileBusy(true); status.textContent = 'Opening example characters…';
+  try {
+    const response = await fetch(EXAMPLE_PROJECT_URL);
+    if (!response.ok) throw new Error(`Example project could not be loaded (HTTP ${response.status}).`);
+    // Fetched text is untrusted like any file: validate through the codec before publishing.
+    const project = decodeProject(await response.text()),next = prepareWorkspace(project);
+    if (!await canSwitchProject()) return;
+    projectId = crypto.randomUUID();
+    publishWorkspace(next);
+    // The file stores neutral cameras; fit each board to this window once so every character starts fully in view.
+    const first = workspace.active!.id;
+    for (const board of workspace.artboards) { workspace.switchTo(board.id); activateArtboard(); stage.fit(); rememberBoard(); }
+    workspace.switchTo(first); activateArtboard();
+    projectsDialog.close();
+    lastReport = []; reportButton.hidden = true;
+    status.textContent = 'Opened example · '+project.name+'. Pick an artboard and press Play; edits are saved as a new local project.';
   } catch (error) { projectError(error); }
   finally { setFileBusy(false); }
 }
@@ -1166,6 +1221,7 @@ element('projects-button').addEventListener('click',() => void showProjects(),{s
 element('close-projects').addEventListener('click',() => projectsDialog.close(),{signal});
 element('projects-new').addEventListener('click',() => void newProject(),{signal});
 element('projects-open-file').addEventListener('click',() => openProjectButton.click(),{signal});
+element('projects-example').addEventListener('click',() => void openExample(),{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;

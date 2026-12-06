@@ -130,6 +130,48 @@ test('aborted IndexedDB write retains the last completed autosave and explicit d
   } finally { await browser.close(); await server.close(); }
 });
 
+test('Projects window deletes another local project, keeps the open one, and the deletion survives reload', { timeout: 20000 }, async () => {
+  const server = await startEditorServer(),browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } }); page.setDefaultTimeout(5000);
+    const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.url); await importSimple(page); await saved(page);
+    await page.locator('#projects-button').click(); await page.locator('#projects-new').click();
+    // New project starts with an empty artboard, so the import places artwork into it.
+    await page.locator('#svg-file').setInputFiles({ name: 'second.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(simple) });
+    await page.locator('#status').filter({ hasText: 'Placed second.svg' }).waitFor(); await saved(page);
+    const rows = page.locator('#projects-recent .recent-row');
+    const openRows = async () => { await page.locator('#projects-button').click(); await rows.first().waitFor(); };
+    await openRows();
+    assert.equal(await rows.count(), 2);
+    const current = rows.filter({ has: page.locator('[aria-current="true"]') }), other = rows.filter({ hasNot: page.locator('[aria-current="true"]') });
+    assert.equal(await current.locator('.recent-delete').isDisabled(), true, 'the open project cannot be deleted');
+    // Cancelling the in-app confirmation (Escape or Cancel) keeps the project; no browser dialog is used.
+    page.on('dialog', dialog => assert.fail('unexpected browser dialog: ' + dialog.message()));
+    await other.locator('.recent-delete').click();
+    await page.locator('#confirm-dialog[open]').waitFor();
+    assert.match(await page.locator('#confirm-message').textContent() ?? '', /cannot be undone/);
+    await page.keyboard.press('Escape');
+    await page.locator('#confirm-dialog:not([open])').waitFor({ state: 'attached' });
+    assert.equal(await rows.count(), 2);
+    assert.equal(await page.locator('#projects-dialog').getAttribute('open'), '', 'the Projects window stays open');
+    await other.locator('.recent-delete').click();
+    await page.locator('#confirm-cancel').click();
+    assert.equal(await rows.count(), 2);
+    await other.locator('.recent-delete').click();
+    await page.locator('#confirm-accept').click();
+    await page.locator('#status').filter({ hasText: 'Deleted local project' }).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('#projects-recent .recent-row').length === 1);
+    assert.equal(await current.count(), 1);
+    await page.keyboard.press('Escape');
+    // The open project still recovers and the deleted one stays gone after reload.
+    await page.reload(); await page.locator('#status').filter({ hasText: 'Recovered local autosave' }).waitFor();
+    await openRows();
+    assert.equal(await rows.count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); await server.close(); }
+});
+
 test('denied IndexedDB access shows a clear error without disabling editing or project download', { timeout: 15000 }, async () => {
   const server = await startEditorServer(),browser = await chromium.launch();
   try {

@@ -75,7 +75,8 @@ Both exports (JSON player and baked SVG) support solid paint, opacity, static li
 | `npm run test:browser` | Browser tests with Playwright |
 | `npm run player` | Serve the standalone player and examples on port 2138 |
 | `npm run package:player` | Build `packages/player/dist` and `types` |
-| `npm run demo:assets` | Regenerate `examples/assets/` |
+| `npm run demo:assets` | Regenerate `examples/assets/` (arm demos) |
+| `npm run demo:characters` | Rebuild the Example characters project (needs Chromium) |
 | `npm run check` | Typecheck, unit tests and browser tests |
 
 Browser tests need Chromium, Firefox and WebKit once: `npx playwright install chromium firefox webkit`.
