@@ -119,6 +119,8 @@
   --project-tile-min-width: 200px;
   --export-dialog-max-width: 760px;
   --confirm-dialog-max-width: 420px;
+  --context-menu-min-width: 200px;
+  --context-menu-max-width: 300px;
   --export-preview-size: 220px;
   --export-option-min-width: 160px;
   --divider-height: 16px;

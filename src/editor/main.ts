@@ -25,6 +25,8 @@ import { evaluateWeighted } from '../rig/weighted.ts';
 import { createAutosaveStorage, LocalAutosave } from '../project/autosave.ts';
 import type { AutosaveStatus } from '../project/autosave.ts';
 import { ExportControls } from './export-controls.ts';
+import { ContextMenu } from './context-menu.ts';
+import type { MenuEntry } from './context-menu.ts';
 /** Empty clip: Animate evaluates rest-based defaults until the user creates a clip. Frozen for preview caching. */
 const REST_CLIP: AnimationClip = Object.freeze({id:'rest',name:'Rest',duration:1,tracks:Object.freeze([])});
 
@@ -1223,6 +1225,199 @@ element('projects-new').addEventListener('click',() => void newProject(),{signal
 element('projects-open-file').addEventListener('click',() => openProjectButton.click(),{signal});
 element('projects-example').addEventListener('click',() => void openExample(),{signal});
 element('place-svg').addEventListener('click',() => { placeRequested = true; fileInput.click(); },{signal});
+
+// ---------- Context menus ----------
+// Items delegate to the existing controls (toolbar, inspector, timeline buttons) so permissions, disabled states,
+// history and status messages stay identical to the visible UI; the menu only adds a pointer-local way to reach them.
+const contextMenu = new ContextMenu(document);
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+function control(id: string): HTMLButtonElement | null {
+  const found = document.getElementById(id);
+  return found instanceof HTMLButtonElement && !found.hidden && found.getClientRects().length > 0 ? found : null;
+}
+/** A menu item that clicks an existing button; disabled when that button is missing, hidden or disabled. */
+function delegate(id: string,label: string,shortcut?: string,danger = false): MenuEntry {
+  const button = control(id);
+  return {label,...(shortcut ? {shortcut} : {}),danger,disabled:!button || button.disabled,run:() => control(id)?.click()};
+}
+function editableField(id: string): HTMLInputElement | null {
+  const input = document.getElementById(id);
+  return input instanceof HTMLInputElement && !input.disabled ? input : null;
+}
+function focusField(id: string): void {
+  const input = editableField(id);
+  input?.focus(); input?.select();
+}
+function viewEntries(): MenuEntry[] {
+  return [
+    {label:'Fit view',shortcut:'F',disabled:!model,run:() => stage.fit()},
+    {label:'Zoom in',disabled:!model,run:() => stage.zoomBy(1.25)},
+    {label:'Zoom out',disabled:!model,run:() => stage.zoomBy(0.8)},
+  ];
+}
+function historyEntries(): MenuEntry[] {
+  return [delegate('undo',workspace.undoLabel ? 'Undo '+workspace.undoLabel : 'Undo',MOD+'Z'),
+    delegate('redo',workspace.redoLabel ? 'Redo '+workspace.redoLabel : 'Redo',MOD+'Shift+Z')];
+}
+function playEntry(): MenuEntry {
+  return delegate('timeline-play',control('timeline-play')?.textContent === 'Pause' ? 'Pause' : 'Play');
+}
+function animateEntries(): MenuEntry[] {
+  return model?.animating ? ['separator',delegate('timeline-set-key','Set key'),playEntry()] : [];
+}
+/** Artwork menu for the current selection; `node` is the clicked layer for per-layer visibility/lock. */
+function artworkEntries(node: SceneNode): MenuEntry[] {
+  const doc = model!, isRoot = node.id === doc.scene.root.id, setup = doc.mode === 'setup' && !doc.animating;
+  const select = document.getElementById('binding-bone');
+  const bones = select instanceof HTMLSelectElement && !select.disabled ? doc.rig.bones : [];
+  const bindTo: MenuEntry[] = bones.map(bone => ({label:bone.name,checked:doc.bindings.get(node.id)?.boneId === bone.id,
+    run:() => {
+      const current = document.getElementById('binding-bone');
+      if (!(current instanceof HTMLSelectElement)) return;
+      current.value = bone.id; current.dispatchEvent(new Event('change'));
+      control('bind-rigid')?.click();
+    }}));
+  return [
+    {label:'Rename',shortcut:'F2',disabled:!editableField('rename-node'),run:() => focusField('rename-node')},
+    delegate('duplicate','Duplicate',MOD+'D'),
+    delegate('delete','Delete','Del',true),
+    'separator',
+    delegate('group','Group',MOD+'G'),
+    delegate('ungroup','Ungroup',MOD+'Shift+G'),
+    delegate('bring-forward','Bring forward',MOD+']'),
+    delegate('send-backward','Send backward',MOD+'['),
+    'separator',
+    ...(isRoot ? [] : [
+      {label:node.visible ? 'Hide' : 'Show',disabled:!setup,run:() => runCommand(node.visible ? 'Layer hidden.' : 'Layer shown.',d => d.setVisible(node.id,!node.visible))},
+      {label:node.locked ? 'Unlock' : 'Lock',disabled:!setup,run:() => runCommand(node.locked ? 'Layer unlocked.' : 'Layer locked.',d => d.setLocked(node.id,!node.locked))},
+    ] satisfies MenuEntry[]),
+    'separator',
+    {label:'Bind rigidly to',disabled:!setup || isRoot || !bones.length,submenu:bindTo},
+    delegate('unbind-rigid','Detach rigid binding'),
+    delegate('bind-weighted',control('bind-weighted')?.textContent ?? 'Bind with weights'),
+    delegate('unbind-weighted','Detach weights'),
+    ...animateEntries(),
+    'separator',
+    {label:'Fit view',shortcut:'F',run:() => stage.fit()},
+  ];
+}
+function boneEntries(): MenuEntry[] {
+  return [
+    {label:'Rename bone',shortcut:'F2',disabled:!editableField('bone-name'),run:() => focusField('bone-name')},
+    delegate('delete-bone','Delete bone and descendants','Del',true),
+    'separator',
+    delegate('reset-pose','Reset pose'),
+    {label:'Edit weights',disabled:!model?.weightedBindings.size || !!model?.animating,run:() => setTool('weights')},
+    ...animateEntries(),
+    'separator',
+    delegate('toggle-skeleton',rigVisible ? 'Hide skeleton' : 'Show skeleton'),
+  ];
+}
+function canvasEntries(): MenuEntry[] {
+  const empty = !model;
+  return [
+    delegate(empty ? 'empty-import' : 'import-svg','Import SVG…'),
+    delegate('place-svg','Place SVG…'),
+    ...(empty ? [delegate('empty-open','Open a project…'),delegate('empty-example','Open example')] : []),
+    'separator',
+    ...historyEntries(),
+    ...(model?.selection.length || model?.rigSelection ? [{label:'Deselect',shortcut:'Esc',run:() => { selectBone(null); selectNode(null); }} satisfies MenuEntry] : []),
+    'separator',
+    ...viewEntries(),
+    'separator',
+    delegate('toggle-skeleton',rigVisible ? 'Hide skeleton' : 'Show skeleton'),
+    delegate('toggle-mesh',control('toggle-mesh')?.textContent ?? 'Show mesh'),
+    ...animateEntries(),
+  ];
+}
+function artboardEntries(id: string): MenuEntry[] {
+  const exists = workspace.artboards.some(candidate => candidate.id === id);
+  const switchTo = (then?: () => void) => () => { changeArtboards(() => workspace.switchTo(id)); then?.(); };
+  return [
+    {label:'Open artboard',disabled:!exists,run:switchTo()},
+    {label:'Rename artboard',disabled:!exists,run:switchTo(() => focusField('artboard-name'))},
+    {label:'Duplicate artboard',disabled:!exists,run:switchTo(() => control('duplicate-artboard')?.click())},
+    {label:'Delete artboard',danger:true,disabled:!exists || workspace.artboards.length < 2,run:switchTo(() => control('delete-artboard')?.click())},
+  ];
+}
+function keyEntries(): MenuEntry[] {
+  const easing = (value: 'linear'|'stepped'|'cubic',label: string): MenuEntry => ({label,run:() => {
+    const select = document.getElementById('timeline-easing');
+    if (!(select instanceof HTMLSelectElement)) return;
+    select.value = value; select.dispatchEvent(new Event('change'));
+    if (value === 'cubic') for (const [field,v] of [['x1','0.42'],['y1','0'],['x2','0.58'],['y2','1']] as const) {
+      const input = document.getElementById('timeline-cubic-'+field);
+      if (input instanceof HTMLInputElement) { input.value = v; input.dispatchEvent(new Event('input')); }
+    }
+    control('timeline-apply-keys')?.click();
+  }});
+  return [
+    delegate('timeline-duplicate-keys','Duplicate keys'),
+    delegate('timeline-delete-keys','Delete keys','Del',true),
+    'separator',
+    {label:'Easing',disabled:!control('timeline-apply-keys'),submenu:[easing('linear','Linear'),easing('stepped','Stepped'),easing('cubic','Ease in-out')]},
+    'separator',
+    delegate('timeline-insert-key','Insert key at playhead'),
+    delegate('timeline-set-key','Set key'),
+  ];
+}
+function recentEntries(row: HTMLElement): MenuEntry[] {
+  const open = row.querySelector<HTMLButtonElement>('.recent-project'),remove = row.querySelector<HTMLButtonElement>('.recent-delete');
+  return [
+    {label:open?.getAttribute('aria-current') === 'true' ? 'Return to project' : 'Open',run:() => open?.click()},
+    {label:'Delete…',danger:true,disabled:!remove || remove.disabled,run:() => remove?.click()},
+  ];
+}
+/** Resolves the right-clicked surface, selects it like a left click would, and lists its actions. Null keeps the
+ * browser's native menu (text fields, unrelated chrome). */
+function contextEntries(target: Element): MenuEntry[] | null {
+  if (target.closest('input,textarea,select,[contenteditable="true"]')) return null;
+  const recent = target.closest<HTMLElement>('.recent-row');
+  if (recent) return recentEntries(recent);
+  if (document.querySelector('dialog[open]')) return null;
+  if (stageGesture || boneGesture || weightGesture || fileBusy) return [];
+  const tree = target.closest<HTMLElement>('#hierarchy [role="treeitem"]');
+  if (tree?.dataset.nodeId && model) {
+    const id = tree.dataset.nodeId;
+    if (!model.selection.includes(id)) selectNode(id,'replace',true);
+    const node = model.nodes.get(id);
+    return node ? artworkEntries(node) : null;
+  }
+  const boneItem = target.closest<HTMLElement>('#skeleton-tree [role="treeitem"]');
+  if (boneItem?.dataset.boneId && model) {
+    if (model.rigSelection?.id !== boneItem.dataset.boneId) selectBone({id:boneItem.dataset.boneId,part:'bone'});
+    return boneEntries();
+  }
+  if (target.closest('#timeline-tracks') && model?.animating) {
+    if (timeline.selectKeyTarget(target)) return keyEntries();
+    return [delegate('timeline-insert-key','Insert key at playhead'),delegate('timeline-set-key','Set key'),'separator',playEntry()];
+  }
+  if (target.closest('#empty-stage')) return canvasEntries();
+  const hit = stage.contextTarget(target);
+  if (!hit) return null;
+  if (hit.kind === 'artboard') return artboardEntries(hit.id);
+  if (hit.kind === 'bone') {
+    if (model?.rigSelection?.id !== hit.selection.id) selectBone(hit.selection);
+    return boneEntries();
+  }
+  if (hit.kind === 'node' && model) {
+    if (!model.selection.includes(hit.id)) selectNode(hit.id);
+    const node = model.nodes.get(hit.id);
+    return node ? artworkEntries(node) : null;
+  }
+  return canvasEntries();
+}
+document.addEventListener('contextmenu',event => {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target || contextMenu.element.contains(target)) return;
+  const entries = contextEntries(target);
+  if (entries === null) return;
+  event.preventDefault();
+  // Keyboard invocation (Menu key / Shift+F10) reports no pointer position: anchor to the target instead.
+  let x = event.clientX,y = event.clientY;
+  if (x === 0 && y === 0) { const box = target.getBoundingClientRect(); x = box.left + Math.min(box.width,24); y = box.bottom; }
+  contextMenu.open(x,y,entries,document.activeElement instanceof HTMLElement ? document.activeElement : null,target.closest<HTMLElement>('dialog[open]') ?? document.body);
+},{signal});
 fileInput.addEventListener('change',async () => {
   const file = fileInput.files?.[0]; if (!file) return;
   recoveryObsolete = true;

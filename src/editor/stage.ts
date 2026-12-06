@@ -1384,6 +1384,20 @@ export class ArtworkStage {
     this.renderBrush();
   }
 
+  /** What a right-click at this target refers to, resolved like a left click: a bone, an artwork node (the selected
+   * ancestor when the hit is inside the selection), an inactive artboard preview, or the empty canvas. */
+  contextTarget(target: EventTarget | null): { kind: 'bone'; selection: RigSelection } | { kind: 'node'; id: string }
+    | { kind: 'artboard'; id: string } | { kind: 'canvas' } | null {
+    if (!(target instanceof this.window.Element) || !this.svg.contains(target)) return null;
+    const preview = target.closest<SVGElement>('[data-artboard-preview]')?.dataset.artboardPreview;
+    if (preview) return { kind: 'artboard', id: preview };
+    const bone = this.hitBone(target);
+    if (bone) return { kind: 'bone', selection: bone };
+    const hit = this.hit(target);
+    if (hit) return { kind: 'node', id: this.selectedAncestor(hit) ?? hit };
+    return { kind: 'canvas' };
+  }
+
   private hit(target: EventTarget | null): string | null {
     if (!(target instanceof this.window.Element)) return null;
     const element = target.closest('[data-node-id]');

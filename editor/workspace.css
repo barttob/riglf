@@ -389,3 +389,15 @@ span.timeline-graph-key-0,span.timeline-graph-key-1,span.timeline-graph-key-2,sp
 .export-embed pre { font: var(--font-xs)/1.5 var(--font-mono); background: var(--color-bg); padding: var(--space-3); border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .export-error { color: var(--color-error); font-size: var(--font-sm); }
 .export-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
+
+/* ---------- Context menu ---------- */
+/* A manual popover: reset the UA centring so it opens at the pointer. */
+.context-menu { position: fixed; inset: auto; margin: 0; min-width: var(--context-menu-min-width); max-width: var(--context-menu-max-width); max-height: calc(100vh - 2 * var(--space-2)); overflow-y: auto; padding: var(--space-1); color: var(--color-fg); background: var(--color-panel); border: 1px solid var(--color-border); border-radius: var(--radius-md); box-shadow: var(--shadow-dialog); }
+.context-menu-item { display: grid; grid-template-columns: 1.2em 1fr auto; align-items: center; gap: var(--space-2); width: 100%; min-height: 0; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font-size: var(--font-sm); text-align: left; white-space: nowrap; }
+.context-menu-item:focus, .context-menu-item:hover:not(:disabled), .context-menu-item[aria-expanded="true"] { background: var(--color-hover); outline: none; }
+.context-menu-item:disabled { color: var(--color-subtle); background: none; }
+.context-menu-item.danger:not(:disabled) { color: var(--color-error); }
+.context-menu-label { overflow: hidden; text-overflow: ellipsis; }
+.context-menu-check { color: var(--color-accent); text-align: center; }
+.context-menu-shortcut { color: var(--color-subtle); font-size: var(--font-tiny); }
+.context-menu-separator { height: 1px; margin: var(--space-1) var(--space-2); background: var(--color-border-soft); }

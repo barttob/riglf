@@ -939,6 +939,22 @@ export class TimelineControls {
     if (selected) this.property.value = selected.track.property;
     this.render();
   }
+  /** Right-click selection: a key (or object summary diamond) joins nothing, it replaces the selection unless it is
+   * already selected, matching a plain click. Returns false when the target is not a key. */
+  selectKeyTarget(target: Element): boolean {
+    const summary = target.closest<HTMLButtonElement>('[data-summary]');
+    const button = summary ?? target.closest<HTMLButtonElement>('[data-key]');
+    const clip = this.clip();
+    if (!button || !this.tracks.contains(button) || !clip || !this.prepare()) return false;
+    const time = Number(summary ? summary.dataset.summaryTime : button.dataset.keyTime);
+    const members = summary ? clip.tracks.filter(track => `${track.target}|${track.id}` === summary.dataset.summary && track.keys.some(key => key.time === time))
+      .map(track => identity(track, time)) : [button.dataset.key!];
+    if (!members.every(key => this.selected.has(key))) this.selected = new Set(members);
+    const track = summary ? undefined : clip.tracks[Number(button.dataset.trackIndex)];
+    if (track) this.property.value = track.property;
+    this.render();
+    return true;
+  }
   private snapped(seconds: number): number { return this.snap.checked ? Math.round(seconds * this.fps) / this.fps : seconds; }
 
   private scrubRuler(event: PointerEvent): void {

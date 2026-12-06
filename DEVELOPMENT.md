@@ -42,6 +42,22 @@ Width and height change the canvas extent only: artwork transforms, bone positio
 
 Focused artboard acceptance: `node --test tests/editor-workspace.test.ts tests/editor-artboards.browser.test.ts`.
 
+### Context menus
+
+Right-click (or press the Menu key / Shift+F10) to open a menu for the thing under the pointer. Like a left click, a right-click selects that target first. Each item runs the same command as the matching toolbar, inspector or timeline control, with the same permissions and disabled states and the same undo entry. Disabled items show what applies but isn't allowed right now, for example artwork edits in Pose or Animate.
+
+| Target | Items |
+| --- | --- |
+| Artwork on the stage or a row in **Layers** | Rename, Duplicate, Delete, Group/Ungroup, Bring forward/Send backward, Hide/Show and Lock/Unlock for the clicked layer, **Bind rigidly to ›** (bone submenu with the current target checked), Detach rigid binding, Bind with weights / Resample, Detach weights, Set key and Play (in Animate), Fit view |
+| A bone on the stage or in **Skeleton** | Rename bone, Delete bone and descendants, Reset pose, Edit weights, Set key and Play (in Animate), Hide skeleton |
+| Empty canvas | Import SVG, Place SVG (plus Open a project / Open example before anything is open), Undo/Redo with the action name, Deselect, Fit/Zoom, skeleton and mesh toggles, Set key and Play (in Animate) |
+| A timeline key or summary diamond | Duplicate keys, Delete keys, **Easing ›** Linear / Stepped / Ease in-out, Insert key at playhead, Set key |
+| An empty timeline lane | Insert key at playhead, Set key, Play/Pause |
+| An inactive artboard preview | Open, Rename, Duplicate, Delete artboard |
+| A row in the Projects window | Open / Return to project, Delete… (with the in-app confirmation) |
+
+Text fields keep the browser's own menu. In the menu, arrow keys, Home/End and type-ahead move between items; Right/Left open and close a submenu; Enter runs an item; Escape closes the menu. Keys pressed while the menu is open never reach editor shortcuts. The menu closes on an outside press, wheel, window resize or focus loss. It is a manual popover (`src/editor/context-menu.ts`). Inside a modal dialog it is mounted in that dialog, because the rest of the page is inert. `tests/editor-context-menu.browser.test.ts` covers each target.
+
 ### Layer commands and history
 
 The toolbar provides Duplicate, Delete, Group/Ungroup, Bring forward, Send backward, Undo, and Redo. Rename the selected layer in the inspector (**F2** focuses it); names are plain text. Per-layer eye and lock controls explicitly hide/show or lock/unlock, including recovery of hidden/locked layers. Operations on protected selections reject atomically; a locked descendant also protects a selected group from transform/structural changes.
