@@ -109,12 +109,13 @@ test('aborted IndexedDB write retains the last completed autosave and explicit d
     assert.match(await page.locator('#autosave-error').textContent() ?? '', /failed.*Save project/i);
 
     await page.locator('#projects-button').click();
-    const confirmation = page.waitForEvent('dialog').then(async dialog => {
-      assert.match(dialog.message(), /Autosave failed.*discard unsaved changes/);
-      await dialog.dismiss();
-    });
+    // The in-app confirmation replaces the browser confirm; Cancel keeps the current project.
+    page.on('dialog',dialog => assert.fail('unexpected browser dialog: '+dialog.message()));
     await page.locator('#projects-new').click();
-    await confirmation;
+    await page.locator('#confirm-dialog[open]').waitFor();
+    assert.equal(await page.locator('#confirm-title').textContent(),'Autosave failed');
+    assert.match(await page.locator('#confirm-message').textContent() ?? '',/discard the unsaved changes/);
+    await page.locator('#confirm-cancel').click();
     await page.locator('#status').filter({ hasText: 'Current project kept open' }).waitFor();
     assert.equal(await page.locator('#hierarchy').getByRole('treeitem', { name: 'Unsaved version', exact: true }).count(), 1);
     assert.equal(await page.locator('#save-project').isEnabled(), true);

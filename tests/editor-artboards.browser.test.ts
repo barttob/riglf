@@ -39,8 +39,25 @@ test('empty startup boards support structural history, typed and scrubbed extent
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2-24,{steps:6}); await page.mouse.up();
     assert.equal(await height.inputValue(),'492');
     await page.locator('#undo').click(); assert.equal(await height.inputValue(),'480','Scrub is one undo');
-    await page.locator('#delete-artboard').click(); assert.equal(await page.locator('#artboard-list option').count(),1);
+    // Deletion asks in-app first; Cancel keeps the board, and the dialog points at Undo.
+    page.on('dialog',dialog => assert.fail('unexpected browser dialog: '+dialog.message()));
+    await page.locator('#delete-artboard').click();
+    await page.locator('#confirm-dialog[open]').waitFor();
+    assert.match(await page.locator('#confirm-title').textContent() ?? '',/Delete artboard “Blank canvas copy”/);
+    assert.match(await page.locator('#confirm-message').textContent() ?? '',/Undo \((Ctrl\+|⌘)Z\) restores it/);
+    await page.locator('#confirm-cancel').click();
+    assert.equal(await page.locator('#artboard-list option').count(),2);
+    await page.locator('#delete-artboard').click(); await page.locator('#confirm-accept').click();
+    await page.locator('#status').filter({hasText:'Deleted artboard Blank canvas copy'}).waitFor();
+    assert.equal(await page.locator('#artboard-list option').count(),1);
+    assert.equal(await page.locator('#undo').getAttribute('title'),'Undo Delete artboard');
+    // Undo restores the deleted board with its name and size; redo deletes it again without asking.
     await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
+    assert.equal(await page.locator('#artboard-name').inputValue(),'Blank canvas copy');
+    assert.equal(await page.locator('#artboard-height').inputValue(),'480');
+    await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),1);
+    assert.equal(await page.locator('#confirm-dialog').getAttribute('open'),null);
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z'); assert.equal(await page.locator('#artboard-list option').count(),2);
     await page.locator('#undo').click(); assert.equal(await page.locator('#artboard-list option').count(),1,'Undo duplicate follows delete undo');
     await page.locator('#redo').click(); assert.equal(await page.locator('#artboard-list option').count(),2);
     const saved = await save(page);

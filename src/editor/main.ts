@@ -924,9 +924,17 @@ element('add-artboard').addEventListener('click',() => changeArtboards(() => {
 element('duplicate-artboard').addEventListener('click',() => changeArtboards(() => {
   if (workspace.active) workspace.duplicate(workspace.active.id);
 }),{signal});
-element('delete-artboard').addEventListener('click',() => changeArtboards(() => {
-  if (workspace.active) workspace.remove(workspace.active.id);
-}),{signal});
+// Deleting a board is one workspace history entry, so the confirmation points at Undo instead of claiming permanence.
+element('delete-artboard').addEventListener('click',async () => {
+  const board = workspace.active;
+  if (!board || workspace.artboards.length < 2) return;
+  const undoKey = APPLE ? '⌘Z' : 'Ctrl+Z';
+  if (!await confirmAction(`Delete artboard “${board.name}”?`,
+    `Its artwork, skeleton, bindings, weights and clips are removed from this project. Undo (${undoKey}) restores it.`,'Delete artboard')) return;
+  if (workspace.active?.id !== board.id) return; // the board changed while the dialog was open
+  changeArtboards(() => { workspace.remove(board.id); });
+  if (!workspace.artboards.some(candidate => candidate.id === board.id)) status.textContent = `Deleted artboard ${board.name} · Undo (${undoKey}) restores it.`;
+},{signal});
 element<HTMLSelectElement>('artboard-list').addEventListener('change',event => {
   const id = (event.target as HTMLSelectElement).value;
   changeArtboards(() => workspace.switchTo(id));
@@ -995,7 +1003,7 @@ function projectError(error: unknown): void {
 async function canSwitchProject(): Promise<boolean> {
   try { await localAutosave.flush(); }
   catch {
-    if (!window.confirm('Autosave failed. Switch projects and discard unsaved changes? Cancel to keep this project open and download it with Save.')) {
+    if (!await confirmAction('Autosave failed','Switch projects and discard the unsaved changes in this project? Cancel keeps it open so you can download it with Save.','Discard and switch')) {
       projectsDialog.close();
       status.textContent = 'Current project kept open. Use Save to download your changes.';
       return false;
